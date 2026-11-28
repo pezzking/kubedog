@@ -405,8 +405,7 @@ impl KubedogApp {
     }
 
     pub(super) fn start_page(&mut self, ui: &mut Ui) {
-        // The window is moved by its top edge; the Settings button at its right end stays a button.
-        let top = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width() - 90.0, 28.0));
+        let top = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 28.0));
         if ui.interact(top, egui::Id::new("start-drag"), Sense::drag()).drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -499,7 +498,8 @@ impl KubedogApp {
                 self.kubectl_missing(ui);
             }
             // Room under the list for Connect, its hint and (when there are any) the groups row.
-            let below = if !self.prefs.groups.is_empty() || self.picker.len() >= 2 { 190.0 } else { 110.0 };
+            // And for the Settings button, which sits at the bottom of this side.
+            let below = if !self.prefs.groups.is_empty() || self.picker.len() >= 2 { 190.0 } else { 110.0 } + u(44.0) + 30.0;
             let list_h = (ui.available_height() - below).max(120.0);
             egui::ScrollArea::vertical().id_salt("ctx-list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                 for (i, c) in ctxs.iter().enumerate() {
@@ -636,6 +636,20 @@ impl KubedogApp {
                 });
             }
         }) });
+        // Settings, before any cluster is open: a button of its own at the bottom of the list's side.
+        {
+            let r = egui::Rect::from_min_size(egui::pos2(left.left() + 30.0, left.bottom() - u(44.0) - 20.0), egui::vec2(left.width() - 60.0, u(44.0)));
+            let resp = ui.interact(r, egui::Id::new("start-settings"), Sense::click()).on_hover_text("Settings (⌘,)");
+            let p = ui.painter();
+            p.rect_filled(r, CornerRadius::same(10), if resp.hovered() { BG_HOVER() } else { BG_CARD() });
+            p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, if resp.hovered() { BORDER_DEFAULT() } else { BORDER_SUBTLE() }), egui::StrokeKind::Inside);
+            columns::draw_gear(p, r.left_center() + egui::vec2(24.0, 0.0), TEXT_MUTED());
+            p.text(r.left_center() + egui::vec2(46.0, 0.0), egui::Align2::LEFT_CENTER, "Settings", FontId::proportional(z(14.5)), TEXT_DEFAULT());
+            let typing = ui.ctx().memory(|m| m.focused().is_some());
+            if resp.clicked() || (!typing && self.dialog.is_none() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Comma))) {
+                self.start_settings = true;
+            }
+        }
         if let Some(i) = open_group {
             self.open_group(i);
             return;
@@ -647,16 +661,8 @@ impl KubedogApp {
 
         // ----- right: details and files -----
         ui.scope_builder(egui::UiBuilder::new().max_rect(right.shrink2(egui::vec2(40.0, 0.0))), |ui| {
-            // Settings can be reached before a cluster is open.
-            ui.add_space(u(8.0));
-            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
-                let typing = ui.ctx().memory(|m| m.focused().is_some());
-                if columns::top_icon(ui, false, columns::draw_gear).on_hover_text("Settings (⌘,)").clicked() || (!typing && self.dialog.is_none() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Comma))) {
-                    self.start_settings = true;
-                }
-            });
             egui::ScrollArea::vertical().id_salt("start-right").auto_shrink([false, false]).show(ui, |ui| {
-                ui.add_space(2.0);
+                ui.add_space(40.0);
                 match &focused {
                     None => {
                         ui.label(RichText::new("No cluster selected").size(z(18.0)).color(TEXT_SUBTLE()));

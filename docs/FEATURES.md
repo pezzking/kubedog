@@ -3,7 +3,7 @@
 The short version is in the [README](../README.md). This is the whole list.
 
 - **Clusters:** a start page with every context from your kubeconfig files.
-  - Settings can be opened from the start page (the gear at the top right, or ⌘,), before any cluster is open.
+  - Settings can be opened from the start page (the Settings button under the list, or ⌘,), before any cluster is open.
   - The highlighted block is the selected cluster, whose details are shown next to the list; the tick in its circle
     says which clusters are picked to open. The two are apart: a click on a block selects, a click on a circle ticks.
   - Add more kubeconfig files, or paste a kubeconfig.
