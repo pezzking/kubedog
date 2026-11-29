@@ -333,8 +333,6 @@ enum Action {
     Cnpg { ctx: String, args: Vec<String>, what: String },
     /// Delete any object by resource name (custom resources).
     DeleteRaw { ctx: String, resource: String, ns: Option<String>, name: String },
-    /// Shells in several pods (an exec in each), on one page.
-    Shells { ctx: String, pods: Vec<split::SplitPod> },
 }
 
 impl Action {
@@ -353,7 +351,7 @@ impl Action {
             Action::Grab { grab } => &grab.ctx,
             Action::NetTry { tries } => tries.first().map(|t| t.ctx.as_str()).unwrap_or(""),
             Action::Run { sel, .. } | Action::Create { sel, .. } => &sel.ctx,
-            Action::DeleteRaw { ctx, .. } | Action::Cnpg { ctx, .. } | Action::Shells { ctx, .. } => ctx,
+            Action::DeleteRaw { ctx, .. } | Action::Cnpg { ctx, .. } => ctx,
         }
     }
 }
@@ -1557,10 +1555,6 @@ impl KubedogApp {
             self.start_many(ctx, what, *verb, items);
             return;
         }
-        if let Action::Shells { pods, .. } = action {
-            self.start_shells(pods);
-            return;
-        }
         if let Action::Grab { grab } = action {
             self.start_grab(*grab);
             return;
@@ -1571,7 +1565,7 @@ impl KubedogApp {
         }
         self.busy += 1;
         match action {
-            Action::DeleteRaw { .. } | Action::NetTry { .. } | Action::OvnTrace { .. } | Action::Grab { .. } | Action::Many { .. } | Action::Shells { .. } => {}
+            Action::DeleteRaw { .. } | Action::NetTry { .. } | Action::OvnTrace { .. } | Action::Grab { .. } | Action::Many { .. } => {}
             Action::Create { sel, manifest, what } => {
                 let args: Vec<String> = ["--context", &sel.ctx, "create", "-f", "-"].iter().map(|x| x.to_string()).collect();
                 self.spawn(move |k| Msg::ActionDone { what, result: k.run_with_input(&args, &manifest) })

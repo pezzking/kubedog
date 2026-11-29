@@ -402,7 +402,7 @@ impl KubedogApp {
                     self.split_start(i);
                 }
             }
-            SplitKind::Shells => self.ask_shells(pods),
+            SplitKind::Shells => self.shells_for(pods),
         }
     }
 
@@ -519,7 +519,7 @@ impl KubedogApp {
         self.split.as_ref().map(|s| s.logs.iter().all(|p| !p.running || !p.lines.is_empty())).unwrap_or(true)
     }
 
-    /// For pictures: KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave|ask, with KUBEDOG_SHOT_PICK ticking the pods.
+    /// For pictures: KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave, with KUBEDOG_SHOT_PICK ticking the pods.
     pub(super) fn split_shot(&mut self) {
         if self.screenshot.is_none() || self.split.is_some() || self.shot_opened || self.view != View::Resource(Kind::Pods) || self.picks.set.len() < 2 {
             return;
@@ -540,7 +540,6 @@ impl KubedogApp {
                     }
                 }
             }
-            "ask" => self.open_split(SplitKind::Shells),
             _ => {
                 self.open_split(SplitKind::Logs);
                 if let Some(s) = self.split.as_mut() {

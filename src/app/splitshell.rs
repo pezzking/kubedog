@@ -1,31 +1,10 @@
 //! Shells in two to four pods on one page, divided like their logs. Every shell keeps its own input: what's
 //! typed goes only to the one that was clicked, which is marked. There is no typing in all of them at once, on
-//! purpose: people use this on live clusters as admin. Like one shell, they don't need the cluster unlocked; one
-//! question names every pod before they open (`ASK_FIRST`).
+//! purpose: people use this on live clusters as admin. They open right away, like one shell: no lock, no question.
 
 use super::split::{part_color, Split, SplitKind, SplitPod};
 use super::*;
 use super::terminal::Dock;
-use std::collections::BTreeSet;
-
-/// One question before shells open in several pods, naming them all. (false: they open at once, like one shell.)
-pub(super) const ASK_FIRST: bool = true;
-
-/// What happens on "Shells…": the question, or opening them.
-#[derive(Debug, PartialEq)]
-pub(super) enum ShellsGo {
-    Ask,
-    Open,
-}
-
-/// Whether to ask first. The lock isn't part of it: a shell is the person's own, as with one pod.
-pub(super) fn shells_go(ask_first: bool) -> ShellsGo {
-    if ask_first {
-        ShellsGo::Ask
-    } else {
-        ShellsGo::Open
-    }
-}
 
 pub(super) struct ShellPart {
     pub pod: SplitPod,
@@ -69,23 +48,6 @@ pub(super) fn not_running(pods: &[SplitPod]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The confirmation's words: every pod, its namespace, container and cluster.
-pub(super) fn ask_words(pods: &[SplitPod], clusters: bool) -> String {
-    let mut l = vec![format!("A shell in each of these {} pods, as your account (kubectl exec):", pods.len())];
-    for p in pods {
-        let mut t = format!("• {}/{}", p.sel.ns, p.sel.name);
-        if !p.shell_in.is_empty() {
-            t.push_str(&format!(", container {}", p.shell_in));
-        }
-        if clusters {
-            t.push_str(&format!(", in {}", ctx_label(&p.sel.ctx)));
-        }
-        l.push(t);
-    }
-    l.push("What you type goes only to the shell you clicked. Nothing is typed in all of them at once.".into());
-    l.join("\n")
-}
-
 /// For pictures: made-up screens, no shell is started.
 pub(super) fn pictures(pods: Vec<SplitPod>) -> Split {
     let mut s = Split::new(SplitKind::Shells);
@@ -105,8 +67,8 @@ pub(super) fn pictures(pods: Vec<SplitPod>) -> Split {
 }
 
 impl KubedogApp {
-    /// Shells for what's ticked: only running pods, after one question; the lock isn't asked, as for one shell.
-    pub(super) fn ask_shells(&mut self, pods: Vec<SplitPod>) {
+    /// Shells for what's ticked, at once like one shell: only running pods.
+    pub(super) fn shells_for(&mut self, pods: Vec<SplitPod>) {
         if self.demo {
             return self.toast("Demo data: shells are turned off.".into(), true);
         }
@@ -115,22 +77,12 @@ impl KubedogApp {
             let l: Vec<String> = bad.iter().map(|(n, w)| format!("{n} {w}")).collect();
             return self.toast(format!("A shell needs a running pod: {}. Untick it and try again.", l.join("; ")), true);
         }
-        let ctxs: BTreeSet<String> = pods.iter().map(|p| p.sel.ctx.clone()).collect();
-        let Some(ctx) = pods.first().map(|p| p.sel.ctx.clone()) else { return };
-        match shells_go(ASK_FIRST) {
-            ShellsGo::Open => self.start_shells(pods),
-            // The question only, not `request`: that would ask for the lock.
-            ShellsGo::Ask => {
-                let body = ask_words(&pods, ctxs.len() > 1);
-                let title = format!("Open {} shells", pods.len());
-                self.dialog = Some(Dialog::Confirm { title, body, button: "Open shells".into(), danger: false, action: Action::Shells { ctx, pods } });
-            }
-        }
+        self.start_shells(pods);
     }
 
-    /// Confirmed: one built-in terminal per pod, on the divided page.
+    /// One built-in terminal per pod, on the divided page.
     pub(super) fn start_shells(&mut self, pods: Vec<SplitPod>) {
-        // Never in a picture, even when a scripted mouse clicks the confirmation.
+        // Never in a picture, even when a scripted mouse clicks "Shells…".
         if self.screenshot.is_some() || self.demo {
             return;
         }
@@ -264,27 +216,9 @@ mod tests {
     }
 
     #[test]
-    fn asked_once_never_the_lock() {
-        assert_eq!(shells_go(true), ShellsGo::Ask);
-        assert_eq!(shells_go(false), ShellsGo::Open);
-        assert!(ASK_FIRST);
-    }
-
-    #[test]
     fn a_shell_needs_a_running_pod() {
         let l = not_running(&[pod("web-1", "Running"), pod("web-2", "Pending"), pod("web-3", "")]);
         assert_eq!(l, vec![("web-2".to_string(), "is Pending".to_string()), ("web-3".to_string(), "isn't there any more".to_string())]);
-    }
-
-    #[test]
-    fn the_question_names_every_pod() {
-        let mut b = pod("web-2", "Running");
-        b.sel.ctx = "other".into();
-        let w = ask_words(&[pod("web-1", "Running"), b], true);
-        assert!(w.contains("2 pods"));
-        assert!(w.contains("• shop/web-1, container app, in shop"));
-        assert!(w.contains("• shop/web-2, container app, in other"));
-        assert!(w.contains("goes only to the shell you clicked"));
     }
 
     #[test]

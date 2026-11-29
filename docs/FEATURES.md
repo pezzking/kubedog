@@ -57,14 +57,13 @@ The short version is in the [README](../README.md). This is the whole list.
   - Pods of several clusters can be ticked together; each keeps its cluster. The logs stop when you leave the page
     (Back or Esc), and when a cluster of theirs is closed.
 - **Shells in 2 to 4 pods side by side:** "Shells…" for what's ticked opens a built-in terminal per pod, divided the
-  same way. Like a shell in one pod, they don't need the cluster unlocked; one question names every pod, its
-  namespace, container and cluster before they open. Only running pods; one that isn't is named and nothing opens.
+  same way. They open right away, like a shell in one pod (no lock, no question). At most 4, and only running pods:
+  one that isn't is named and nothing opens.
   - Every shell has its own input. Typing goes only to the shell you clicked, which has a coloured frame and says
     "typing here"; a click outside the shells stops typing. There is no typing in all of them at once, on purpose.
   - They always use the built-in terminal, whatever terminal is chosen in Settings. They keep running while you
     look elsewhere in Kubedog, also when you switch clusters (their titles then name their cluster). They end only
     with "End them and go back", which Back on their page asks while a shell still runs; Esc is left to the shells.
-  - (A shell in one pod, from its page or its row, opens as before, without the question.)
 - **Custom resources:** every CRD of the open clusters in the sidebar, grouped by API group (with
   sub-groups such as cert-manager.io → acme) and a filter.
   - Each kind opens a list with its own printer columns; Argo CD Applications have Project, Sync,
