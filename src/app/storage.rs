@@ -34,7 +34,7 @@ impl KubedogApp {
             || self.selected.as_ref().map(|s| s.kind == Kind::PersistentVolumeClaims).unwrap_or(false)
             || (self.tab == Tab::Storage && self.selected.as_ref().map(|s| s.kind == Kind::Pods).unwrap_or(false))
             || self.pg_wants_storage()
-            || self.view == View::Incident
+            || matches!(self.view, View::Incident | View::Agent)
             || matches!(self.view, View::Op(i) if powers::op_index("ceph") == Some(i))
     }
 

@@ -44,6 +44,10 @@ mod aichat;
 mod aipage;
 mod aitools;
 mod companion;
+mod agentpage;
+mod report;
+mod channels;
+mod chanform;
 mod proxmox;
 mod nettest;
 mod netlab;
@@ -140,6 +144,8 @@ enum View {
     /// An operator's page (index into `powers::OPS`).
     Op(u8),
     Incident,
+    /// The Ai-health-agent's page (part of the Incident Room superpower).
+    Agent,
     Readiness,
 }
 
@@ -501,6 +507,10 @@ pub struct KubedogApp {
     relogin: relogin::Relogin,
     catalog: oscatalog::Catalog,
     incident: incident::Room,
+    /// The Ai Agent page, its reports and its Channels tab.
+    agent: agentpage::AgentPage,
+    reports: report::Reports,
+    chanform: chanform::ChanForm,
     ready: readiness::Ready,
     custom_tab: u8,
     /// Sort column (0 name, 1 namespace, 2.. printer columns, MAX age) and direction.
@@ -640,6 +650,9 @@ impl KubedogApp {
             relogin: Default::default(),
             catalog: Default::default(),
             incident: Default::default(),
+            agent: Default::default(),
+            reports: Default::default(),
+            chanform: Default::default(),
             ready: Default::default(),
             custom_tab: 0,
             custom_sort: (0, true),
@@ -1066,6 +1079,7 @@ impl KubedogApp {
             View::Shells => vec![Kind::Deployments],
             View::Op(i) => powers::OPS.get(i as usize).map(|o| o.kinds.to_vec()).unwrap_or_default(),
             View::Incident => self.incident_kinds(),
+            View::Agent => vec![Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims, Kind::Pods, Kind::Events],
             View::Readiness => self.ready_kinds(),
             View::ServiceMap => vec![Kind::Ingresses, Kind::Services, Kind::EndpointSlices, Kind::Pods],
             View::StorageUsage => vec![Kind::PersistentVolumeClaims, Kind::Pods],
@@ -1081,6 +1095,7 @@ impl KubedogApp {
                 | View::Postgres
                 | View::Op(_)
                 | View::Incident
+                | View::Agent
                 | View::Readiness
                 | View::Hive
                 | View::Observatory
@@ -1415,6 +1430,7 @@ impl KubedogApp {
                         }
                     }
                 }
+                Msg::Reported { channel, case, solved, result, retry_after } => self.on_reported(channel, case, solved, result, retry_after),
                 Msg::StreamEnded { id } => {
                     if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {
                         l.running = false;
@@ -2480,6 +2496,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::NetLab,
         View::Shells,
         View::Incident,
+        View::Agent,
         View::Readiness,
     ];
     if let Some(id) = name.strip_prefix("op:") {
@@ -2635,6 +2652,10 @@ pub(crate) struct Prefs {
     text_size: u8,
     /// Where the person was when Kubedog closed, to carry on from there.
     session: Session,
+    /// Where the Ai Agent reports to (never a secret: those are in the keychain, see report.rs).
+    channels: Vec<report::Channel>,
+    /// Per context: the short name used for it in reports ("shop-prod"); without one nothing is sent for it.
+    report_names: HashMap<String, String>,
 }
 
 /// The page, namespace, cluster pick, zoom and folded sidebar groups of the last session.
@@ -2715,6 +2736,8 @@ impl Default for Prefs {
             font: "ubuntu".into(),
             text_size: crate::theme::NORMAL_TEXT,
             session: Session::default(),
+            channels: vec![],
+            report_names: HashMap::new(),
         }
     }
 }
@@ -2841,6 +2864,11 @@ fn prefs_from_json(v: &Value) -> Prefs {
                     .collect()
             })
             .unwrap_or_default(),
+        channels: v["channels"].as_array().map(|a| a.iter().filter_map(report::Channel::from_json).collect()).unwrap_or_default(),
+        report_names: v["report_names"]
+            .as_object()
+            .map(|m| m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.trim().to_string()))).filter(|(_, x)| !x.is_empty()).collect())
+            .unwrap_or_default(),
         groups: v["groups"]
             .as_array()
             .map(|a| {
@@ -2924,6 +2952,8 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "font": p.font,
         "text_size": p.text_size,
         "groups": p.groups.iter().map(|g| serde_json::json!({"name": g.name, "contexts": g.contexts})).collect::<Vec<_>>(),
+        "channels": p.channels.iter().map(|c| c.json()).collect::<Vec<_>>(),
+        "report_names": p.report_names,
     })
 }
 
@@ -7023,6 +7053,7 @@ impl KubedogApp {
                         "pulsar" | "pucluster" => View::Pulsar,
                         "hive" => View::Hive,
                         "incident" => View::Incident,
+                        "agent" => View::Agent,
                         "readiness" => View::Readiness,
                         p if p.starts_with("op:") => powers::op_index(&p[3..]).map(View::Op).unwrap_or(View::Helm),
                         "observatory" => View::Observatory,
@@ -7033,7 +7064,22 @@ impl KubedogApp {
                         _ => View::Resource(Kind::Pods),
                     };
                     self.set_view(v);
+                    // The Ai Agent's tab: KUBEDOG_SHOT_TAB=cases|did|channels.
+                    if v == View::Agent {
+                        if let Some(t) = std::env::var("KUBEDOG_SHOT_TAB").ok().and_then(|t| agentpage::shot_tab(&t)) {
+                            self.agent.tab = t;
+                        }
+                    }
                 }
+            }
+            // Made-up channels for the Ai Agent's Channels tab (KUBEDOG_SHOT_CHANNELS=1): never saved, no keychain.
+            if self.connected && std::env::var("KUBEDOG_SHOT_CHANNELS").is_ok() {
+                self.shot_channels();
+            }
+            // Made-up cases of the Ai-health-agent (KUBEDOG_SHOT_CASES=1), on any page, so the sidebar and the
+            // Incident Room show them too.
+            if self.connected && !self.active.is_empty() {
+                self.companion_shot_cases();
             }
             // Manual check of the built-in terminal: a local shell only, never the cluster.
             if self.connected && page == "terminal" && !self.term.has_sessions() && self.frames > 10 {
@@ -7464,7 +7510,7 @@ impl eframe::App for KubedogApp {
         self.picks_bar(ui);
         // With the AI's panel open, what the page shows is written down for it.
         // (Only of the pages that are told that way.)
-        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Readiness | View::NetLab));
+        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::NetLab));
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_DEFAULT()))
             .show(ui, |ui| {
@@ -7500,6 +7546,7 @@ impl eframe::App for KubedogApp {
                             View::Shells => self.shells_view(ui),
                             View::Op(i) => self.op_view(ui, i),
                             View::Incident => self.incident_view(ui),
+                            View::Agent => self.agent_view(ui),
                             View::Readiness => self.readiness_view(ui),
                         }
                     }
@@ -7784,6 +7831,62 @@ fn demo_logs() -> Vec<LogLine> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn channels_and_report_names_are_kept() {
+        use super::*;
+        let mut p = Prefs::default();
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert(report::X_TO.to_string(), "ops@example.com".to_string());
+        p.channels = vec![report::Channel { id: "c1".into(), kind: report::ChannelKind::Mattermost, name: "Platform team".into(), host: "chat.example.com".into(), ..Default::default() }, report::Channel { id: "c2".into(), kind: report::ChannelKind::Email, extra, ..Default::default() }];
+        p.report_names.insert("admin@shop-prod.192.0.2.10".into(), "shop-prod".into());
+        let back = prefs_from_json(&prefs_to_json(&p));
+        assert_eq!(back.channels, p.channels);
+        assert_eq!(back.report_names, p.report_names);
+        // A prefs.json from before has neither, and still loads.
+        let old = serde_json::json!({"contexts": ["shop-prod"], "theme": "light", "powers": {"incident": "on"}});
+        let o = prefs_from_json(&old);
+        assert!(o.channels.is_empty() && o.report_names.is_empty());
+        assert_eq!((o.contexts, o.theme), (vec!["shop-prod".to_string()], "light".to_string()));
+        // A channel of an unknown kind, or an empty short name, is left out.
+        let odd = prefs_from_json(&serde_json::json!({"channels": [{"id": "x", "kind": "fax"}, {"id": "y", "kind": "discord"}], "report_names": {"a": " ", "b": "shop-test"}}));
+        assert_eq!(odd.channels.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["y"]);
+        assert_eq!(odd.report_names.len(), 1);
+    }
+
+    #[test]
+    fn the_ai_agent_page() {
+        use super::*;
+        assert_eq!(incident::TABS.len(), 6);
+        assert!(!incident::TABS.contains(&"Ai-health-agent"));
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.prefs.powers.insert("incident".into(), "on".into());
+        let pages: Vec<(View, &str)> = a.power_pages();
+        let i = pages.iter().position(|p| p.0 == View::Incident).unwrap();
+        assert_eq!(pages[i + 1], (View::Agent, "Ai Agent"));
+        assert_eq!(pages.iter().filter(|p| p.0 == View::Agent).count(), 1);
+        // With the Incident Room off, the page is gone too.
+        a.prefs.powers.insert("incident".into(), "off".into());
+        assert!(!a.power_pages().iter().any(|p| p.0 == View::Agent || p.0 == View::Incident));
+        assert_eq!(view_from_name("Agent"), Some(View::Agent));
+        // A tab number from before the seventh tab moved is drawn as the last one, without a crash.
+        a.prefs.powers.insert("incident".into(), "on".into());
+        a.incident.tab = 6;
+        a.agent.tab = 9;
+        a.connected = true;
+        for v in [View::Incident, View::Agent] {
+            a.view = v;
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| if v == View::Incident { a.incident_view(ui) } else { a.agent_view(ui) });
+            });
+            out.textures_delta.clear();
+            let _ = a.page_name();
+            let _ = a.page_noun();
+        }
+        assert_eq!(a.incident.tab, 5);
+        assert_eq!(a.agent.tab, 2);
+    }
+
     #[test]
     fn context_and_namespace_columns_follow_their_names() {
         use super::*;

@@ -235,11 +235,13 @@ pub(super) fn gate(on: bool, screenshot: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn host_of(url: &str) -> String {
+/// The host of an address, lowercase, without brackets; empty when there is none.
+pub(super) fn host_of(url: &str) -> String {
     url.parse::<ureq::http::Uri>().ok().and_then(|u| u.host().map(|h| h.trim_matches(|c| c == '[' || c == ']').to_lowercase())).unwrap_or_default()
 }
 
-fn loopback(h: &str) -> bool {
+/// This computer: localhost or a loopback address.
+pub(super) fn loopback(h: &str) -> bool {
     h == "localhost" || h.parse::<std::net::IpAddr>().map(|a| a.is_loopback()).unwrap_or(false)
 }
 
@@ -528,6 +530,56 @@ fn agent(url: &str, cloud: bool) -> ureq::Agent {
     b.build().new_agent()
 }
 
+/// For reports (`report.rs`, `channels.rs`): an agent with a short time (15 seconds), https only (plain http only to
+/// 127.0.0.1), no redirects, certificates always checked against this computer's list or,
+/// with `ca` (PEM), against those; the proxy of the environment only for a cloud. With `http_status_as_error(false)`
+/// a 3xx comes back as a normal answer: only a 2xx counts as sent.
+pub(super) fn report_agent(url: &str, cloud: bool, ca: &str) -> Result<ureq::Agent, String> {
+    let h = host_of(url);
+    // Plain http only to 127.0.0.1 itself: not other loopback addresses, not ::1, not "localhost".
+    let local = h == "127.0.0.1";
+    if !url.starts_with("https://") && !(local && url.starts_with("http://")) {
+        return Err("Only https addresses are used (plain http only on this computer).".into());
+    }
+    let roots = if ca.trim().is_empty() {
+        ureq::tls::RootCerts::PlatformVerifier
+    } else {
+        let ders = grafana::pem_ders(ca).into_iter().collect::<Option<Vec<_>>>().filter(|d| !d.is_empty()).ok_or("The certificate authorities in Settings can't be read.")?;
+        let list: Vec<_> = ders.iter().map(|d| ureq::tls::Certificate::from_der(d).to_owned()).collect();
+        ureq::tls::RootCerts::new_with_certs(&list)
+    };
+    let mut b = ureq::Agent::config_builder()
+        .https_only(!local)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_global(Some(Duration::from_secs(15)))
+        .user_agent("Kubedog")
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots).build());
+    if !cloud {
+        b = b.proxy(None);
+    }
+    Ok(b.build().new_agent())
+}
+
+/// Like `trouble`, for reports: a few fixed words, never the error's own text (it can hold the address, and a
+/// report's address can be its secret).
+pub(super) fn report_trouble(e: &ureq::Error) -> String {
+    let low = e.to_string().to_lowercase();
+    if low.contains("certificate") || low.contains("unknownissuer") {
+        return "The server's certificate isn't trusted by this computer.".into();
+    }
+    match e {
+        ureq::Error::HostNotFound => "That name can't be found from this computer.".into(),
+        ureq::Error::ConnectionFailed => "Nothing answers at that address.".into(),
+        ureq::Error::Timeout(_) => "It didn't answer in time.".into(),
+        ureq::Error::Io(x) if x.kind() == std::io::ErrorKind::ConnectionRefused => "Nothing answers at that address.".into(),
+        ureq::Error::Io(_) => "The connection broke off.".into(),
+        ureq::Error::Tls(_) => "A safe connection couldn't be made.".into(),
+        _ => "It couldn't be sent.".into(),
+    }
+}
+
 fn trouble(e: &ureq::Error) -> String {
     let low = e.to_string().to_lowercase();
     if low.contains("certificate") || low.contains("unknownissuer") {
@@ -717,10 +769,24 @@ fn keychain(id: &str, address: &str) -> Result<keyring::Entry, String> {
 
 /// Takes a key out of the keychain by its name; true when there was one. Also the name from before keys went by
 /// address, so an old key can't linger.
-fn forget_key(name: &str) -> bool {
-    let gone = |n: &str| keyring::Entry::new("kubedog", n).ok().is_some_and(|e| e.delete_credential().is_ok());
-    let old = name.split_once('@').map(|x| gone(x.0)).unwrap_or(false);
-    gone(name) || old
+pub(super) fn forget_key(name: &str) -> bool {
+    let old = name.split_once('@').map(|x| forget_entry(x.0)).unwrap_or(false);
+    forget_entry(name) || old
+}
+
+/// Takes one entry out of the keychain by its exact name, nothing else; true when there was one.
+pub(super) fn forget_entry(name: &str) -> bool {
+    keyring::Entry::new("kubedog", name).ok().is_some_and(|e| e.delete_credential().is_ok())
+}
+
+/// Reads one entry of the keychain by its name: `None` when there is none. `what` begins the error ("The key").
+pub(super) fn read_entry(name: &str, what: &str) -> Result<Option<String>, String> {
+    let e = keyring::Entry::new("kubedog", name).map_err(|e| format!("The system's keychain: {e}"))?;
+    match e.get_password() {
+        Ok(k) => Ok(Some(k)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("{what} couldn't be read from the keychain: {e}")),
+    }
 }
 
 /// Puts a key in the keychain. When the system says one is already there that this Kubedog may not change (kept
@@ -736,15 +802,9 @@ pub(super) fn keep_in(entry: &keyring::Entry, secret: &str) -> Result<(), String
 }
 
 fn key_of(id: &str, address: &str) -> Result<Option<String>, String> {
-    if key_name(id, address).is_none() {
-        return Ok(None);
-    }
-    match keychain(id, address)?.get_password() {
-        Ok(k) => Ok(Some(k)),
-        // A key kept before keys went by address isn't known to be for this one: it's typed again.
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(format!("The key couldn't be read from the keychain: {e}")),
-    }
+    // A key kept before keys went by address isn't known to be for this one: it's typed again.
+    let Some(name) = key_name(id, address) else { return Ok(None) };
+    read_entry(&name, "The key")
 }
 
 /// A typed command as program and options; quotes keep spaces together. No shell.
@@ -1908,6 +1968,17 @@ mod tests {
         }
         assert!(cloud_name("kimi:cloud") && cloud_name("gpt-oss:120b-cloud") && !cloud_name("llama3"));
         assert_eq!(ollama_models(&json!({"models": [{"name": "a", "remote_host": "https://x"}, {"name": "b"}, {"name": "c", "remote_model": "y"}]})), vec![("a".to_string(), true), ("b".into(), false), ("c".into(), true)]);
+    }
+
+    #[test]
+    fn report_addresses() {
+        // Building an agent reaches nothing: only the address is checked.
+        for ok in ["https://hooks.example.com/x", "http://127.0.0.1:8080/hook", "https://127.0.0.1/x", "https://[::1]/x"] {
+            assert!(report_agent(ok, false, "").is_ok(), "{ok}");
+        }
+        for bad in ["http://hooks.example.com/x", "http://127.0.0.2:8080/x", "http://[::1]:8080/x", "http://localhost:8080/x", "http://192.0.2.7/x", "ftp://127.0.0.1/x", ""] {
+            assert!(report_agent(bad, false, "").is_err(), "{bad}");
+        }
     }
 
     #[test]

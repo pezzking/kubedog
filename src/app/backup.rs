@@ -27,6 +27,9 @@ pub(super) fn export_json(p: &Prefs) -> Value {
         for c in m.get_mut("grafana").and_then(|g| g.as_object_mut()).into_iter().flat_map(|g| g.values_mut()) {
             c["keep"] = false.into();
         }
+        if let Some(c) = m.get_mut("channels") {
+            channels_out(c);
+        }
     }
     let files: Vec<Value> = p.kubeconfigs.iter().filter(|f| !f.managed).map(|f| serde_json::json!({"path": f.path, "enabled": f.enabled})).collect();
     serde_json::json!({"kubedog_settings": 1, "version": env!("CARGO_PKG_VERSION"), "settings": s, "kubeconfig_files": files})
@@ -73,6 +76,7 @@ pub(super) fn import_into(now: &Prefs, file: &Value, exists: &dyn Fn(&str) -> bo
         }
     }
     j["kubeconfigs"] = files.into();
+    channels_in(now, &mut j);
     let p = prefs_from_json(&j);
     let mut said = format!("From Kubedog {}: settings for {} clusters with their namespaces listed", file["version"].as_str().unwrap_or("of an unknown version"), p.ctx_namespaces.len());
     if added > 0 {
@@ -82,6 +86,23 @@ pub(super) fn import_into(now: &Prefs, file: &Value, exists: &dyn Fn(&str) -> bo
         said += &format!(", {gone} kubeconfig files that aren't on this computer (left out)");
     }
     Ok((p, said + "."))
+}
+
+/// The Ai Agent's channels as they go into the file (`channels` of `prefs_to_json`): without what's personal
+/// (`report::PERSONAL` keys of `extra`: mail addresses, phone numbers). Secrets were never in them.
+fn channels_out(list: &mut Value) {
+    for c in list.as_array_mut().into_iter().flatten() {
+        if let Some(x) = c.get_mut("extra").and_then(|x| x.as_object_mut()) {
+            x.retain(|k, _| !report::PERSONAL.contains(&k.as_str()));
+        }
+    }
+}
+
+/// The channels a file brings, in `j` (this computer's settings with the file's over them): what to keep of this
+/// computer's own channels, and how an imported one says it "needs its address again". Not written yet: for now
+/// the file's channels are taken as they are.
+fn channels_in(now: &Prefs, j: &mut Value) {
+    let _ = (now, j);
 }
 
 impl KubedogApp {
@@ -287,6 +308,18 @@ mod tests {
         // Where AI is on already, the file's AI settings are taken as they are.
         here.ai.on = true;
         assert!(import_into(&here, &file, &|_| false).unwrap().0.ai.on);
+        // Channels go without who gets them (mail addresses, phone numbers); a secret was never in them.
+        let mut ch = Prefs::default();
+        let mut extra = std::collections::BTreeMap::new();
+        for (k, v) in [(report::X_TO, "ops@example.com"), (report::X_FROM, "kubedog@example.com"), (report::X_USER, "me@example.com"), (report::X_RECIPIENTS, "+15550100"), (report::X_NUMBER, "+15550101"), (report::X_CHAT, "-100123"), (report::X_PORT, "587")] {
+            extra.insert(k.to_string(), v.to_string());
+        }
+        ch.channels = vec![report::Channel { id: "c1".into(), kind: report::ChannelKind::Email, name: "ops".into(), host: "mail.example.com".into(), extra, ..Default::default() }];
+        let out = export_json(&ch).to_string();
+        for x in ["ops@example.com", "kubedog@example.com", "me@example.com", "+15550100", "+15550101", "-100123"] {
+            assert!(!out.contains(x), "{x}");
+        }
+        assert!(out.contains("mail.example.com") && out.contains("587"));
         // Not ours.
         assert!(import_into(&here, &serde_json::json!({"theme": "dark"}), &|_| true).is_err());
         assert!(import_into(&here, &serde_json::json!({"kubedog_settings": 1}), &|_| true).is_err());

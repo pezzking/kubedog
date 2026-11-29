@@ -184,8 +184,10 @@ impl KubedogApp {
         self.airgap_forced() || self.prefs.airgapped
     }
 
-    /// For Settings: by the installation, switched on, and switched on by itself. A screenshot can make it up.
-    fn airgap_state(&mut self) -> (bool, bool, bool) {
+    /// For Settings (and the Ai Agent's Channels tab: use `.1` to show what's paused): by the installation, switched
+    /// on, and switched on by itself. A screenshot can make it up (KUBEDOG_SHOT_AIRGAPPED=on|auto|forced); `airgapped()`
+    /// is what decides sending, and nothing is sent in a screenshot anyway.
+    pub(super) fn airgap_state(&mut self) -> (bool, bool, bool) {
         let forced = self.airgap_forced();
         if self.screenshot.is_some() {
             let v = std::env::var("KUBEDOG_SHOT_AIRGAPPED").unwrap_or_default();
@@ -193,6 +195,10 @@ impl KubedogApp {
         }
         (forced, forced || self.prefs.airgapped, self.prefs.airgapped && self.prefs.airgapped_auto)
     }
+
+    /// Air-gapped was just switched on by itself: a message at the top of the app when that pauses channels of the
+    /// Ai Agent ("Air-gapped switched on by itself: 1 channel is paused"). Not written yet.
+    pub(super) fn airgap_auto_on(&mut self) {}
 
     /// Every frame: takes an answer that came, and asks when a day has passed. Never in a screenshot.
     pub(super) fn update_tick(&mut self) {
@@ -240,6 +246,7 @@ impl KubedogApp {
                     if stop && !self.prefs.airgapped {
                         self.prefs.airgapped = true;
                         self.prefs.airgapped_auto = true;
+                        self.airgap_auto_on();
                     }
                     self.save();
                 }

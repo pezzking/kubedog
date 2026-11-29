@@ -485,6 +485,15 @@ pub enum Msg {
     StreamEnded {
         id: u64,
     },
+    /// How a report to a channel went (app/report.rs): the channel's id, the case it was about (None for a "more
+    /// problems" line or a try), whether it was the "solved" message, and the seconds the channel asked to wait.
+    Reported {
+        channel: String,
+        case: Option<u64>,
+        solved: bool,
+        result: Result<(), String>,
+        retry_after: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug)]

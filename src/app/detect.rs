@@ -93,6 +93,83 @@ pub(super) fn service_names(t: &str, ns: &str) -> Vec<(String, String)> {
     out
 }
 
+/// What can be said of a cause outside Kubedog (a report to a channel): a `Clue`'s title as it is when its shape is
+/// known to hold only Kubedog's own words and names of objects, else "see Kubedog". Titles that carry text from an
+/// event, a log or an object's values (a variable's value, a reason Kubernetes doesn't name) never pass.
+pub(super) fn safe_cause(title: &str) -> String {
+    const SEE: &str = "see Kubedog";
+    // Kubedog's own words, as `pod_clues` and `investigate` write them.
+    const FIXED: &[&str] = &[
+        "no clear cause yet",
+        "It can't be placed on a node",
+        "Its node didn't take it",
+        "It was pushed off its node",
+        "Its image can't be fetched: no access",
+        "Its image doesn't exist",
+        "Its image can't be fetched",
+        "Its configuration is missing something",
+        "It ran out of memory",
+        "It runs out of memory",
+        "It keeps crashing",
+        "It runs but isn't ready",
+        "It waits for an init container",
+        "The namespace's quota is full",
+        "Its pods can't be made",
+    ];
+    // Reasons of warnings that Kubernetes' own parts give (kubelet, scheduler, controllers, volumes).
+    const REASONS: &[&str] = &[
+        "FailedMount", "FailedAttachVolume", "FailedMapVolume", "Unhealthy", "FailedScheduling", "BackOff", "FailedCreate", "FailedCreatePodSandBox",
+        "FailedKillPod", "FailedSync", "FailedPreStopHook", "FailedPostStartHook", "FailedBinding", "ProvisioningFailed", "FailedDelete", "Evicted",
+        "NodeNotReady", "OOMKilling", "ExceededGracePeriod", "FailedGetScale", "FailedComputeMetricsReplicas", "FailedGetResourceMetric", "Failed", "ErrImageNeverPull",
+    ];
+    let t = title.trim();
+    if FIXED.contains(&t) {
+        return t.to_string();
+    }
+    // A name of an object: lowercase letters, digits, '-' and '.', as Kubernetes allows.
+    let name = |n: &str| !n.is_empty() && n.len() <= 253 && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.') && n.as_bytes()[0].is_ascii_alphanumeric();
+    let between = |pre: &str, post: &str| t.strip_prefix(pre).and_then(|r| r.strip_suffix(post)).map(name).unwrap_or(false);
+    for (pre, post) in [("Service ", " doesn't exist"), ("No pod matches service ", ""), ("Config map ", " doesn't exist"), ("Claim ", " doesn't exist"), ("Claim ", " is full"), ("Service ", " sends to a port that isn't there"), ("Node ", " is not ready")] {
+        if between(pre, post) {
+            return t.to_string();
+        }
+    }
+    // "Node web-1: ready, but under pressure", "Claim data: pending: waiting for a volume", "Autoscaler web: …":
+    // a name and one of `face::verdict`'s own headings.
+    let heads: &[(&str, &[&str])] = &[
+        ("Node ", &["ready, but under pressure", "ready, scheduling disabled"]),
+        ("Claim ", &["lost: its volume is gone", "pending: waiting for a volume"]),
+        ("Autoscaler ", &["can't read its metrics", "not able to scale"]),
+    ];
+    for (pre, ok) in heads {
+        if let Some((n, h)) = t.strip_prefix(pre).and_then(|r| r.split_once(": ")) {
+            let max = *pre == "Autoscaler " && h.strip_prefix("at max replicas (").and_then(|x| x.strip_suffix(')')).map(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit())).unwrap_or(false);
+            if name(n) && (ok.contains(&h) || max) {
+                return t.to_string();
+            }
+        }
+    }
+    if let Some(r) = t.strip_prefix("Warning: ") {
+        if REASONS.iter().any(|x| face::spaced(x).to_lowercase() == r) {
+            return t.to_string();
+        }
+        return SEE.into();
+    }
+    // "Changed 5m before the trouble: deployment shop/web" or "…: rollout of shop/web".
+    if let Some((d, what)) = t.strip_prefix("Changed ").and_then(|r| r.split_once(" before the trouble: ")) {
+        let dur = !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit() || b"smhdy".contains(&b));
+        let kinds = [Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs, Kind::ConfigMaps, Kind::Services, Kind::Ingresses, Kind::NetworkPolicies, Kind::HorizontalPodAutoscalers, Kind::PersistentVolumeClaims, Kind::Nodes];
+        let obj = |x: &str| x.split_once('/').map(|(ns, n)| (ns.is_empty() || name(ns)) && name(n)).unwrap_or(false);
+        let ok = what.strip_prefix("rollout of ").map(obj).unwrap_or(false) || kinds.iter().any(|k| what.strip_prefix(k.singular()).and_then(|x| x.strip_prefix(' ')).map(obj).unwrap_or(false));
+        if dur && ok {
+            return t.to_string();
+        }
+    }
+    // Everything else, such as "It's told to call …" and "Something it calls is down: …", whose names come from
+    // the values of variables.
+    SEE.into()
+}
+
 impl KubedogApp {
     /// Everything that speaks for a cause, the likeliest first.
     pub(super) fn investigate(&self, sel: &Selected) -> Vec<Clue> {
@@ -460,5 +537,19 @@ mod tests {
         assert_eq!(service_names("http://cache:6379", "web"), vec![("web".to_string(), "cache".to_string())]);
         assert_eq!(service_names("https://example.com/a", "web"), vec![]);
         assert_eq!(service_names("plain text", "web"), vec![]);
+    }
+
+    #[test]
+    fn causes_that_may_leave() {
+        // Kubedog's own words and names of objects pass.
+        for t in ["It runs out of memory", "no clear cause yet", "The namespace's quota is full", "Service web doesn't exist", "No pod matches service web", "Config map web-conf doesn't exist", "Claim data-db-2 is full", "Claim data: pending: waiting for a volume", "Node worker-1 is not ready", "Node worker-1: ready, but under pressure", "Autoscaler web: at max replicas (10)", "Service web sends to a port that isn't there", "Warning: failed mount", "Warning: unhealthy", "Warning: failed scheduling", "Changed 5m before the trouble: deployment shop/web", "Changed 1h3m before the trouble: rollout of shop/web", "Changed 90s before the trouble: config map shop/web-conf", "Changed 2m10s before the trouble: node /worker-1"] {
+            assert_eq!(safe_cause(t), t, "{t}");
+        }
+        // Text from values, events or anything unknown doesn't.
+        for t in ["It's told to call db.shop, which doesn't exist", "Something it calls is down: db.shop", "Warning: my app says password=hunter2", "Warning: custom reason", "Service Web doesn't exist", "Service web doesn't exist; token=abc", "Node worker-1: anything else", "Claim data: Pending", "Autoscaler web: at max replicas (ten)", "Changed soon before the trouble: deployment shop/web", "Changed 5m before the trouble: secret shop/key", "0/3 pods ready", "", "Service https://u:p@example.com doesn't exist"] {
+            assert_eq!(safe_cause(t), "see Kubedog", "{t}");
+        }
+        // Every warning's title that `investigate` gives with a reason of the list passes as it's written there.
+        assert_eq!(safe_cause(&format!("Warning: {}", face::spaced("FailedAttachVolume").to_lowercase())), "Warning: failed attach volume");
     }
 }

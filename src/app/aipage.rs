@@ -149,7 +149,8 @@ impl KubedogApp {
             View::NetLab => "Network Lab".into(),
             View::Shells => "Shell".into(),
             View::Op(i) => powers::OPS.get(i as usize).map(|o| o.label.to_string()).unwrap_or_default(),
-            View::Incident => format!("Incident Room, {}", ["What changed", "Why is it broken", "Errors in logs", "Can A reach B", "Compare clusters", "Drift from Git", "Ai-health-agent"][self.incident.tab.min(6)]),
+            View::Incident => format!("Incident Room, {}", incident::TABS[self.incident.tab.min(incident::TABS.len() - 1)]),
+            View::Agent => format!("Ai Agent, {}", agentpage::TABS[self.agent.tab.min(agentpage::TABS.len() - 1)]),
             View::Readiness => "Readiness".into(),
         };
         let ns = match &self.ns_filter {
@@ -194,8 +195,12 @@ impl KubedogApp {
                 (2, _) => "these log errors".into(),
                 (3, _) => "this connection".into(),
                 (4, _) => "these differences".into(),
-                (6, _) => "the Ai-health-agent's cases".into(),
                 _ => "this drift".into(),
+            },
+            View::Agent => match self.agent.tab {
+                0 => "the Ai-health-agent's cases".into(),
+                1 => "what the Ai-health-agent did".into(),
+                _ => "the Ai-health-agent's channels".into(),
             },
             View::Readiness => "readiness".into(),
         }
@@ -286,13 +291,13 @@ impl KubedogApp {
                 // (The figures from Grafana and Proxmox stay out: they may be about more than these clusters.)
                 self.list_facts(&mut f, Kind::Nodes, 60);
             }
-            View::Op(_) | View::Incident | View::Readiness | View::NetLab => {
+            View::Op(_) | View::Incident | View::Agent | View::Readiness | View::NetLab => {
                 if self.view == View::Incident && self.incident.tab == 0 {
                     for m in self.moments(6 * 3600).into_iter().take(50) {
                         f.add(Class::State, format!("{}: {} ({})", ops::ago(kube::now_secs(), Some(m.at)), m.title, m.detail), m.go);
                     }
                 }
-                if self.view == View::Incident && self.incident.tab == 6 {
+                if self.view == View::Agent && self.agent.tab == 0 {
                     for c in &self.companion.cases {
                         f.add(Class::State, format!("Case: {} {}{}: {}; {}{}", c.sel.kind.singular(), c.sel.name, if c.sel.ns.is_empty() { String::new() } else { format!(" in {}", c.sel.ns) }, c.head, c.cause, if c.gone.is_some() { " (solved)" } else { "" }), Some(Go::Object(c.sel.clone())));
                     }

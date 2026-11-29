@@ -26,6 +26,8 @@ rustls-platform-verifier = "0.7"
 ring = "0.17"
 # Keys for AI services are kept in the system's own keychain.
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "linux-native"] }
+# Email for the Ai Agent's reports: SMTP with TLS only, the same rustls with ring as the rest (no tokio, no native-tls). MIT.
+lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "rustls-platform-verifier"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"

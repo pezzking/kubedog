@@ -14,7 +14,8 @@ const STAYS: (i64, i64) = (45, 300);
 /// A moment for its pods and events to be read before an AI looks at it.
 const READ: i64 = 20;
 
-const NO_CAUSE: &str = "no clear cause yet";
+/// The cause while none is named yet (see `report::named`).
+pub(super) const NO_CAUSE: &str = "no clear cause yet";
 
 type Key = (String, Kind, String, String);
 
@@ -36,6 +37,10 @@ pub(super) struct Case {
     tried: bool,
     /// When its cause was last looked for.
     looked: i64,
+    /// Where its problem was reported: (channel id, when, how it went). Filled by `report.rs`.
+    pub sent: Vec<(String, i64, Result<(), String>)>,
+    /// The same for its "solved" message.
+    pub solved_sent: Vec<(String, i64, Result<(), String>)>,
 }
 
 #[derive(Default)]
@@ -43,13 +48,19 @@ pub(super) struct Companion {
     pub cases: Vec<Case>,
     /// First seen, and whether that was in the first look.
     sights: HashMap<Key, (i64, bool)>,
-    started: HashSet<String>,
+    /// The clusters that had their first look since watching began.
+    pub(super) started: HashSet<String>,
+    /// Per cluster, when it last had a look (`companion_look` got all it watches), for the page's "Last look".
+    pub(super) last_look: HashMap<String, i64>,
     /// An investigation that runs: (case, conversation).
     pub chat: Option<Chat>,
     case: u64,
     asked: VecDeque<i64>,
     n: u64,
-    list: bool,
+    /// Whether an answer's list of facts is shown.
+    pub(super) list: bool,
+    /// What it did, for the Ai Agent page: the last `report::LOG_MAX` lines (`agent_log`). In memory only.
+    pub log: VecDeque<report::Line>,
 }
 
 /// What became of the problems, from the ones seen now. Returns the ones that are new cases.
@@ -66,6 +77,11 @@ fn sort_out(sights: &mut HashMap<Key, (i64, bool)>, ctx: &str, now: i64, first: 
     out
 }
 
+/// What a case is about, for the log: "deployment web".
+fn about(s: &Selected) -> String {
+    format!("{} {}", s.kind.singular(), s.name)
+}
+
 /// May the AI look by itself now? Only new problems, in clusters with that switch, a few an hour.
 fn may_ask(asked: &mut VecDeque<i64>, now: i64, cap: u32, how: Option<&str>, old: bool) -> bool {
     while asked.front().map(|t| now - t >= 3600).unwrap_or(false) {
@@ -75,7 +91,8 @@ fn may_ask(asked: &mut VecDeque<i64>, now: i64, cap: u32, how: Option<&str>, old
 }
 
 impl KubedogApp {
-    fn watched(&self, ctx: &str) -> Option<&str> {
+    /// How a cluster is watched: "watch", "ai", or `None` when it isn't.
+    pub(super) fn watched(&self, ctx: &str) -> Option<&str> {
         self.prefs.ai.watch.get(ctx).map(|s| s.as_str())
     }
 
@@ -109,11 +126,17 @@ impl KubedogApp {
         // What couldn't be read now says nothing: neither broken nor solved.
         let read: Vec<Kind> = [Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims].into_iter().filter(|k| self.lists.get(&Self::list_key(ctx, *k)).map(|l| l.error.is_none() && l.fetched.is_some()).unwrap_or(false)).collect();
         let now = kube::now_secs();
+        self.companion.last_look.insert(ctx.to_string(), now);
         let l: Vec<(Selected, Tone, String)> = self.problems(ctx).into_iter().filter(|x| read.contains(&x.0.kind)).collect();
         let first = self.companion.started.insert(ctx.to_string());
+        if first {
+            let n = l.len();
+            self.agent_log(report::Line { at: now, ctx: ctx.into(), step: report::Step::Watching, about: String::new(), note: if n == 0 { String::new() } else { format!("{} there already (not reported)", many(n as i64, "problem")) }, channel: None, case: None });
+        }
         let key = |s: &Selected| -> Key { (s.ctx.clone(), s.kind, s.ns.clone(), s.name.clone()) };
         let seen: Vec<(Key, Tone)> = l.iter().map(|x| (key(&x.0), x.1)).collect();
         let due = sort_out(&mut self.companion.sights, ctx, now, first, &seen);
+        let mut solved = vec![];
         for c in self.companion.cases.iter_mut().filter(|c| c.sel.ctx == ctx && c.gone.is_none() && read.contains(&c.sel.kind)) {
             match l.iter().find(|x| x.0 == c.sel) {
                 Some((_, t, head)) => {
@@ -121,8 +144,15 @@ impl KubedogApp {
                     c.tone = *t;
                     c.head = head.clone();
                 }
-                None => c.gone = Some(now),
+                None => {
+                    c.gone = Some(now);
+                    solved.push((c.id, about(&c.sel), now - c.first));
+                }
             }
+        }
+        for (id, what, took) in solved {
+            self.agent_log(report::Line { at: now, ctx: ctx.into(), step: report::Step::Solved, about: what, note: format!("after {}", kube::human_duration(took.max(0))), channel: None, case: Some(id) });
+            self.report_solved(id);
         }
         let mut news = vec![];
         for (k, old) in due {
@@ -131,8 +161,11 @@ impl KubedogApp {
                 continue;
             }
             self.companion.n += 1;
-            self.companion.cases.push(Case { id: self.companion.n, sel: sel.clone(), tone: *t, head: head.clone(), cause: String::new(), first: now, last: now, gone: None, old, seen: false, chat: None, ai_err: None, tried: false, looked: now });
+            let id = self.companion.n;
+            self.companion.cases.push(Case { id, sel: sel.clone(), tone: *t, head: head.clone(), cause: String::new(), first: now, last: now, gone: None, old, seen: false, chat: None, ai_err: None, tried: false, looked: now, sent: vec![], solved_sent: vec![] });
             news.push((sel.clone(), old));
+            self.agent_log(report::Line { at: now, ctx: ctx.into(), step: report::Step::Opened, about: about(sel), note: format!("{}{}", head, if old { " (there since watching began)" } else { "" }), channel: None, case: Some(id) });
+            self.report_case(id);
         }
         // Its pods and warnings, read once, so that the cause can be named.
         if !news.is_empty() && self.screenshot.is_none() {
@@ -144,8 +177,8 @@ impl KubedogApp {
         }
         match news.iter().filter(|n| !n.1).collect::<Vec<_>>().as_slice() {
             [] => {}
-            [(s, _)] => self.toast(format!("Ai-health-agent: {} {} has a problem (Incident Room)", s.kind.singular(), s.name), true),
-            l => self.toast(format!("Ai-health-agent: {} new problems (Incident Room)", l.len()), true),
+            [(s, _)] => self.toast(format!("Ai-health-agent: {} {} has a problem (Ai Agent)", s.kind.singular(), s.name), true),
+            l => self.toast(format!("Ai-health-agent: {} new problems (Ai Agent)", l.len()), true),
         }
         // The longest gone are forgotten.
         let n = self.companion.cases.iter().filter(|c| c.gone.is_some()).count();
@@ -158,6 +191,8 @@ impl KubedogApp {
 
     /// Now and then: name causes that are known by now, and let the AI look where it may.
     pub(super) fn companion_tick(&mut self) {
+        // First, whatever else returns early: deadlines, held messages and waits of the reports.
+        self.report_tick();
         if self.companion.cases.is_empty() {
             return;
         }
@@ -166,7 +201,12 @@ impl KubedogApp {
             let sel = self.companion.cases[i].sel.clone();
             self.companion.cases[i].looked = now;
             let cause = self.investigate(&sel).into_iter().find(|c| c.weight >= 60).map(|c| c.title).unwrap_or(NO_CAUSE.into());
+            let named = cause != NO_CAUSE;
             self.companion.cases[i].cause = cause;
+            if named {
+                let id = self.companion.cases[i].id;
+                self.report_case(id);
+            }
         }
         if self.companion.chat.is_some() || self.ai_gate().is_err() || self.screenshot.is_some() {
             return;
@@ -204,28 +244,42 @@ impl KubedogApp {
         if self.companion.chat.as_ref().map(|c| c.busy()).unwrap_or(true) {
             return;
         }
-        let Some(mut c) = self.companion.chat.take() else { return };
+        let Some(c) = self.companion.chat.take() else { return };
+        let mut done = None;
         if let Some(x) = self.companion.cases.iter_mut().find(|x| x.id == self.companion.case) {
-            match c.trouble() {
-                Some(e) => x.ai_err = Some(e),
+            let note = match c.trouble() {
+                Some(e) => {
+                    x.ai_err = Some(e);
+                    "it couldn't".to_string()
+                }
                 None => {
                     x.chat = Some(c);
                     x.seen = false;
+                    "it answered".to_string()
                 }
+            };
+            done = Some((x.id, x.sel.ctx.clone(), about(&x.sel), note));
+        }
+        if let Some((id, ctx, what, note)) = done {
+            self.agent_log(report::Line { at: 0, ctx, step: report::Step::Investigated, about: what, note, channel: None, case: Some(id) });
+            self.report_case(id);
+        }
+    }
+
+    /// For a picture (KUBEDOG_SHOT_CASES=1, from `maybe_screenshot`): four made-up cases in the first open cluster.
+    pub(super) fn companion_shot_cases(&mut self) {
+        if self.screenshot.is_some() && self.companion.cases.is_empty() && std::env::var("KUBEDOG_SHOT_CASES").is_ok() {
+            let (ctx, now) = (self.active.first().cloned().unwrap_or_default(), kube::now_secs());
+            for (i, (kind, name, head, cause)) in [(Kind::Deployments, "web", "0/3 pods ready", "It runs out of memory"), (Kind::StatefulSets, "db", "2/3 pods ready", "It can't be placed on a node"), (Kind::Nodes, "worker-9", "Not ready", "no clear cause yet"), (Kind::PersistentVolumeClaims, "data-db-2", "Pending", "No storage class has room")].into_iter().enumerate() {
+                let sel = Selected { ctx: ctx.clone(), kind, ns: if kind.namespaced() { "shop".into() } else { String::new() }, name: name.into() };
+                let chat = (i == 0).then(|| Chat::made_up(&sel));
+                self.companion.cases.push(Case { id: i as u64, sel, tone: if i == 1 { Tone::Warning } else { Tone::Danger }, head: head.into(), cause: cause.into(), first: now - 420, last: now, gone: (i == 3).then_some(now - 60), old: i == 2, seen: i > 0, chat, ai_err: (i == 1).then(|| "Its usage limit is reached. Try later.".to_string()), tried: false, looked: now, sent: vec![], solved_sent: vec![] });
             }
         }
     }
 
     pub(super) fn companion_view(&mut self, ui: &mut Ui) -> Option<Go> {
         let mut go = None;
-        if self.screenshot.is_some() && self.companion.cases.is_empty() && std::env::var("KUBEDOG_SHOT_CASES").is_ok() {
-            let (ctx, now) = (self.active.first().cloned().unwrap_or_default(), kube::now_secs());
-            for (i, (kind, name, head, cause)) in [(Kind::Deployments, "web", "0/3 pods ready", "It runs out of memory"), (Kind::StatefulSets, "db", "2/3 pods ready", "It can't be placed on a node"), (Kind::Nodes, "worker-9", "Not ready", "no clear cause yet"), (Kind::PersistentVolumeClaims, "data-db-2", "Pending", "No storage class has room")].into_iter().enumerate() {
-                let sel = Selected { ctx: ctx.clone(), kind, ns: if kind.namespaced() { "shop".into() } else { String::new() }, name: name.into() };
-                let chat = (i == 0).then(|| Chat::made_up(&sel));
-                self.companion.cases.push(Case { id: i as u64, sel, tone: if i == 1 { Tone::Warning } else { Tone::Danger }, head: head.into(), cause: cause.into(), first: now - 420, last: now, gone: (i == 3).then_some(now - 60), old: i == 2, seen: i > 0, chat, ai_err: (i == 1).then(|| "Its usage limit is reached. Try later.".to_string()), tried: false, looked: now });
-            }
-        }
         let on: Vec<String> = self.active.iter().filter(|c| self.watched(c).is_some()).cloned().collect();
         let now = kube::now_secs();
         let open = self.companion.cases.iter().filter(|c| c.gone.is_none()).count();
@@ -278,8 +332,9 @@ impl KubedogApp {
         let running = self.companion.chat.is_some().then_some(self.companion.case);
         let mut list = self.companion.list;
         for i in order {
-            let c = &self.companion.cases[i];
+            let id = self.companion.cases[i].id;
             card(ui, |ui| {
+                let c = &self.companion.cases[i];
                 ui.horizontal(|ui| {
                     let (d, _) = ui.allocate_exact_size(egui::vec2(u(12.0), u(12.0)), Sense::hover());
                     ui.painter().circle_filled(d.center(), u(5.0), if c.gone.is_some() { SUCCESS() } else { tone_color(c.tone) });
@@ -310,6 +365,11 @@ impl KubedogApp {
                 if let Some(e) = &c.ai_err {
                     said(ui, &format!("The AI couldn't investigate it: {e}"), WARNING());
                 }
+                // Where it was reported, and what can be done about that (agentpage.rs).
+                if let Some(g) = self.case_extra(ui, id) {
+                    go = Some(g);
+                }
+                let c = &self.companion.cases[i];
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if button(ui, "Open it", false, false) {
@@ -333,8 +393,11 @@ impl KubedogApp {
             ui.add_space(8.0);
         }
         self.companion.list = list;
-        for c in &mut self.companion.cases {
-            c.seen = true;
+        // (In a picture they stay new, so the sidebar's count can be seen.)
+        if self.screenshot.is_none() {
+            for c in &mut self.companion.cases {
+                c.seen = true;
+            }
         }
         if let Some(i) = explain {
             let f = self.object_facts(&self.companion.cases[i].sel.clone());
@@ -350,6 +413,9 @@ impl KubedogApp {
         if let Some(s) = why {
             self.incident.tab = 1;
             self.incident.sel = Some(s);
+            if self.view != View::Incident {
+                self.navigate(View::Incident, None);
+            }
             self.refresh_current(false);
         }
         go
@@ -363,6 +429,7 @@ impl KubedogApp {
             None => {
                 self.prefs.ai.watch.remove(ctx);
                 self.companion.started.remove(ctx);
+                self.companion.last_look.remove(ctx);
                 self.companion.sights.retain(|k, _| k.0 != ctx);
                 self.companion.cases.retain(|c| c.sel.ctx != ctx);
             }
@@ -392,6 +459,44 @@ mod tests {
         // Another cluster's are left alone.
         sort_out(&mut s, "d", 480, true, &[]);
         assert!(s.contains_key(&k("w")));
+    }
+
+    #[test]
+    fn the_log_of_a_case() {
+        use report::Step;
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.prefs.powers.insert("incident".into(), "on".into());
+        a.prefs.ai.watch.insert("c".into(), "watch".into());
+        let watched = [Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims];
+        let set = |a: &mut KubedogApp, deps: Vec<Value>| {
+            for k in watched {
+                let items = if k == Kind::Deployments { deps.clone() } else { vec![] };
+                a.lists.insert(KubedogApp::list_key("c", k), ListState { items, fetched: Some(Instant::now()), ..Default::default() });
+            }
+        };
+        let web = serde_json::json!({"metadata": {"name": "web", "namespace": "shop", "generation": 1}, "spec": {"replicas": 3}, "status": {"observedGeneration": 1, "replicas": 3, "updatedReplicas": 3, "readyReplicas": 0}});
+        // The first look: watching begins, nothing was there.
+        set(&mut a, vec![]);
+        a.companion_look("c");
+        // Broken for a while now (as if seen 100 seconds ago, after the first look): a case.
+        a.companion.sights.insert(("c".into(), Kind::Deployments, "shop".into(), "web".into()), (kube::now_secs() - 100, false));
+        set(&mut a, vec![web]);
+        a.companion_look("c");
+        assert_eq!(a.companion.cases.len(), 1);
+        assert!(!a.companion.cases[0].old && a.companion.cases[0].gone.is_none());
+        // Fine again: solved.
+        set(&mut a, vec![]);
+        a.companion_look("c");
+        assert!(a.companion.cases[0].gone.is_some());
+        let steps: Vec<&Step> = a.companion.log.iter().map(|l| &l.step).collect();
+        assert_eq!(steps, vec![&Step::Watching, &Step::Opened, &Step::Solved]);
+        let l = &a.companion.log[1];
+        assert_eq!((l.ctx.as_str(), l.about.as_str(), l.note.as_str(), l.case), ("c", "deployment web", "0/3 pods ready", Some(a.companion.cases[0].id)));
+        // The log keeps its last lines only.
+        for _ in 0..report::LOG_MAX + 5 {
+            a.agent_log(report::Line { at: 1, ctx: "c".into(), step: Step::Held, about: String::new(), note: String::new(), channel: None, case: None });
+        }
+        assert_eq!(a.companion.log.len(), report::LOG_MAX);
     }
 
     #[test]

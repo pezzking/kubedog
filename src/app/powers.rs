@@ -72,6 +72,7 @@ pub(super) fn op_index(id: &str) -> Option<u8> {
 pub(super) fn power_of(v: View) -> Option<&'static str> {
     match v {
         View::Op(i) => OPS.get(i as usize).map(|o| o.id),
+        View::Agent => Some("incident"),
         v => OWN.iter().find(|o| o.3 == v).map(|o| o.0),
     }
 }
@@ -146,7 +147,14 @@ impl KubedogApp {
 
     /// The pages in the sidebar and in search, in order.
     pub(super) fn power_pages(&self) -> Vec<(View, &'static str)> {
-        let mut v: Vec<(View, &'static str)> = OWN.iter().filter(|o| self.power_shown(o.0)).map(|o| (o.3, o.1)).collect();
+        let mut v: Vec<(View, &'static str)> = vec![];
+        for o in OWN.iter().filter(|o| self.power_shown(o.0)) {
+            v.push((o.3, o.1));
+            // The Ai Agent belongs to the Incident Room: no switch of its own.
+            if o.3 == View::Incident {
+                v.push((View::Agent, "Ai Agent"));
+            }
+        }
         v.extend(OPS.iter().enumerate().filter(|(_, o)| self.power_shown(o.id)).map(|(i, o)| (View::Op(i as u8), o.label)));
         v
     }
@@ -440,6 +448,8 @@ mod tests {
             assert_eq!(view_from_name(&view_name(View::Op(i as u8))), Some(View::Op(i as u8)));
         }
         assert_eq!(power_of(View::Hive), Some("hive"));
+        assert_eq!(power_of(View::Agent), Some("incident"));
+        assert_eq!(view_from_name(&view_name(View::Agent)), Some(View::Agent));
         assert_eq!(power_of(View::Helm), None);
         assert_eq!(view_from_name("op:nothing"), None);
         assert_eq!(raw_args("c", "/apis/x?limit=1")[..4].join(" "), "--context c get --raw");

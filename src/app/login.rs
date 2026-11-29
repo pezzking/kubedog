@@ -302,8 +302,7 @@ impl KubedogApp {
             return;
         }
         for (view, label) in self.power_pages() {
-            let n = if view == View::Incident { self.companion_new() } else { 0 };
-            let more = (n > 0).then(|| format!("{n} new"));
+            let more = nav_new(view, self.companion_new());
             if self.nav_fav(ui, self.view == view && self.selected.is_none(), view, label, label, more.as_deref()) {
                 self.powers.sel = None;
                 self.incident.sel = None;
@@ -368,6 +367,11 @@ impl KubedogApp {
     }
 }
 
+/// The count next to a page in the sidebar's Superpowers: the Ai-health-agent's new cases ("2 new"), on Ai Agent only.
+fn nav_new(view: View, new: usize) -> Option<String> {
+    (view == View::Agent && new > 0).then(|| format!("{new} new"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +389,13 @@ mod tests {
         let out = format!("{{\"a\":1}}\n{MARK}200>>>\n\n{MARK}403>>>\n");
         assert_eq!(answers(&out), vec![(200, "{\"a\":1}".to_string()), (403, String::new())]);
         assert!(answers("nothing").is_empty());
+    }
+
+    #[test]
+    fn new_cases_on_ai_agent() {
+        assert_eq!(nav_new(View::Agent, 2), Some("2 new".to_string()));
+        assert_eq!(nav_new(View::Agent, 0), None);
+        // Not on the Incident Room, where the cases were before.
+        assert_eq!(nav_new(View::Incident, 2), None);
     }
 }

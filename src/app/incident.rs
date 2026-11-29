@@ -3,6 +3,7 @@
 //! against what runs (compare.rs).
 
 
+use super::face::many;
 use super::ops::{ago, ns_of, text};
 use super::pg::{label_at, panel};
 use super::podxray::Go;
@@ -10,7 +11,8 @@ use super::work::{name_of, said};
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
 
-pub(super) const TABS: [&str; 7] = ["What changed", "Why is it broken", "Errors in logs", "Can A reach B", "Compare clusters", "Drift from Git", "Ai-health-agent"];
+/// The tabs. (The Ai-health-agent, once the seventh, has a page of its own: Ai Agent.)
+pub(super) const TABS: [&str; 6] = ["What changed", "Why is it broken", "Errors in logs", "Can A reach B", "Compare clusters", "Drift from Git"];
 
 /// Kinds that are watched for changes.
 const WATCH: &[Kind] = &[
@@ -206,7 +208,7 @@ impl KubedogApp {
 
     /// Read the watched kinds now and then, whatever page is open.
     pub(super) fn refresh_incident(&mut self, force: bool) {
-        if self.demo || self.power_off("incident") || (self.screenshot.is_some() && self.view != View::Incident) {
+        if self.demo || self.power_off("incident") || (self.screenshot.is_some() && !matches!(self.view, View::Incident | View::Agent)) {
             return;
         }
         if self.incident.since == 0 {
@@ -367,7 +369,7 @@ impl KubedogApp {
             return;
         }
         if self.screenshot.is_some() {
-            if let Some(t) = std::env::var("KUBEDOG_SHOT_TAB").ok().and_then(|t| t.parse().ok()).filter(|t| *t < TABS.len()) {
+            if let Some(t) = std::env::var("KUBEDOG_SHOT_TAB").ok().and_then(|t| t.parse::<usize>().ok()).map(|t| t.min(TABS.len() - 1)) {
                 if self.incident.tab != t {
                     self.incident.tab = t;
                     self.refresh_current(false);
@@ -375,6 +377,16 @@ impl KubedogApp {
             }
         }
         self.header(ui, true, Some("Incident Room".into()), true);
+        // A tab number from before (the seventh tab moved to the Ai Agent page) is the last one.
+        self.incident.tab = self.incident.tab.min(TABS.len() - 1);
+        let open = self.companion.cases.iter().filter(|c| c.gone.is_none()).count();
+        if open > 0 {
+            let t = format!("{}: see Ai Agent", many(open as i64, "open case"));
+            if ui.add(egui::Button::new(RichText::new(t).size(z(13.0)).color(PRIMARY_TEXT())).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.agent.tab = 0;
+                self.navigate(View::Agent, None);
+            }
+        }
         let mut tab = self.incident.tab;
         ui.horizontal(|ui| tab_strip(ui, &TABS, &mut tab));
         if tab != self.incident.tab {
@@ -396,8 +408,7 @@ impl KubedogApp {
                 2 => self.log_hunt(ui),
                 3 => self.connection(ui),
                 4 => self.cluster_compare(ui),
-                5 => self.drift(ui),
-                _ => self.companion_view(ui),
+                _ => self.drift(ui),
             };
             ui.add_space(20.0);
         });
