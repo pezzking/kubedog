@@ -57,8 +57,17 @@ impl KubedogApp {
         if r.lost_focus() && !in_list && remember(&mut self.prefs.filters, &self.search) {
             self.save();
         }
-        if r.gained_focus() || (r.clicked() && r.has_focus()) {
+        // Every click in the box, and every time it gets the keyboard, shows all of them, whatever is in the box;
+        // typing then narrows the list.
+        let all_id = r.id.with("history-all");
+        let mut all = ui.data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
+        if r.gained_focus() || r.clicked() {
             open = true;
+            all = true;
+        }
+        if r.changed() {
+            open = true;
+            all = false;
         }
         if enter || ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
@@ -67,7 +76,7 @@ impl KubedogApp {
         if open && ui.input(|i| i.pointer.any_pressed()) && !in_list && !mouse.is_some_and(|m| r.rect.contains(m)) {
             open = false;
         }
-        let list: Vec<String> = offered(&self.prefs.filters, &self.search).into_iter().map(String::from).collect();
+        let list: Vec<String> = offered(&self.prefs.filters, if all { "" } else { &self.search }).into_iter().map(String::from).collect();
         let mut rect = None;
         if open && !list.is_empty() {
             let (mut take, mut drop): (Option<String>, Option<String>) = (None, None);
@@ -122,6 +131,7 @@ impl KubedogApp {
         }
         ui.data_mut(|d| {
             d.insert_temp(open_id, open);
+            d.insert_temp(all_id, all);
             match rect {
                 Some(x) => {
                     d.insert_temp(rect_id, x);
