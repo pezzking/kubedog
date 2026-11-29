@@ -15,6 +15,9 @@ The short version is in the [README](../README.md). This is the whole list.
   CRDs.
   - CPU and memory bars, a filter box and sorting.
   - A pod's age is bright yellow while it's written in seconds and a soft, pale yellow while in minutes; from hours on it's plain.
+  - The Filter box at the top remembers the last ten filters you used (a filter counts when you leave the box
+    with it, or press Enter). A click in the box lists them: a click takes one, its small x forgets it. They
+    stay on this computer and aren't in the settings file.
   - Buttons answer the mouse: lighter under it, and lit for a moment after a click. Copy in a pod's logs also says how many lines it copied.
   - Columns you can show, hide and reorder: the sliders icon at the top right opens a list where you
     drag rows to order them and tick them to show them (or drag the table's headers). Extra columns

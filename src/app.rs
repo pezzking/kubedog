@@ -65,6 +65,7 @@ mod relogin;
 mod side;
 mod rowmenu;
 mod favs;
+mod filters;
 mod netpath;
 mod openshift;
 mod oscatalog;
@@ -2629,6 +2630,8 @@ pub(crate) struct Prefs {
     ctx_order: Vec<String>,
     /// The order of the sidebar's parts, once the person has changed it.
     sidebar: Vec<String>,
+    /// The last filters typed in the Filter box, newest first. They stay on this computer.
+    filters: Vec<String>,
     /// Clusters that start protected; `protect_all`: every one. Others start with changes allowed (which still
     /// ask before they're done). Before 2026-11-29 it was the other way round, and saved as "open_at_start" and
     /// "open_all": those aren't read any more.
@@ -2732,6 +2735,7 @@ impl Default for Prefs {
             ctx_color: HashMap::new(),
             ctx_order: vec![],
             sidebar: vec![],
+            filters: vec![],
             protect_at_start: vec![],
             fav_pages: vec![],
             protect_all: false,
@@ -2805,6 +2809,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
             .unwrap_or_default(),
         hidden_contexts: strs("hidden_contexts"),
         sidebar: strs("sidebar"),
+        filters: filters::cleaned(strs("filters")),
         protect_at_start: strs("protect_at_start"),
         fav_pages: v["fav_pages"].as_array().map(|a| a.iter().filter_map(|f| Some((f["page"].as_str()?.to_string(), f["label"].as_str()?.to_string()))).collect()).unwrap_or_default(),
         protect_all: v["protect_all"].as_bool().unwrap_or(false),
@@ -2937,6 +2942,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "kubeconfigs": p.kubeconfigs.iter().map(|f| serde_json::json!({"path": f.path, "enabled": f.enabled, "managed": f.managed})).collect::<Vec<_>>(),
         "hidden_contexts": p.hidden_contexts,
         "sidebar": p.sidebar,
+        "filters": p.filters,
         "protect_at_start": p.protect_at_start,
         "fav_pages": p.fav_pages.iter().map(|f| serde_json::json!({"page": f.0, "label": f.1})).collect::<Vec<_>>(),
         "protect_all": p.protect_all,
@@ -4272,6 +4278,7 @@ impl KubedogApp {
                     r.request_focus();
                     self.focus_search = false;
                 }
+                self.filter_history(ui, &r);
                 // The link toggle: on keeps the filter across pages (Nodes has its own).
                 let on = self.prefs.shared_filter;
                 if link_toggle(ui, on)

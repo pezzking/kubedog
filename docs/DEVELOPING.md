@@ -92,6 +92,7 @@ platform-specific.
 | `src/app/readiness.rs` | Readiness |
 | `src/app/shells.rs` | Shell: terminals set up for a cluster, the question before changes, the ready commands |
 | `src/app/favs.rs` | Favorite pages in the sidebar |
+| `src/app/filters.rs` | The last ten filters of the Filter box, offered under it |
 | `src/app/rowmenu.rs` | The right-click menu on list rows |
 | `src/app/side.rs` | The order of the sidebar, and Settings > Sidebar |
 | `src/app/netlab.rs`, `nettest.rs`, `netpath.rs` | Network Lab: the page with the overview, tests from this computer, the path as it should be |
