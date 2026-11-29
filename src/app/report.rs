@@ -279,6 +279,8 @@ pub(super) struct Reports {
     /// Sends on their way: (channel id, its host then, may it still go). `report_watch` sets each every frame; the
     /// thread asks it before every try, so nothing goes after Off, a removal or Air-gapped.
     pub(super) live: Vec<(String, String, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// Per channel id: no "more problems" line before this time (one didn't go); other messages aren't held by it.
+    pub(super) more_wait: HashMap<String, i64>,
     /// The Incident Room was off, or the demo shown, and what was open then was put aside (`companion_pause`).
     pub(super) paused: bool,
     /// Tests only: what `report_send` would have sent (channel, message, authorities), in place of the thread. A test
@@ -680,7 +682,7 @@ pub(super) fn mores(rep: &mut Reports, chans: &[Channel], now: i64, air: bool) -
     rep.held.retain(|id, n| *n > 0 && chans.iter().any(|c| &c.id == id));
     let mut out = vec![];
     for ch in chans {
-        if !wants(ch, "", Tone::Danger, false, &Event::More(0)) || paused(ch.kind, air) || waiting(rep, &ch.id, now) {
+        if !wants(ch, "", Tone::Danger, false, &Event::More(0)) || paused(ch.kind, air) || waiting(rep, &ch.id, now) || rep.more_wait.get(&ch.id).is_some_and(|t| *t > now) {
             continue;
         }
         let Some(key) = rep.held_by.keys().find(|k| k.0 == ch.id).cloned() else { continue };
@@ -874,6 +876,8 @@ impl KubedogApp {
     /// Every frame, before anything else in `report_tick`: tells each send on its way whether it may still go
     /// (`still_goes`). Sends whose answer came are gone from the list already (`on_reported`).
     fn report_watch(&mut self) {
+        // A send whose thread is over holds its flag no more (two can be on their way to one channel).
+        self.reports.live.retain(|l| std::sync::Arc::strong_count(&l.2) > 1);
         if self.reports.live.is_empty() {
             return;
         }
@@ -966,9 +970,6 @@ impl KubedogApp {
         let now = kube::now_secs();
         let solved = what == Sending::Solved;
         self.reports.busy.remove(&channel);
-        if let Some(i) = self.reports.live.iter().position(|l| l.0 == channel) {
-            self.reports.live.remove(i);
-        }
         self.reports.last.insert(channel.clone(), (now, result.clone()));
         if let Some(s) = retry_after {
             self.reports.wait.insert(channel.clone(), now + s.min(LONGEST_WAIT) as i64);
@@ -992,8 +993,7 @@ impl KubedogApp {
         // A "more problems" line that didn't go: its count comes back, and waits a while before it's tried again.
         if let (Sending::More(label, n, since), false) = (&what, went) {
             put_back(&mut self.reports, &channel, label, *n, *since);
-            let w = self.reports.wait.entry(channel.clone()).or_insert(0);
-            *w = (*w).max(now + MORE_AGAIN);
+            self.reports.more_wait.insert(channel.clone(), now + MORE_AGAIN);
         }
         // A problem the channel asked to wait long for is held, to go with the next "more problems" line.
         let label = short_name(&self.prefs.report_names, &ctx);
@@ -1533,8 +1533,19 @@ mod tests {
         a.prefs.channels.clear();
         a.report_tick();
         assert!(!go.load(ord));
-        // Its answer takes it off the list.
-        a.on_reported("a".into(), None, Sending::Problem, Outcome { result: Err(STOPPED.into()), retry_after: None, partly: false });
+        // Two on their way to one channel: the answer of one leaves the other's flag followed.
+        a.prefs.channels.push(chan("a"));
+        let other = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        a.reports.live.push(("a".into(), "hooks.slack.com".into(), other.clone()));
+        a.on_reported("a".into(), None, Sending::Problem, Outcome { result: Ok(()), retry_after: None, partly: false });
+        drop(go);
+        a.report_tick();
+        assert_eq!(a.reports.live.len(), 1);
+        a.prefs.powers.insert("incident".into(), "off".into());
+        a.report_tick();
+        assert!(!other.load(ord));
+        drop(other);
+        a.report_tick();
         assert!(a.reports.live.is_empty());
     }
 
@@ -1800,22 +1811,35 @@ mod tests {
         a.report_tick();
         assert_eq!(fake.lock().unwrap().len(), 1);
         assert_eq!(fake.lock().unwrap()[0].1.event, Event::More(3));
-        // Not sent: the 3 are held again, since the first, and the channel waits a while before the next try.
+        // Not sent: the 3 are held again, since the first, and the next "more problems" line waits a while.
         assert_eq!(a.reports.held_by.get(&("a".to_string(), "shop-prod".to_string())), Some(&(3, 100)));
         assert_eq!(a.reports.held["a"], 3);
         a.report_tick();
         assert_eq!(fake.lock().unwrap().len(), 1);
+        // Other messages aren't held by it: a "solved" goes at once.
+        assert!(!waiting(&a.reports, "a", kube::now_secs()));
+        a.reports.answer = None;
+        let mut done = real_case(9, "db", "It runs out of memory", 5);
+        done.sent.push(("a".into(), 1, Ok(())));
+        done.gone = Some(kube::now_secs());
+        a.companion.cases.push(done);
+        a.report_solved(9);
+        assert_eq!(fake.lock().unwrap().last().unwrap().1.event, Event::Solved);
+        let before = fake.lock().unwrap().len();
         // Asked to wait long: the same.
+        a.reports.more_wait.clear();
         a.reports.wait.clear();
         a.reports.answer = Some(Outcome { result: Err("It asked to wait: too many messages.".into()), retry_after: Some(120), partly: false });
         a.report_tick();
         assert_eq!(a.reports.held["a"], 3);
+        assert_eq!(fake.lock().unwrap().len(), before + 1);
         // When it goes, they're gone.
         a.reports.wait.clear();
+        a.reports.more_wait.clear();
         a.reports.answer = None;
         a.report_tick();
         assert!(a.reports.held_by.is_empty() && a.reports.held.get("a").copied().unwrap_or(0) == 0);
-        assert_eq!(fake.lock().unwrap().len(), 3);
+        assert_eq!(fake.lock().unwrap().len(), before + 2);
     }
 
     #[test]
