@@ -2828,7 +2828,17 @@ fn prefs_from_json(v: &Value) -> Prefs {
         refresh_secs: v["refresh_secs"].as_u64().filter(|x| REFRESH_CHOICES.contains(x)).unwrap_or(d.refresh_secs),
         metrics_secs: v["metrics_secs"].as_u64().filter(|x| METRICS_CHOICES.contains(x)).unwrap_or(d.metrics_secs),
         log_size: v["log_size"].as_f64().map(|x| (x as f32).clamp(9.0, 20.0)).unwrap_or(d.log_size),
-        log_since: v["log_since"].as_str().map(since_choice).filter(|x| SINCE_CHOICES.contains(x)).map(String::from).unwrap_or(d.log_since.clone()),
+        log_since: {
+            let known = |s: &str| Some(since_choice(s)).filter(|x| SINCE_CHOICES.contains(x)).map(String::from);
+            match (v["log_since2"].as_str(), v["log_since"].as_str()) {
+                (Some(s), _) => known(s),
+                // Before "log_since2", "10m" was always written, chosen or not: it becomes the new start, once.
+                (None, Some("10m")) => None,
+                (None, Some(s)) => known(s),
+                (None, None) => None,
+            }
+            .unwrap_or(d.log_since.clone())
+        },
         log_wrap: v["log_wrap"].as_bool().unwrap_or(d.log_wrap),
         kubectl_path: v["kubectl_path"].as_str().unwrap_or("").to_string(),
         log_timestamps: v["log_timestamps"].as_bool().unwrap_or(d.log_timestamps),
@@ -2946,6 +2956,8 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "metrics_secs": p.metrics_secs,
         "log_size": p.log_size,
         "log_since": p.log_since,
+        // Written since the last lines became the start: what's here was seen (and maybe chosen) since then.
+        "log_since2": p.log_since,
         "log_wrap": p.log_wrap,
         "kubectl_path": p.kubectl_path,
         "log_timestamps": p.log_timestamps,
@@ -8109,7 +8121,16 @@ mod tests {
         assert_eq!(Prefs::default().log_since, "100 lines");
         assert_eq!(prefs_from_json(&serde_json::json!({})).log_since, "100 lines");
         assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "2 fortnights"})).log_since, "100 lines");
-        assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "10m"})).log_since, "10m");
+        // A "10m" from before becomes the last 100 lines, once; chosen again and saved, it stays.
+        let old = prefs_from_json(&serde_json::json!({"log_since": "10m"}));
+        assert_eq!(old.log_since, "100 lines");
+        let mut again = old.clone();
+        again.log_since = "10m".into();
+        assert_eq!(prefs_from_json(&prefs_to_json(&again)).log_since, "10m");
+        assert_eq!(prefs_from_json(&prefs_to_json(&prefs_from_json(&prefs_to_json(&again)))).log_since, "10m");
+        // Other old choices stay.
+        assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "1h"})).log_since, "1h");
+        assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "Live Tail"})).log_since, NEW_LINES);
         assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "500 lines"})).log_since, "500 lines");
         assert!(!back.log_wrap && !back.log_timestamps);
         assert_eq!(back.ctx_alias, p.ctx_alias);

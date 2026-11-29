@@ -46,6 +46,12 @@ pub(super) fn import_into(now: &Prefs, file: &Value, exists: &dyn Fn(&str) -> bo
     for (k, v) in file["settings"].as_object().into_iter().flatten().filter(|(k, _)| !LOCAL.contains(&k.as_str())) {
         j[k.as_str()] = v.clone();
     }
+    // A file from before "log_since2": its "log_since" goes by the same rule as an old settings file here.
+    if file["settings"]["log_since"].is_string() && file["settings"]["log_since2"].is_null() {
+        if let Some(m) = j.as_object_mut() {
+            m.remove("log_since2");
+        }
+    }
     // AI is only ever switched on by hand, on the computer it runs on.
     if !now.ai.on {
         j["ai"]["on"] = false.into();
@@ -356,6 +362,20 @@ mod tests {
         off["settings"]["update_check"] = false.into();
         assert!(!import_into(&here, &off, &|_| false).unwrap().0.update_check);
         assert!(import_into(&here, &file, &|_| false).unwrap().0.update_check);
+
+        // How far back logs go: an old file's "10m" becomes the last 100 lines, as here; any other old choice and
+        // a "10m" chosen since then (written with "log_since2") are kept.
+        let mut here = Prefs::default();
+        here.log_since = "1h".into();
+        let mut old = file.clone();
+        old["settings"]["log_since"] = "10m".into();
+        old["settings"].as_object_mut().unwrap().remove("log_since2");
+        assert_eq!(import_into(&here, &old, &|_| false).unwrap().0.log_since, "100 lines");
+        old["settings"]["log_since"] = "3h".into();
+        assert_eq!(import_into(&here, &old, &|_| false).unwrap().0.log_since, "3h");
+        let mut chosen = Prefs::default();
+        chosen.log_since = "10m".into();
+        assert_eq!(import_into(&here, &export_json(&chosen), &|_| false).unwrap().0.log_since, "10m");
         // Air-gapped: a file can switch it on, never off.
         assert!(!import_into(&here, &file, &|_| false).unwrap().0.airgapped);
         let mut gap = file.clone();

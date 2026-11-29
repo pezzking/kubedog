@@ -35,7 +35,9 @@ The short version is in the [README](../README.md). This is the whole list.
     secrets can be edited as key/value pairs.
 - **Logs:** for pods and whole workloads, with level detection and filtering, live follow and how much to read:
   the last 100, 300, 500 or 1000 lines, a time back (1 minute to 1 week), new lines only, or everything. The last
-  100 lines is the start until you choose another one (Settings > Logs > Start with keeps it). kubectl counts the
+  100 lines is the start until you choose another one (Settings > Logs > Start with keeps it). A "10m" saved
+  before, when that was the start, becomes the last 100 lines once (also from an imported settings file); "10m"
+  chosen again after that stays. kubectl counts the
   lines per container (and per pod of a workload), so the page says "of each container" where there are several.
 - **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
   "Logs of all 3" in the right-click menu). With more than 4 ticked it says "at most 4 pods" and opens nothing.
