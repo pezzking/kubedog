@@ -3859,7 +3859,22 @@ impl KubedogApp {
         }
         ui.add_space(8.0);
 
+        // The sidebar's scroll bar: a thin handle with no track behind it, only there while the mouse is over the
+        // sidebar or it scrolls, in a strip of its own at the edge so that it never lies over the stars.
+        {
+            let sc = &mut ui.style_mut().spacing.scroll;
+            sc.floating = true;
+            sc.bar_width = 5.0;
+            sc.floating_width = 3.0;
+            sc.floating_allocated_width = 0.0;
+            sc.bar_inner_margin = 0.0;
+            sc.bar_outer_margin = 1.0;
+            sc.foreground_color = false;
+            (sc.dormant_background_opacity, sc.active_background_opacity, sc.interact_background_opacity) = (0.0, 0.0, 0.0);
+            (sc.dormant_handle_opacity, sc.active_handle_opacity, sc.interact_handle_opacity) = (0.0, 0.55, 0.9);
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - 7.0);
             if !self.port_forwards.is_empty() {
                 let n = self.port_forwards.iter().filter(|p| p.child.is_some()).count();
                 if self.group_header(ui, "Port Forwards", "⇄") {
