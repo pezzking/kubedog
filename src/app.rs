@@ -1802,13 +1802,18 @@ impl KubedogApp {
                 Some(l) => {
                     args.push("-l".into());
                     args.push(l);
-                    args.push("--max-log-requests=20".into());
                     if !p.container.is_empty() {
                         args.push("--prefix".into());
                     }
                 }
                 None => problem = Some(format!("Couldn't work out which pods belong to {} “{}”.", sel.kind.singular(), sel.name)),
             }
+        }
+        // kubectl follows at most 5 logs at once unless told otherwise: a pod with six containers, or a workload
+        // with many pods, would be refused.
+        let workload = sel.kind != Kind::Pods;
+        if workload || p.container.is_empty() {
+            args.push(format!("--max-log-requests={}", split::log_streams(workload, p.container.is_empty())));
         }
         if p.container.is_empty() {
             args.push("--all-containers".into());

@@ -343,9 +343,21 @@ pub(super) fn short_names(pods: &[(String, String, String)]) -> Vec<String> {
 }
 
 /// The arguments for one pod's log: always with timestamps (shown or not), so the parts can be lined up by time.
+/// How many logs kubectl may follow at once: a pod's containers (init ones included), or a workload's pods (up
+/// to 20, as before) times their containers.
+pub(super) fn log_streams(workload: bool, all_containers: bool) -> usize {
+    match (workload, all_containers) {
+        (false, _) => 50,
+        (true, false) => 20,
+        (true, true) => 200,
+    }
+}
+
 pub(super) fn log_args(pod: &Selected, container: &str, p: &LogPrefs, follow: bool) -> Vec<String> {
     let mut args: Vec<String> = vec!["--context".into(), pod.ctx.clone(), "-n".into(), pod.ns.clone(), "logs".into(), pod.name.clone()];
     if container.is_empty() {
+        // kubectl follows at most 5 logs at once unless told otherwise: a pod with six containers would be refused.
+        args.push(format!("--max-log-requests={}", log_streams(false, true)));
         args.push("--all-containers".into());
         args.push("--prefix".into());
     } else {
@@ -1288,10 +1300,10 @@ mod tests {
         let sel = Selected { ctx: "shop".into(), kind: Kind::Pods, ns: "shop".into(), name: "web-1".into() };
         let p = LogPrefs { hidden_levels: HashSet::new(), container: String::new(), follow: true, timestamps: false, wrap: false, previous: false, since: "1h", filter: String::new() };
         let a = log_args(&sel, "", &p, true);
-        assert_eq!(a, ["--context", "shop", "-n", "shop", "logs", "web-1", "--all-containers", "--prefix", "--since=1h", "-f", "--timestamps"]);
+        assert_eq!(a, ["--context", "shop", "-n", "shop", "logs", "web-1", "--max-log-requests=50", "--all-containers", "--prefix", "--since=1h", "-f", "--timestamps"]);
         // The last lines, and new ones after them.
         let l = LogPrefs { since: "300 lines", hidden_levels: HashSet::new(), container: String::new(), filter: String::new(), follow: true, timestamps: false, wrap: false, previous: false };
-        assert_eq!(log_args(&sel, "", &l, true)[6..], ["--all-containers", "--prefix", "--tail=300", "-f", "--timestamps"]);
+        assert_eq!(log_args(&sel, "", &l, true)[6..], ["--max-log-requests=50", "--all-containers", "--prefix", "--tail=300", "-f", "--timestamps"]);
         // A picture never follows; "previous" doesn't follow.
         assert!(!log_args(&sel, "app", &p, false).contains(&"-f".to_string()));
         let prev = LogPrefs { previous: true, ..p };
