@@ -4649,6 +4649,11 @@ impl KubedogApp {
                 hsa = hsa.horizontal_scroll_offset(x);
             }
         }
+        // The row under the mouse stays lit when the mouse is on its name or one of its buttons, which take the
+        // mouse from the row: so the row is found by where the mouse is, and lit from the next frame on.
+        let hot_id = egui::Id::new("list-row-under-mouse");
+        let hot: Option<usize> = ui.ctx().data(|d| d.get_temp(hot_id));
+        let mut hot_now: Option<usize> = None;
         let hscroll = hsa.show(ui, |ui| {
             // The row of an open right-click menu: a soft tint, so its names stay readable.
             ui.visuals_mut().selection.bg_fill = PRIMARY().gamma_multiply(0.32);
@@ -4736,6 +4741,8 @@ impl KubedogApp {
                     if self.menu_row.is_some() {
                         row.set_hovered(false);
                         row.set_selected(menu_here);
+                    } else if hot == Some(idx) {
+                        row.set_hovered(true);
                     }
                     for slot in &slots {
                     if *slot == Slot::Context {
@@ -4870,6 +4877,12 @@ impl KubedogApp {
                             });
                         }
                     }
+                    {
+                        let resp = row.response();
+                        if resp.ctx.rect_contains_pointer(resp.layer_id, resp.rect) {
+                            hot_now = Some(idx);
+                        }
+                    }
                     if (row.response().clicked() || name_hit) && logs_click.is_none() && shell_click.is_none() && explain_click.is_none() && act_click.is_none() && node_click.is_none() {
                         // ⌘ ticks it, ⇧ everything up to it, anywhere on the row; only its name opens it.
                         let m = row.response().ctx.input(|i| i.modifiers);
@@ -4886,6 +4899,15 @@ impl KubedogApp {
         });
         if menu_on != self.menu_row {
             self.menu_row = menu_on;
+            ui.ctx().request_repaint();
+        }
+        if hot_now != hot {
+            ui.ctx().data_mut(|d| match hot_now {
+                Some(i) => {
+                    d.insert_temp(hot_id, i);
+                }
+                None => d.remove::<usize>(hot_id),
+            });
             ui.ctx().request_repaint();
         }
         if pickable {
