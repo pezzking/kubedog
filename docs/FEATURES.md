@@ -135,12 +135,13 @@ The short version is in the [README](../README.md). This is the whole list.
   everything again. Kubedog never sees a password. It needs `oc` on the computer (the card says so when it's missing);
   with the whole app in WSL, the card gives the line to run in the Linux instead. Other kinds of login only get the
   notice. The card can be put away with "Not now".
-- **A newer version is told, not installed** (Settings > About): once a day Kubedog asks github.com which version is
+- **A newer version is told, not installed** (Settings > About): every four hours Kubedog asks github.com which version is
   the newest; nothing about you or your clusters is sent. When yours is older, the top bar says so, and Settings > About
   gives the Homebrew line to run or opens the download page. Where Homebrew installed Kubedog, an **Update with
   Homebrew** button does it for you after a click: Homebrew reads its lists, updates Kubedog and nothing else, what it
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
-  off. After a look without an answer Kubedog waits a day before the next.
+  off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
+  Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
 - **Air-gapped** (Settings > About): a switch that makes Kubedog never ask the internet by itself, which today means
   it doesn't look for a new version. Kubedog switches it on by itself after three looks, a day apart, in which
   github.com couldn't be reached, and says so there; **Look now** tries once more, and an answer switches it off again. An installation can fix it

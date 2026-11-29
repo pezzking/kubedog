@@ -1,4 +1,4 @@
-//! Is there a newer Kubedog? Asked once a day from GitHub's public list of releases; nothing is installed by itself.
+//! Is there a newer Kubedog? Asked every four hours from GitHub's public list of releases; nothing is installed by itself.
 use super::*;
 use std::sync::{Arc, Mutex};
 
@@ -7,6 +7,8 @@ const LATEST: &str = "https://api.github.com/repos/pezzking/kubedog/releases/lat
 /// Where the downloads are, opened in the browser on a click.
 const PAGE: &str = "https://github.com/pezzking/kubedog/releases/latest";
 const DAY: i64 = 24 * 3600;
+/// After an answer, the next look comes this long later: a release is told the same morning or afternoon.
+const OFTEN: i64 = 4 * 3600;
 /// After this many tries in a row without an answer (a day apart), Kubedog stops asking by itself.
 const GIVE_UP: u32 = 3;
 /// A file with this name next to the program (the Windows installer can put it there) makes Kubedog air-gapped.
@@ -94,7 +96,12 @@ pub(super) fn latest_in(answer: &Value) -> Option<String> {
 
 /// A day since the last answer and since the last try, answered or not (or a clock that went back).
 pub(super) fn due(now: i64, last: i64, tried: i64) -> bool {
-    (last <= 0 || now < last || now - last >= DAY) && (tried <= 0 || now < tried || now - tried >= DAY)
+    // Never looked, or the clock went back: now.
+    if (last <= 0 && tried <= 0) || now < last || now < tried {
+        return true;
+    }
+    // The last try got no answer: a day, so a computer without internet stays quiet. Else four hours.
+    if tried > last { now - tried >= DAY } else { now - last >= OFTEN }
 }
 
 /// Whether the installation says air-gapped: `KUBEDOG_AIRGAPPED` set to something that isn't "no", or the file.
@@ -244,7 +251,7 @@ impl KubedogApp {
         }
     }
 
-    fn update_ask(&mut self, by_hand: bool) {
+    pub(super) fn update_ask(&mut self, by_hand: bool) {
         if self.screenshot.is_some() || self.update.asking {
             return;
         }
@@ -496,13 +503,13 @@ impl KubedogApp {
             }
             ui.add_space(10.0);
             let mut on = self.prefs.update_check && !gap;
-            if ui.add_enabled(!gap, egui::Checkbox::new(&mut on, "Look for a new version once a day")).changed() {
+            if ui.add_enabled(!gap, egui::Checkbox::new(&mut on, "Look for a new version every 4 hours")).changed() {
                 self.prefs.update_check = on;
                 self.prefs.update_fails = 0;
                 self.update.said = None;
                 self.save();
             }
-            settings::hint(ui, "Kubedog asks github.com which version is the newest. Nothing about you, this computer or your clusters is sent, and nothing is installed by itself. After a look without an answer it waits a day; after three of those it stops and switches Air-gapped on.");
+            settings::hint(ui, "Kubedog asks github.com which version is the newest. Nothing about you, this computer or your clusters is sent, and nothing is installed by itself. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
             ui.add_space(8.0);
             match self.update_there() {
                 Some(v) => {
@@ -543,7 +550,15 @@ impl KubedogApp {
                         work::said(ui, t, if *bad { WARNING() } else { SUCCESS() });
                     }
                 }
-                None => {}
+                // The look is switched off, but one was asked for by hand (the menu's "Check for Updates…").
+                None => {
+                    if self.update.asking && !gap {
+                        ui.spinner();
+                    }
+                    if let Some((t, bad)) = self.update.said.as_ref().filter(|s| !s.0.is_empty()) {
+                        work::said(ui, t, if *bad { WARNING() } else { SUCCESS() });
+                    }
+                }
             }
         });
     }
@@ -586,11 +601,14 @@ mod tests {
     #[test]
     fn once_a_day() {
         let now = 1_000_000;
-        assert!(due(now, 0, 0) && due(now, now - DAY, 0) && due(now, 2_000_000, 0));
-        assert!(!due(now, now - DAY + 1, 0) && !due(now, now, 0));
-        // After a try, answered or not: not again within the day, whatever the clock did in between.
-        assert!(!due(now, 0, now - 10) && !due(now, 0, now - DAY + 1) && !due(now, now - 2 * DAY, now - 3600));
-        assert!(due(now, 0, now - DAY) && due(now, 0, now + 50));
+        // Never looked, or a clock that went back: now.
+        assert!(due(now, 0, 0) && due(now, 2_000_000, 0) && due(now, 0, now + 50));
+        // After an answer: four hours, also when that look was by hand (which leaves `tried` alone).
+        assert!(!due(now, now, now) && !due(now, now - OFTEN + 1, now - OFTEN + 1) && due(now, now - OFTEN, now - OFTEN));
+        assert!(!due(now, now - 60, now - 2 * DAY) && due(now, now - OFTEN, now - 2 * DAY));
+        // After a try without an answer: a day, whatever was known before.
+        assert!(!due(now, 0, now - 10) && !due(now, 0, now - DAY + 1) && !due(now, now - 2 * DAY, now - OFTEN));
+        assert!(due(now, 0, now - DAY) && due(now, now - 2 * DAY, now - DAY));
     }
 
     #[test]

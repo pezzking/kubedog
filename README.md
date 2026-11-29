@@ -16,7 +16,7 @@ A fast desktop app for Kubernetes clusters, for macOS, Windows and Linux. It tal
 - **Several clusters side by side**, each with its own colour in every list.
 - **Superpowers:** pages that answer a question (what changed, is the network well, can this be upgraded), and pages
   for what runs in a cluster, such as Argo CD, OpenShift and Postgres. See [below](#superpowers).
-- **Works without internet.** Nothing is downloaded after installing and there are no statistics. Once a day it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask.
+- **Works without internet.** Nothing is downloaded after installing and there are no statistics. Every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask.
 - **AI help only if you want it.** It's off until you switch it on, and you decide what may be sent and where.
 
 Everything it does is in [docs/FEATURES.md](docs/FEATURES.md).
@@ -127,7 +127,7 @@ for Elasticsearch and Pulsar.
 ## Without internet (air-gapped)
 
 Nothing is downloaded while installing or afterwards, and Kubedog keeps no statistics. One thing is asked from the
-internet without a click: once a day, github.com is asked which Kubedog version is the newest, so it can tell you
+internet without a click: every four hours, github.com is asked which Kubedog version is the newest, so it can tell you
 when yours is old. Nothing about you, your computer or your clusters is sent, and nothing is installed by itself.
 Its AI help is off until you switch it on, and can be pointed at a model inside your own network.
 

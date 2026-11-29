@@ -6882,6 +6882,16 @@ impl KubedogApp {
                         self.disconnect();
                     }
                 }
+                // Asks GitHub once, now, and shows Settings > About, where the answer and the ways to update are.
+                "updates" => {
+                    self.settings_section = "About";
+                    if !self.connected {
+                        self.start_settings = true;
+                    } else if self.view != View::Settings {
+                        self.navigate(View::Settings, None);
+                    }
+                    self.update_ask(true);
+                }
                 // Settings can be opened before a cluster is.
                 "settings" | "go:settings" if !self.connected => self.start_settings = true,
                 _ if !self.connected => self.toast("Connect to a cluster first.".into(), false),

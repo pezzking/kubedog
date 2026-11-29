@@ -59,7 +59,7 @@ platform-specific.
 | `src/app.rs` | The window: start-up, background work, lists, object pages, dialogs, settings storage, shortcuts |
 | `src/app/clusters.rs` | Start page, kubeconfig files, cluster names, namespaces per cluster |
 | `src/app/relogin.rs` | A cluster whose login has ended: the card that says so, and `oc login --web` for OpenShift |
-| `src/app/update.rs` | Asking GitHub once a day for the newest version, saying how to update, and Air-gapped (never asking) |
+| `src/app/update.rs` | Asking GitHub every four hours for the newest version, saying how to update, and Air-gapped (never asking) |
 | `src/app/settings.rs` | The Settings page (General, Clusters, Kubeconfig files, Grafana, Terminal, Logs, Shortcuts, About) |
 | `src/app/dash.rs` | Cluster and Workloads overview dashboards |
 | `src/app/nodeview.rs` | A node's page: gauges, history, allocation, busiest pods |

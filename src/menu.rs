@@ -49,6 +49,7 @@ mod mac {
             true,
             &[
                 &PredefinedMenuItem::about(Some("About Kubedog"), Some(about)),
+                &item("updates", "Check for Updates…", None),
                 &sep(),
                 &item("settings", "Settings…", cmd(Code::Comma)),
                 &item("switch", "Switch Clusters…", cmd_shift(Code::KeyO)),
