@@ -95,7 +95,6 @@ The short version is in the [README](../README.md). This is the whole list.
     system's keychain. A cloud is reached the way this computer reaches the internet (a proxy from the
     environment); a server or proxy of your own is asked directly. Kubedog can't see what a LiteLLM proxy passes
     questions on to: it counts as "your own server" unless its address is a known cloud.
-    Your own server (OpenAI-compatible), Anthropic with a key, or your own command can be chosen.
   - It gets numbered facts Kubedog found, and answers point to them. It has no access to the cluster itself.
   - *Look-ups* (off, ask each time, or by itself): it names one of a few ways of reading (a list, an object,
     events, logs, usage); Kubedog checks it, runs kubectl and gives the result back as facts. No secrets, no
