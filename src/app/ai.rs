@@ -47,6 +47,12 @@ pub(super) struct AiPrefs {
     /// "auto" or a backend.
     pub choice: String,
     pub models: HashMap<String, String>,
+    /// Providers that have a model per kind of work, instead of one for everything.
+    pub split: Vec<String>,
+    /// Their other models: "provider|explain" and "provider|agent". Missing: the same as Chat's, which is in `models`.
+    pub work_models: HashMap<String, String>,
+    /// Models of a server or proxy of your own that run in a cloud: "provider|model".
+    pub in_cloud: Vec<String>,
     pub url: String,
     /// The addresses of the others that have one of their own: LiteLLM's proxy, the Azure resource.
     pub urls: HashMap<String, String>,
@@ -77,6 +83,9 @@ impl Default for AiPrefs {
             hide_note: false,
             choice: "auto".into(),
             models: HashMap::new(),
+            split: vec![],
+            work_models: HashMap::new(),
+            in_cloud: vec![],
             url: String::new(),
             urls: HashMap::new(),
             command: String::new(),
@@ -96,7 +105,7 @@ impl Default for AiPrefs {
 
 impl AiPrefs {
     pub fn json(&self) -> Value {
-        serde_json::json!({"on": self.on, "hide_note": self.hide_note, "choice": self.choice, "models": self.models, "url": self.url, "urls": self.urls, "command": self.command, "files_ok": self.files_ok, "suggest": self.suggest, "facts": self.facts, "logs": self.logs, "values": self.values, "names": self.names, "clusters": self.clusters, "agent": self.agent, "watch": self.watch, "watch_cap": self.watch_cap})
+        serde_json::json!({"on": self.on, "hide_note": self.hide_note, "choice": self.choice, "models": self.models, "split": self.split, "work_models": self.work_models, "in_cloud": self.in_cloud, "url": self.url, "urls": self.urls, "command": self.command, "files_ok": self.files_ok, "suggest": self.suggest, "facts": self.facts, "logs": self.logs, "values": self.values, "names": self.names, "clusters": self.clusters, "agent": self.agent, "watch": self.watch, "watch_cap": self.watch_cap})
     }
 
     pub fn from_json(v: &Value) -> AiPrefs {
@@ -111,6 +120,9 @@ impl AiPrefs {
             hide_note: b("hide_note", false),
             choice: Some(s("choice")).filter(|x| known(x)).unwrap_or(d.choice),
             models: map("models"),
+            split: v["split"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| known(x) && *x != "command").map(String::from).collect(),
+            work_models: map("work_models").into_iter().filter(|(k, m)| !m.is_empty() && k.split_once('|').is_some_and(|(id, w)| known(id) && matches!(w, "explain" | "agent"))).collect(),
+            in_cloud: v["in_cloud"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| x.split_once('|').is_some_and(|(id, m)| matches!(id, "server" | "litellm") && !m.is_empty())).map(String::from).collect(),
             url: s("url"),
             urls: map("urls").into_iter().filter(|x| matches!(x.0.as_str(), "litellm" | "azure")).collect(),
             command: s("command"),
@@ -128,12 +140,68 @@ impl AiPrefs {
         }
     }
 
+    /// The model a provider uses for a kind of work: its own when the provider has one per kind and one is set,
+    /// else the one for everything (which is also Chat's).
+    pub fn model_for(&self, id: &str, work: Work) -> String {
+        let own = if work != Work::Chat && self.split.iter().any(|x| x == id) { self.work_models.get(&format!("{id}|{}", work.key())).filter(|m| !m.is_empty()) } else { None };
+        own.or(self.models.get(id)).cloned().unwrap_or_default()
+    }
+
+    /// Sets it; empty means "the same as Chat" for the other kinds, and "none chosen" for Chat.
+    pub fn set_model_for(&mut self, id: &str, work: Work, m: &str) {
+        if work != Work::Chat && self.split.iter().any(|x| x == id) {
+            let k = format!("{id}|{}", work.key());
+            if m.is_empty() || self.models.get(id).is_some_and(|c| c == m) {
+                self.work_models.remove(&k);
+            } else {
+                self.work_models.insert(k, m.to_string());
+            }
+        } else if m.is_empty() {
+            self.models.remove(id);
+        } else {
+            self.models.insert(id.to_string(), m.to_string());
+        }
+    }
+
+    /// A model of your own server or proxy that you said runs in a cloud.
+    pub fn runs_in_cloud(&self, id: &str, model: &str) -> bool {
+        self.in_cloud.iter().any(|x| x.split_once('|') == Some((id, model)))
+    }
+
     pub fn may(&self, c: Class, p: Place) -> bool {
         let i = p as usize;
         match c {
             Class::State => self.facts[i],
             Class::Log => self.logs[i],
             Class::Value => self.values[i],
+        }
+    }
+}
+
+/// What a question is for. A provider can have a model for each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Work {
+    /// The AI panel that follows the page, and its look-ups.
+    Chat,
+    /// A conversation begun with an Explain button.
+    Explain,
+    /// The Ai-health-agent, which looks into new problems by itself.
+    Agent,
+}
+
+impl Work {
+    pub fn key(self) -> &'static str {
+        match self {
+            Work::Chat => "chat",
+            Work::Explain => "explain",
+            Work::Agent => "agent",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Work::Chat => "Chat",
+            Work::Explain => "Explain buttons",
+            Work::Agent => "Ai-health-agent",
         }
     }
 }
@@ -273,7 +341,7 @@ fn codex_ok(p: &AiPrefs, f: &aiharness::Found) -> Result<(), String> {
 }
 
 /// Where Auto, a choice or a cluster's own rule leads. With several clusters the strictest applies.
-pub(super) fn route(p: &AiPrefs, seen: &Seen, ctxs: &[String]) -> Result<Use, String> {
+pub(super) fn route(p: &AiPrefs, seen: &Seen, ctxs: &[String], work: Work) -> Result<Use, String> {
     let mut want: Option<&str> = None;
     for c in ctxs {
         match p.clusters.get(c).map(|s| s.as_str()) {
@@ -288,7 +356,7 @@ pub(super) fn route(p: &AiPrefs, seen: &Seen, ctxs: &[String]) -> Result<Use, St
         }
     }
     let choice = want.unwrap_or(&p.choice);
-    let model = |id: &str| p.models.get(id).cloned().unwrap_or_default();
+    let model = |id: &str| p.model_for(id, work);
     let one = |id: &str| -> Result<Use, String> {
         let m = model(id);
         match id {
@@ -327,7 +395,7 @@ pub(super) fn route(p: &AiPrefs, seen: &Seen, ctxs: &[String]) -> Result<Use, St
                 if m.is_empty() {
                     return Err("Enter your server's model in Settings > AI.".into());
                 }
-                Ok(Use { id: "server", place: if cloud_name(&m) { Place::Cloud } else { place }, model: m })
+                Ok(Use { id: "server", place: if cloud_name(&m) || p.runs_in_cloud(id, &m) { Place::Cloud } else { place }, model: m })
             }
             "anthropic" => {
                 if m.is_empty() {
@@ -340,7 +408,7 @@ pub(super) fn route(p: &AiPrefs, seen: &Seen, ctxs: &[String]) -> Result<Use, St
                 if m.is_empty() {
                     return Err("Choose LiteLLM's model in Settings > AI.".into());
                 }
-                Ok(Use { id: "litellm", place: if cloud_name(&m) { Place::Cloud } else { h.place }, model: m })
+                Ok(Use { id: "litellm", place: if cloud_name(&m) || p.runs_in_cloud(id, &m) { Place::Cloud } else { h.place }, model: m })
             }
             "openrouter" => {
                 if m.is_empty() {
@@ -392,12 +460,12 @@ pub(super) fn place_of(id: &str, p: &AiPrefs, seen: &Seen) -> Option<Place> {
         },
         "lmstudio" => Some(if cloud_name(&m) { Place::Cloud } else { Place::Here }),
         "server" => Some(match check_server(&p.url) {
-            _ if cloud_name(&m) => Place::Cloud,
+            _ if cloud_name(&m) || p.runs_in_cloud(id, &m) => Place::Cloud,
             Ok((_, pl)) => pl,
             Err(_) => Place::Server,
         }),
         "litellm" => Some(match home(id, p.urls.get(id).map(|s| s.as_str()).unwrap_or("")) {
-            _ if cloud_name(&m) => Place::Cloud,
+            _ if cloud_name(&m) || p.runs_in_cloud(id, &m) => Place::Cloud,
             Ok(h) => h.place,
             Err(_) => Place::Server,
         }),
@@ -407,7 +475,7 @@ pub(super) fn place_of(id: &str, p: &AiPrefs, seen: &Seen) -> Option<Place> {
 
 /// Who is used for which clusters: (cluster, the way or why not). The first is without a cluster.
 fn ways(p: &AiPrefs, seen: &Seen, ctxs: &[String]) -> Vec<(String, Result<Use, String>)> {
-    std::iter::once((String::new(), route(p, seen, &[]))).chain(ctxs.iter().map(|c| (c.clone(), route(p, seen, std::slice::from_ref(c))))).collect()
+    std::iter::once((String::new(), route(p, seen, &[], Work::Chat))).chain(ctxs.iter().map(|c| (c.clone(), route(p, seen, std::slice::from_ref(c), Work::Chat)))).collect()
 }
 
 /// The AIs whose questions now go to a place.
@@ -1029,7 +1097,7 @@ impl KubedogApp {
             if self.ai.looking || (seen.is_none() && self.screenshot.is_none()) {
                 work::said(ui, "Looking at what's on this computer…", TEXT_SUBTLE());
             } else {
-                match route(p, &s, &[]) {
+                match route(p, &s, &[], Work::Chat) {
                     Err(_) if seen.is_none() => {}
                     Ok(u) => {
                         ui.horizontal_wrapped(|ui| {
@@ -1042,10 +1110,11 @@ impl KubedogApp {
             }
             ui.add_space(8.0);
             let mut fetch: Option<&'static str> = None;
-            let used = route(p, &s, &[]).ok().filter(|_| seen.is_some()).map(|u| u.id);
+            let used = route(p, &s, &[], Work::Chat).ok().filter(|_| seen.is_some()).map(|u| u.id);
             for (j, (id, name, what)) in BACKENDS.iter().enumerate() {
                 // One that needs an address, a key or a command opens its settings on a click, whichever is chosen.
-                let has_fields = matches!(*id, "server" | "litellm" | "openrouter" | "azure" | "anthropic" | "command");
+                // Every one opens: those without an address or key still have their models.
+                let has_fields = true;
                 let (r, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(38.0)), if has_fields { Sense::click() } else { Sense::hover() });
                 if has_fields && row.clicked() {
                     self.ai.open = if self.ai.open.as_deref() == Some(*id) { None } else { Some(id.to_string()) };
@@ -1137,7 +1206,7 @@ impl KubedogApp {
             ui.checkbox(&mut p.files_ok, RichText::new("Allow one that can read my files (your own command, or Codex where the system can't keep it out)").size(z(13.0)));
             ui.checkbox(&mut p.suggest, RichText::new("It may end with a suggested change, as text. Kubedog never applies it.").size(z(13.0)));
             ui.add_space(8.0);
-            let to = route(p, &s, &[]).ok();
+            let to = route(p, &s, &[], Work::Chat).ok();
             ui.horizontal(|ui| {
                 if button(ui, "Look again", false, false) {
                     self.ai_look(true);
@@ -1196,7 +1265,7 @@ impl KubedogApp {
             "anthropic" => self.ai_key(ui, "anthropic", ""),
             "litellm" | "azure" => {
                 let (what, hint, more) = if id == "litellm" {
-                    ("Your LiteLLM proxy's address", "https://litellm.example.com", "Kubedog can't see what your proxy passes questions on to. If that's a cloud, treat it as one in step 2.")
+                    ("Your LiteLLM proxy's address", "https://litellm.example.com", "Kubedog can't see what your proxy passes questions on to: say under Models, below, when a model runs in a cloud.")
                 } else {
                     ("Your Azure resource's address", "https://your-resource.openai.azure.com", "A model goes by the name of its deployment: type that name as the model, in the pulldown on the right. Logging in with a key; a Microsoft login isn't supported.")
                 };
@@ -1241,12 +1310,15 @@ impl KubedogApp {
             }
             _ => {}
         }
+        if id != "command" {
+            self.ai_work_models(ui, id, p);
+        }
         // Tried here, whichever AI is chosen above: so it can be set up before it's switched to.
         if id != "command" && p.choice != id {
             let mut as_if = p.clone();
             as_if.choice = id.to_string();
             let seen = self.ai.seen.clone().unwrap_or_default();
-            if let Ok(t) = route(&as_if, &seen, &[]) {
+            if let Ok(t) = route(&as_if, &seen, &[], Work::Chat) {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if self.ai.test.is_some() {
@@ -1265,6 +1337,155 @@ impl KubedogApp {
                 }
             }
         }
+    }
+
+    /// One model for everything, or one per kind of work; and for a server or proxy of your own, where each runs.
+    fn ai_work_models(&mut self, ui: &mut Ui, id: &str, p: &mut AiPrefs) {
+        let own_place = matches!(id, "server" | "litellm");
+        let list = self.ai_models(id);
+        let mut split = p.split.iter().any(|x| x == id);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Models").size(z(13.0)).color(TEXT_MUTED()));
+            let was = split;
+            ui.radio_value(&mut split, false, RichText::new("One model for everything").size(z(13.0)));
+            ui.radio_value(&mut split, true, RichText::new("A model per kind of work").size(z(13.0)));
+            if split != was {
+                p.split.retain(|x| x != id);
+                if split {
+                    p.split.push(id.to_string());
+                }
+            }
+        });
+        let chat = p.models.get(id).cloned().unwrap_or_default();
+        // "It runs": only asked where Kubedog can't know, and only for a model that is named.
+        let runs = |ui: &mut Ui, p: &mut AiPrefs, salt: &str, m: &str| {
+            if !own_place || m.is_empty() {
+                return;
+            }
+            let by_address = if id == "server" { check_server(&p.url).map(|x| x.1).ok() } else { home(id, p.urls.get(id).map(|s| s.as_str()).unwrap_or("")).map(|h| h.place).ok() };
+            if by_address == Some(Place::Cloud) || cloud_name(m) {
+                pg::pill(ui, place_label(Place::Cloud), place_color(Place::Cloud));
+                return;
+            }
+            let key = format!("{id}|{m}");
+            let mut cloud = p.in_cloud.contains(&key);
+            let was = cloud;
+            egui::ComboBox::from_id_salt(("ai-runs", id, salt)).width(u(170.0)).selected_text(RichText::new(if cloud { "in a cloud" } else { "on our own servers" }).size(z(13.0))).show_ui(ui, |ui| {
+                ui.selectable_value(&mut cloud, false, "on our own servers");
+                ui.selectable_value(&mut cloud, true, "in a cloud");
+            });
+            if cloud != was {
+                p.in_cloud.retain(|x| *x != key);
+                if cloud {
+                    p.in_cloud.push(key);
+                }
+            }
+        };
+        let col = [u(150.0), u(250.0)];
+        let cell = |ui: &mut Ui, w: f32, add: &mut dyn FnMut(&mut Ui)| {
+            ui.allocate_ui_with_layout(egui::vec2(w, u(26.0)), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_width(w);
+                add(ui);
+            });
+        };
+        if !split {
+            if own_place && !chat.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{chat} runs")).size(z(13.0)).color(TEXT_MUTED()));
+                    runs(ui, p, "all", &chat);
+                });
+                work::said(ui, "That decides what may be sent to it: the column \"Your own server\" or \"Cloud\" in step 2.", TEXT_PLACEHOLDER());
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            for (t, w) in [("USED FOR", col[0]), ("MODEL", col[1])] {
+                cell(ui, w, &mut |ui| {
+                    ui.label(RichText::new(t).size(z(11.0)).color(TEXT_PLACEHOLDER()));
+                });
+            }
+            if own_place {
+                ui.label(RichText::new("IT RUNS").size(z(11.0)).color(TEXT_PLACEHOLDER()));
+            }
+        });
+        for work in [Work::Chat, Work::Explain, Work::Agent] {
+            ui.horizontal(|ui| {
+                cell(ui, col[0], &mut |ui| {
+                    ui.label(RichText::new(work.name()).size(z(13.5)).color(TEXT_DEFAULT())).on_hover_text(match work {
+                        Work::Chat => "The AI panel that follows the page you're on, and its look-ups",
+                        Work::Explain => "A conversation begun with an Explain button: in lists, on objects, in the Incident Room, on log errors",
+                        Work::Agent => "What it looks into by itself, when you let it (5)",
+                    });
+                });
+                let key = format!("{id}|{}", work.key());
+                let mut m = if work == Work::Chat { chat.clone() } else { p.work_models.get(&key).cloned().unwrap_or_default() };
+                let was = m.clone();
+                cell(ui, col[1], &mut |ui| {
+                    if work == Work::Chat {
+                        // Chat's is the provider's own model, chosen in the pulldown on its row.
+                        ui.label(RichText::new(if chat.is_empty() { "choose it in the pulldown on the row above".to_string() } else { chat.clone() }).size(z(13.0)).color(if chat.is_empty() { WARNING() } else { TEXT_DEFAULT() }));
+                    } else if self.ai.typing.contains(&key) {
+                        ui.add(egui::TextEdit::singleline(&mut m).hint_text("the model's name").font(FontId::proportional(z(13.0))).desired_width(col[1] - u(50.0)));
+                        if ui.add(egui::Button::new(RichText::new("▾").size(z(13.0)))).on_hover_text("Back to the list").clicked() {
+                            self.ai.typing.remove(&key);
+                        }
+                    } else {
+                        let mut other = false;
+                        egui::ComboBox::from_id_salt(("ai-work", id, work.key())).width(col[1] - u(16.0)).height(u(320.0)).truncate().selected_text(RichText::new(if m.is_empty() { "same as Chat".to_string() } else { list.iter().find(|x| x.0 == m).map(|x| x.1.clone()).unwrap_or(m.clone()) }).size(z(13.0))).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut m, String::new(), "same as Chat");
+                            if !m.is_empty() && !list.iter().any(|x| x.0 == m) {
+                                let now = m.clone();
+                                ui.selectable_value(&mut m, now.clone(), now);
+                            }
+                            for (v, t) in &list {
+                                ui.selectable_value(&mut m, v.clone(), t);
+                            }
+                            if list.is_empty() {
+                                ui.label(RichText::new("Get the list in the pulldown on the row above, or type a name.").size(z(12.5)).color(TEXT_SUBTLE()));
+                            }
+                            other = ui.selectable_label(false, RichText::new("Type another one…").color(TEXT_SUBTLE())).clicked();
+                        });
+                        if other {
+                            self.ai.typing.insert(key.clone());
+                        }
+                    }
+                });
+                if work != Work::Chat && m != was {
+                    if m.trim().is_empty() || m == chat {
+                        p.work_models.remove(&key);
+                    } else {
+                        p.work_models.insert(key.clone(), m.trim().to_string());
+                    }
+                }
+                let used = if m.is_empty() { chat.clone() } else { m.clone() };
+                if work != Work::Chat && m.is_empty() {
+                    // The same model as Chat: it runs where that one does.
+                    if own_place && !chat.is_empty() {
+                        let pl = if p.runs_in_cloud(id, &chat) || cloud_name(&chat) { Place::Cloud } else { Place::Server };
+                        ui.label(RichText::new(if pl == Place::Cloud { "as Chat: in a cloud" } else { "as Chat: on our own servers" }).size(z(12.5)).color(TEXT_SUBTLE()));
+                    }
+                } else {
+                    runs(ui, p, work.key(), &used);
+                }
+            });
+        }
+        work::said(ui, if own_place { "\"It runs\" decides what may be sent to that model: the column \"Your own server\" or \"Cloud\" in step 2. Kubedog can't see where a model behind your own address runs, so it goes by what you say here." } else { "A conversation begun with an Explain button keeps its model; the AI panel uses Chat's." }, TEXT_PLACEHOLDER());
+        // Each kind can be tried with a made-up question.
+        let seen = self.ai.seen.clone().unwrap_or_default();
+        let mut as_if = p.clone();
+        as_if.choice = id.to_string();
+        ui.horizontal(|ui| {
+            for work in [Work::Explain, Work::Agent] {
+                if p.work_models.contains_key(&format!("{id}|{}", work.key())) {
+                    if let Ok(t) = route(&as_if, &seen, &[], work) {
+                        if self.ai.test.is_none() && button(ui, &format!("Try the model for {}", work.name()), false, false) {
+                            self.ai_try(t);
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// A key goes to the system's keychain, and nowhere else.
@@ -1539,7 +1760,7 @@ mod tests {
     fn where_questions_go() {
         let mut p = AiPrefs::default();
         let mut s = Seen { claude: found(true), codex: found(true), ollama: Some(vec![("a:cloud".into(), true), ("b".into(), false)]), lmstudio: Some(vec!["m".into()]) };
-        let id = |p: &AiPrefs, s: &Seen| route(p, s, &[]).map(|u| (u.id, u.place));
+        let id = |p: &AiPrefs, s: &Seen| route(p, s, &[], Work::Chat).map(|u| (u.id, u.place));
         assert_eq!(id(&p, &s), Ok(("claude", Place::Cloud)));
         s.claude = None;
         assert_eq!(id(&p, &s), Ok(("codex", Place::Cloud)));
@@ -1572,9 +1793,9 @@ mod tests {
         p.clusters.insert("b".into(), "never".into());
         p.clusters.insert("c".into(), "codex".into());
         p.clusters.insert("d".into(), "claude".into());
-        assert!(route(&p, &s, &c(&["a", "b"])).is_err());
-        assert_eq!(route(&p, &s, &c(&["a", "c"])).unwrap().id, "codex");
-        assert!(route(&p, &s, &c(&["c", "d"])).unwrap_err().contains("different"));
+        assert!(route(&p, &s, &c(&["a", "b"]), Work::Chat).is_err());
+        assert_eq!(route(&p, &s, &c(&["a", "c"]), Work::Chat).unwrap().id, "codex");
+        assert!(route(&p, &s, &c(&["c", "d"]), Work::Chat).unwrap_err().contains("different"));
         assert_eq!(AiPrefs::from_json(&json!({"clusters": {"x": "gone"}})).clusters["x"], "never");
     }
 
@@ -1592,7 +1813,7 @@ mod tests {
         // A marker never says something else than what's really done.
         for id in ["claude", "ollama", "lmstudio"] {
             p.choice = id.into();
-            assert_eq!(route(&p, &s, &[]).ok().map(|u| u.place), place_of(id, &p, &s));
+            assert_eq!(route(&p, &s, &[], Work::Chat).ok().map(|u| u.place), place_of(id, &p, &s));
         }
         p.choice = "claude".into();
         p.clusters.insert("x".into(), "lmstudio".into());
@@ -1693,18 +1914,18 @@ mod tests {
         // Which is used, and what's missing.
         let s = Seen::default();
         let mut p = AiPrefs { choice: "litellm".into(), ..Default::default() };
-        assert!(route(&p, &s, &[]).unwrap_err().contains("LiteLLM isn't set up"));
+        assert!(route(&p, &s, &[], Work::Chat).unwrap_err().contains("LiteLLM isn't set up"));
         p.urls.insert("litellm".into(), "https://litellm.example.com".into());
-        assert!(route(&p, &s, &[]).unwrap_err().contains("model"));
+        assert!(route(&p, &s, &[], Work::Chat).unwrap_err().contains("model"));
         p.models.insert("litellm".into(), "made-up".into());
-        assert_eq!(route(&p, &s, &[]).map(|u| (u.id, u.place)), Ok(("litellm", Place::Server)));
+        assert_eq!(route(&p, &s, &[], Work::Chat).map(|u| (u.id, u.place)), Ok(("litellm", Place::Server)));
         assert_eq!(place_of("litellm", &p, &s), Some(Place::Server));
         for id in ["openrouter", "azure"] {
             p.choice = id.into();
             p.urls.insert("azure".into(), "https://shop.openai.azure.com".into());
-            assert!(route(&p, &s, &[]).is_err());
+            assert!(route(&p, &s, &[], Work::Chat).is_err());
             p.models.insert(id.into(), "made-up".into());
-            assert_eq!(route(&p, &s, &[]).map(|u| (u.id, u.place)), Ok((if id == "azure" { "azure" } else { "openrouter" }, Place::Cloud)));
+            assert_eq!(route(&p, &s, &[], Work::Chat).map(|u| (u.id, u.place)), Ok((if id == "azure" { "azure" } else { "openrouter" }, Place::Cloud)));
             assert_eq!(place_of(id, &p, &s), Some(Place::Cloud));
         }
         // Saved and read again; an address for anything else isn't kept.
@@ -1714,6 +1935,50 @@ mod tests {
         assert_eq!((back.urls.len(), back.urls.get("litellm").map(|s| s.as_str())), (2, Some("https://litellm.example.com")));
         // A comment line in a stream (OpenRouter sends them) is no answer and no error.
         assert_eq!(piece(": OPENROUTER PROCESSING\n"), Ok(None));
+    }
+
+    #[test]
+    fn a_model_per_kind_of_work() {
+        let s = Seen::default();
+        let mut p = AiPrefs { choice: "litellm".into(), ..Default::default() };
+        p.urls.insert("litellm".into(), "https://litellm.example.com".into());
+        p.models.insert("litellm".into(), "big".into());
+        let to = |p: &AiPrefs, w: Work| route(p, &s, &[], w).map(|u| (u.model, u.place));
+        // One model for everything, whatever is set for the kinds.
+        p.work_models.insert("litellm|agent".into(), "local".into());
+        for w in [Work::Chat, Work::Explain, Work::Agent] {
+            assert_eq!(to(&p, w), Ok(("big".into(), Place::Server)));
+        }
+        // A model per kind: the agent has its own, Explain is the same as Chat.
+        p.split.push("litellm".into());
+        assert_eq!((to(&p, Work::Chat), to(&p, Work::Explain), to(&p, Work::Agent)), (Ok(("big".into(), Place::Server)), Ok(("big".into(), Place::Server)), Ok(("local".into(), Place::Server))));
+        // Where a model runs is per model: the big one in a cloud, the agent's still on our own servers.
+        p.in_cloud.push("litellm|big".into());
+        assert_eq!((to(&p, Work::Chat), to(&p, Work::Explain), to(&p, Work::Agent)), (Ok(("big".into(), Place::Cloud)), Ok(("big".into(), Place::Cloud)), Ok(("local".into(), Place::Server))));
+        assert_eq!(place_of("litellm", &p, &s), Some(Place::Cloud));
+        // Another provider's kinds aren't touched, and one that is always a cloud stays one.
+        p.models.insert("openrouter".into(), "made-up/a".into());
+        p.choice = "openrouter".into();
+        assert_eq!(to(&p, Work::Agent), Ok(("made-up/a".into(), Place::Cloud)));
+        // Setting: "same as Chat" (empty, or Chat's own name) takes the kind's model away.
+        p.set_model_for("litellm", Work::Explain, "small");
+        assert_eq!(p.model_for("litellm", Work::Explain), "small");
+        p.set_model_for("litellm", Work::Explain, "big");
+        assert!(!p.work_models.contains_key("litellm|explain"));
+        p.set_model_for("litellm", Work::Chat, "bigger");
+        assert_eq!((p.model_for("litellm", Work::Chat), p.model_for("litellm", Work::Explain), p.model_for("litellm", Work::Agent)), ("bigger".into(), "bigger".into(), "local".into()));
+        // Without the split, setting a kind's model sets the one for everything.
+        p.set_model_for("openrouter", Work::Agent, "made-up/b");
+        assert_eq!(p.model_for("openrouter", Work::Chat), "made-up/b");
+        // Saved and read again; what makes no sense is dropped.
+        let mut j = p.json();
+        j["split"] = serde_json::json!(["litellm", "command", "nonsense"]);
+        j["work_models"]["litellm|chat"] = "x".into();
+        j["work_models"]["nonsense|agent"] = "x".into();
+        j["in_cloud"] = serde_json::json!(["litellm|big", "anthropic|x", "server|"]);
+        let back = AiPrefs::from_json(&j);
+        assert_eq!((back.split, back.in_cloud), (vec!["litellm".to_string()], vec!["litellm|big".to_string()]));
+        assert_eq!(back.work_models.keys().cloned().collect::<Vec<_>>(), vec!["litellm|agent".to_string()]);
     }
 
     #[test]
@@ -1791,7 +2056,7 @@ mod tests {
             println!("{id} lists {l:?}");
             let m = l.iter().find(|m| m.0.contains("haiku") || m.0.contains("luna")).map(|m| m.0.clone()).unwrap_or_default();
             let p = AiPrefs { choice: id.into(), models: [(id.to_string(), m)].into(), ..Default::default() };
-            let Ok(to) = route(&p, &s, &[]) else { continue };
+            let Ok(to) = route(&p, &s, &[], Work::Chat) else { continue };
             let j = Job { to, url: String::new(), urls: HashMap::new(), command: String::new(), claude: s.claude.clone(), codex: s.codex.clone() };
             let (stop, part) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(String::new())));
             println!("{id}: {:?}", send(&j, &brief, &vec![(true, q.clone())], &stop, &part));
@@ -1808,7 +2073,7 @@ mod tests {
         let brief = super::super::aifacts::brief(false, Some(&aitools::manual(true, &["made-up".into()])));
         for id in ["claude", "codex"] {
             let p = AiPrefs { choice: id.into(), ..Default::default() };
-            let Ok(to) = route(&p, &s, &[]) else { continue };
+            let Ok(to) = route(&p, &s, &[], Work::Chat) else { continue };
             let j = Job { to, url: String::new(), urls: HashMap::new(), command: String::new(), claude: s.claude.clone(), codex: s.codex.clone() };
             let mut turns: Turns = vec![(true, "Facts:\n[F1] This is about pod web-1 in namespace shop.\n[F2] Container web isn't ready: CrashLoopBackOff, 7 restarts\n\nQuestion: Why does it crash?".into())];
             for round in 0..4 {

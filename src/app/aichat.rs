@@ -147,6 +147,16 @@ fn same(t: &str) -> String {
 const LONG: usize = 60_000;
 
 impl Chat {
+    /// What this conversation is for: the agent's own, the panel that follows the page, or one begun with Explain.
+    pub(super) fn work(&self) -> super::ai::Work {
+        if self.alone {
+            super::ai::Work::Agent
+        } else if self.page {
+            super::ai::Work::Chat
+        } else {
+            super::ai::Work::Explain
+        }
+    }
     fn new(facts: Facts, names: Standins) -> Chat {
         Chat { base: facts.list.len(), facts, names, to: None, way: None, fresh: None, shown: vec![], sent: vec![], kept: (0, 0), logs: vec![], page: false, cur: vec![], told: HashSet::new(), next_ids: vec![], next: String::new(), what: String::new(), what_told: String::new(), rounds: 0, ask_look: None, looking: None, steps: vec![], always: false, turn: 0, turn_ids: vec![], alone: false, peek: None, pending: Some(FIRST.into()), confirm: false, run: None, err: None, input: String::new(), see: false, list: false }
     }
@@ -337,7 +347,9 @@ impl KubedogApp {
     /// Which way questions about these clusters go.
     fn ai_route(&self, ctxs: &[String]) -> Result<Use, String> {
         let seen = self.ai.seen.clone().unwrap_or_default();
-        let to = super::ai::route(&self.prefs.ai, &seen, ctxs)?;
+        // What the conversation at hand is for decides the model, where the provider has one per kind of work.
+        let work = self.ai.chat.as_ref().map(|c| c.work()).unwrap_or(super::ai::Work::Chat);
+        let to = super::ai::route(&self.prefs.ai, &seen, ctxs, work)?;
         if self.prefs.ai.facts[to.place as usize] { Ok(to) } else { Err("Facts may not be sent there (Settings > AI).".into()) }
     }
 
@@ -672,7 +684,8 @@ impl KubedogApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(label(t.id)).size(z(13.0)).color(TEXT_MUTED()));
                 if t.id != "command" {
-                    let was = self.prefs.ai.models.get(t.id).cloned().unwrap_or_default();
+                    let work = c.work();
+                    let was = self.prefs.ai.model_for(t.id, work);
                     let mut m = was.clone();
                     let list = self.ai_models(t.id);
                     let w = (ui.available_width() - u(10.0)).min(u(260.0));
@@ -681,15 +694,11 @@ impl KubedogApp {
                         self.ai_fetch(t.id);
                     }
                     if m != was {
-                        if m.is_empty() {
-                            self.prefs.ai.models.remove(t.id);
-                        } else {
-                            self.prefs.ai.models.insert(t.id.to_string(), m);
-                        }
+                        self.prefs.ai.set_model_for(t.id, work, &m);
                         self.save();
                         // Where that model runs decides what may be sent; asked again before anything goes.
                         let seen = self.ai.seen.clone().unwrap_or_default();
-                        match super::ai::route(&self.prefs.ai, &seen, &c.facts.ctxs) {
+                        match super::ai::route(&self.prefs.ai, &seen, &c.facts.ctxs, work) {
                             Ok(to) => {
                                 c.to = Some(to);
                                 if c.pending.is_none() {

@@ -103,6 +103,10 @@ The short version is in the [README](../README.md). This is the whole list.
     events, logs, usage); Kubedog checks it, runs kubectl and gives the result back as facts. No secrets, no
     commands in pods, no changes, only the conversation's clusters, and the same filter and routing.
     Suggested changes are text; Kubedog never applies them.
+  - **A model per kind of work** (per provider, in its settings): one model for everything, or one each for Chat
+    (the AI panel), Explain buttons and the Ai-health-agent; "same as Chat" is the start. For a server or proxy of
+    your own (Own server, LiteLLM) you also say per model whether it runs on your own servers or in a cloud,
+    which decides what may be sent to it. Kubedog can't see that by itself.
   - The model is picked from a pulldown, in Settings and in the panel: Codex, Ollama and LM Studio say which
     they have, Claude Code has its four kinds, a server is asked when you click. Others can be typed.
   - Claude Code is started without tools of its own and ended if it has any. Codex still lists some tools,
