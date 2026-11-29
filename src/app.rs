@@ -3720,6 +3720,8 @@ impl KubedogApp {
 
     fn disconnect(&mut self) {
         self.close_detail();
+        // Logs and shells of pods side by side are for the clusters that were open.
+        self.split = None;
         self.connected = false;
         self.picker = self.active.iter().cloned().collect();
     }
@@ -3910,6 +3912,10 @@ impl KubedogApp {
         // Logs side by side stop when the pod list is left; shells stay until their page is closed.
         if (nav.view != View::Resource(Kind::Pods) || nav.selected.is_some()) && self.split.as_ref().map(|s| s.kind == split::SplitKind::Logs).unwrap_or(false) {
             self.split = None;
+        }
+        // Coming back to shells, none has the keyboard until one is clicked.
+        if let Some(s) = self.split.as_mut() {
+            s.focus = None;
         }
         self.view = nav.view;
         match nav.selected {
@@ -6838,7 +6844,7 @@ impl KubedogApp {
         } else if hf && !typing_now || kf {
             self.forward_pressed();
         }
-        if esc && self.dialog.is_none() && self.selected.is_some() {
+        if esc && self.dialog.is_none() && (self.selected.is_some() || self.split_shown()) {
             self.back_pressed();
         } else if esc && self.dialog.is_none() && !typing_now {
             self.picks.clear();

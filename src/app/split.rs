@@ -312,25 +312,26 @@ pub(super) fn line_at(times: &[Option<i64>], t: i64) -> usize {
     best.unwrap_or(0)
 }
 
-/// Short names that tell the pods apart: the end of each name, as much as needed; with the cluster in front
-/// when the same pod name is open in several.
-pub(super) fn short_names(pods: &[(String, String)]) -> Vec<String> {
-    let parts: Vec<Vec<&str>> = pods.iter().map(|p| p.1.split('-').collect()).collect();
+/// Short names that tell the pods apart: the end of each name, as much as needed. The same name in several
+/// namespaces or clusters gets those in front. (cluster, namespace, name)
+pub(super) fn short_names(pods: &[(String, String, String)]) -> Vec<String> {
+    let parts: Vec<Vec<&str>> = pods.iter().map(|p| p.2.split('-').collect()).collect();
     let tail = |p: &Vec<&str>, k: usize| p[p.len().saturating_sub(k)..].join("-");
-    // Each its own: the fewest parts from the end that no other pod's end is.
-    let names: Vec<String> = (0..pods.len())
+    (0..pods.len())
         .map(|i| {
-            if (0..pods.len()).any(|j| j != i && pods[j].1 == pods[i].1) {
-                return pods[i].1.clone();
+            let twins: Vec<usize> = (0..pods.len()).filter(|j| *j != i && pods[*j].2 == pods[i].2).collect();
+            if !twins.is_empty() {
+                let ns = twins.iter().any(|j| pods[*j].1 != pods[i].1);
+                let ctx = twins.iter().any(|j| pods[*j].0 != pods[i].0);
+                return format!("{}{}{}", if ctx { format!("{}:", ctx_label(&pods[i].0)) } else { String::new() }, if ns { format!("{}/", pods[i].1) } else { String::new() }, pods[i].2);
             }
+            // The fewest parts from the end that no other pod's end is.
             (1..=parts[i].len())
                 .map(|k| tail(&parts[i], k))
-                .find(|t| (0..pods.len()).all(|j| j == i || pods[j].1 == pods[i].1 || tail(&parts[j], t.split('-').count()) != *t))
-                .unwrap_or_else(|| pods[i].1.clone())
+                .find(|t| (0..pods.len()).all(|j| j == i || tail(&parts[j], t.split('-').count()) != *t))
+                .unwrap_or_else(|| pods[i].2.clone())
         })
-        .collect();
-    let same: Vec<bool> = (0..pods.len()).map(|i| pods.iter().enumerate().any(|(j, q)| j != i && q.1 == pods[i].1)).collect();
-    names.into_iter().enumerate().map(|(i, n)| if same[i] { format!("{}:{n}", ctx_label(&pods[i].0)) } else { n }).collect()
+        .collect()
 }
 
 /// The arguments for one pod's log: always with timestamps (shown or not), so the parts can be lined up by time.
@@ -564,7 +565,8 @@ impl KubedogApp {
     }
 
     /// The parts of the page in their places; `draw(app, ui, i, small)` draws one.
-    pub(super) fn split_room(&mut self, ui: &mut Ui, n: usize, full: Option<usize>, mut draw: impl FnMut(&mut Self, &mut Ui, usize)) {
+    /// `wheel`: whether the mouse wheel scrolls the stacked page (not over shells, whose wheel is their own).
+    pub(super) fn split_room(&mut self, ui: &mut Ui, n: usize, full: Option<usize>, wheel: bool, mut draw: impl FnMut(&mut Self, &mut Ui, usize)) {
         let room = ui.available_rect_before_wrap();
         let room = egui::Rect::from_min_max(room.min, egui::pos2(room.right(), room.bottom() - u(8.0)));
         let gap = u(8.0);
@@ -577,7 +579,7 @@ impl KubedogApp {
         let f = factor();
         if stacked(n, room.width() / f, room.height() / f, 380.0, 170.0) {
             let h = u(300.0).max(room.height() / n as f32);
-            egui::ScrollArea::vertical().id_salt("split-stack").auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("split-stack").auto_shrink([false, false]).scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: wheel, ..Default::default() }).show(ui, |ui| {
                 for i in 0..n {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
@@ -609,11 +611,21 @@ impl KubedogApp {
             ui.painter().rect_filled(title.shrink(1.0), CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, col.gamma_multiply(0.08));
         }
         ui.painter().rect_filled(egui::Rect::from_min_size(title.min + egui::vec2(u(1.0), u(1.0)), egui::vec2(u(4.0), th - u(2.0))), CornerRadius { nw: 6, ne: 0, sw: 0, se: 0 }, col);
-        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(title.shrink2(egui::vec2(u(10.0), 0.0))).layout(Layout::left_to_right(Align::Center)));
+        let room = title.shrink2(egui::vec2(u(10.0), 0.0));
+        // What's on the right first, at most half: the name gets the rest. Its words aren't selectable, so a
+        // click on them is a click on the title.
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(room.center().x, room.top()), room.max)).layout(Layout::right_to_left(Align::Center)));
+        right.style_mut().interaction.selectable_labels = false;
+        right.spacing_mut().item_spacing.x = u(6.0);
+        right.set_clip_rect(right.max_rect().intersect(ui.clip_rect()));
+        extra(self, &mut right);
+        let used = right.min_rect().width();
+        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(room.min, egui::pos2(room.right() - used - u(10.0), room.bottom()))).layout(Layout::left_to_right(Align::Center)));
+        inside.style_mut().interaction.selectable_labels = false;
+        inside.set_clip_rect(inside.max_rect().intersect(ui.clip_rect()));
         inside.spacing_mut().item_spacing.x = u(6.0);
         inside.label(RichText::new(format!("{}", i + 1)).size(z(12.0)).strong().color(col));
-        let right_room = u(260.0).min(title.width() * 0.5);
-        let name_w = (inside.available_width() - right_room).max(u(60.0));
+        let name_w = inside.available_width().max(u(40.0));
         let tip = format!("{}/{}{}", pod.sel.ns, pod.sel.name, if clusters { format!(" · {}", ctx_label(&pod.sel.ctx)) } else { String::new() });
         inside.scope(|ui| {
             ui.set_max_width(name_w);
@@ -625,7 +637,6 @@ impl KubedogApp {
                 ui.add(egui::Label::new(RichText::new(ctx_label(&pod.sel.ctx)).size(z(11.5)).color(TEXT_SUBTLE())).truncate());
             }
         });
-        inside.with_layout(Layout::right_to_left(Align::Center), |ui| extra(self, ui));
         if resp.clicked() {
             if let Some(s) = self.split.as_mut() {
                 s.full = if s.full.is_some() { None } else { Some(i) };
@@ -735,7 +746,7 @@ impl KubedogApp {
         let full = self.split.as_ref().and_then(|s| s.full);
         // Which part was scrolled by hand this time, and to what moment.
         let mut moved: Option<(usize, Goto, Option<i64>)> = None;
-        self.split_room(ui, n, full, |app, ui, i| {
+        self.split_room(ui, n, full, true, |app, ui, i| {
             if let Some(m) = app.split_part(ui, i, clusters) {
                 moved = Some((i, m.0, m.1));
             }
@@ -775,7 +786,7 @@ impl KubedogApp {
         let mut out: Vec<String> = vec![];
         let mut count = 0;
         if s.merged {
-            let names = short_names(&s.logs.iter().map(|p| (p.pod.sel.ctx.clone(), p.pod.sel.name.clone())).collect::<Vec<_>>());
+            let names = short_names(&s.logs.iter().map(|p| (p.pod.sel.ctx.clone(), p.pod.sel.ns.clone(), p.pod.sel.name.clone())).collect::<Vec<_>>());
             let parts: Vec<&[SLine]> = s.logs.iter().map(|p| p.lines.as_slice()).collect();
             for (pi, li) in merge(&parts) {
                 let l = &s.logs[pi as usize].lines[li as usize];
@@ -867,12 +878,12 @@ impl KubedogApp {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height());
             if shown.is_empty() {
-                let t = if part.running {
-                    "Waiting for log lines…"
+                let t = if !part.lines.is_empty() {
+                    "No line passes the filter and the levels."
                 } else if part.error.is_some() {
                     "No lines: see above."
-                } else if !part.lines.is_empty() {
-                    "No line passes the filter and the levels."
+                } else if part.running {
+                    "Waiting for log lines…"
                 } else {
                     "No log lines."
                 };
@@ -880,12 +891,14 @@ impl KubedogApp {
                 return;
             }
             let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(log_size)));
+            // show_rows puts the rows this far apart.
+            let step = row_h + ui.spacing().item_spacing.y;
             let pointer_here = ui.rect_contains_pointer(ui.max_rect());
             let by_hand = pointer_here && ui.input(|i| i.smooth_scroll_delta.y != 0.0 || (i.pointer.primary_down() && i.pointer.delta().y != 0.0));
             let mut sa = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
             sa = sa.id_salt(("split-lines", i)).auto_shrink([false, false]).stick_to_bottom(goto.is_none() || goto == Some(Goto::End));
             if let (Some(Goto::Line(k)), false) = (goto, wrap) {
-                sa = sa.vertical_scroll_offset(k as f32 * row_h);
+                sa = sa.vertical_scroll_offset(k as f32 * step);
             }
             if goto == Some(Goto::End) {
                 sa = sa.vertical_scroll_offset(f32::MAX / 4.0);
@@ -919,7 +932,7 @@ impl KubedogApp {
                         ui.add(egui::Label::new(RichText::new(text_of(l)).monospace().size(log_size).color(level_color(l.level))).extend());
                     }
                 });
-                (((o.state.offset().y / row_h).floor().max(0.0) as usize).min(shown.len().saturating_sub(1)), o.state.offset().y + o.inner_rect.height() >= o.content_size.y - 2.0)
+                (((o.state.offset().y / step).floor().max(0.0) as usize).min(shown.len().saturating_sub(1)), o.state.offset().y + o.inner_rect.height() >= o.content_size.y - 2.0)
             };
             if by_hand && top != part.top {
                 let t = carried(shown[..=top.min(shown.len() - 1)].iter().map(|k| part.lines[*k].at)).last().copied().filter(|t| *t != i64::MIN);
@@ -940,7 +953,7 @@ impl KubedogApp {
             let parts: Vec<&[SLine]> = s.logs.iter().map(|p| p.lines.as_slice()).collect();
             s.merge = (key, merge(&parts));
         }
-        let names = short_names(&s.logs.iter().map(|p| (p.pod.sel.ctx.clone(), p.pod.sel.name.clone())).collect::<Vec<_>>());
+        let names = short_names(&s.logs.iter().map(|p| (p.pod.sel.ctx.clone(), p.pod.sel.ns.clone(), p.pod.sel.name.clone())).collect::<Vec<_>>());
         // Who's who.
         ui.horizontal_wrapped(|ui| {
             for (i, p) in s.logs.iter().enumerate() {
@@ -984,7 +997,7 @@ impl KubedogApp {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height() - u(8.0));
             if order.is_empty() {
-                let t = if logs.iter().any(|p| p.running) { "Waiting for log lines…" } else if logs.iter().any(|p| !p.lines.is_empty()) { "No line passes the filter and the levels." } else { "No log lines." };
+                let t = if logs.iter().any(|p| !p.lines.is_empty()) { "No line passes the filter and the levels." } else if logs.iter().any(|p| p.running) { "Waiting for log lines…" } else { "No log lines." };
                 ui.label(RichText::new(t).color(TEXT_SUBTLE()).monospace());
                 return;
             }
@@ -1175,13 +1188,16 @@ mod tests {
 
     #[test]
     fn names_that_tell_them_apart() {
-        let p = |c: &str, n: &str| (c.to_string(), n.to_string());
+        let p = |c: &str, n: &str| (c.to_string(), "shop".to_string(), n.to_string());
         assert_eq!(short_names(&[p("a", "web-5c9d8b7f6-mm2kd"), p("a", "web-5c9d8b7f6-x2x7q")]), ["mm2kd", "x2x7q"]);
         assert_eq!(short_names(&[p("a", "web-0"), p("a", "db-0")]), ["web-0", "db-0"]);
         // Each as short as it can be.
         assert_eq!(short_names(&[p("a", "web-1"), p("a", "api-1"), p("a", "web-5c9d8b7f6-mm2kd")]), ["web-1", "api-1", "mm2kd"]);
         // The same pod in two clusters.
         assert_eq!(short_names(&[p("a", "web-0"), p("b", "web-0")]), ["a:web-0", "b:web-0"]);
+        // The same name in two namespaces of one cluster.
+        let q = |n: &str| ("a".to_string(), n.to_string(), "db-0".to_string());
+        assert_eq!(short_names(&[q("shop"), q("staging")]), ["shop/db-0", "staging/db-0"]);
     }
 
     #[test]

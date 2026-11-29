@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 pub(super) struct ShellPart {
     pub pod: SplitPod,
     pub dock: Dock,
+    /// Why its shell couldn't start.
+    pub error: Option<String>,
 }
 
 /// What runs `kubectl exec` for a shell in a pod: the same for one shell and for several.
@@ -74,7 +76,7 @@ pub(super) fn pictures(pods: Vec<SplitPod>) -> Split {
         let text = format!("{prompt}hostname\n{}\n{prompt}ls\nconfig  data  logs  server\n{prompt}", p.sel.name);
         dock.picture(&p.sel.name, &p.sel.ctx, &text);
         dock.focused = false;
-        s.shells.push(ShellPart { pod: p, dock });
+        s.shells.push(ShellPart { pod: p, dock, error: None });
     }
     // The second one is where typing goes, to show how that looks.
     if s.shells.len() > 1 && std::env::var("KUBEDOG_SHOT_FOCUS").is_ok() {
@@ -121,21 +123,14 @@ impl KubedogApp {
         };
         let env = self.builtin_env();
         let mut s = Split::new(SplitKind::Shells);
-        let mut failed: Vec<String> = vec![];
         for p in pods {
             let mut args = first.clone();
             args.extend(exec_args(&p.sel, &p.shell_in, p.windows));
             let mut dock = Dock::default();
             let title = format!("{}/{}", p.sel.ns, p.sel.name);
-            match dock.spawn_for(title, &program, &args, &env, None, &self.egui_ctx, p.sel.ctx.clone(), None) {
-                Ok(()) => {}
-                Err(e) => failed.push(format!("{}: {e}", p.sel.name)),
-            }
+            let error = dock.spawn_for(title, &program, &args, &env, None, &self.egui_ctx, p.sel.ctx.clone(), None).err();
             dock.focused = false;
-            s.shells.push(ShellPart { pod: p, dock });
-        }
-        if !failed.is_empty() {
-            self.toast(format!("Could not start a shell: {}", failed.join("; ")), true);
+            s.shells.push(ShellPart { pod: p, dock, error });
         }
         self.split = Some(s);
         self.view = View::Resource(Kind::Pods);
@@ -147,7 +142,16 @@ impl KubedogApp {
     }
 
     pub(super) fn split_shells(&mut self, ui: &mut Ui, clusters: bool) {
+        // One keyboard for the whole app: when the built-in terminal at the bottom has it (⌘J, its tab), none
+        // of these shells has.
+        if self.term.open && self.term.focused {
+            if let Some(s) = self.split.as_mut() {
+                s.focus = None;
+            }
+        }
         let focus = self.split.as_ref().and_then(|s| s.focus);
+        // Over a question or the search, no shell takes keys (and none is chosen by them).
+        let blocked = self.dialog.is_some() || self.palette.is_some();
         ui.horizontal_wrapped(|ui| {
             let t = match focus {
                 Some(i) => format!("Typing goes to shell {} only, the one with the coloured frame. Click outside the shells to stop typing.", i + 1),
@@ -160,16 +164,18 @@ impl KubedogApp {
         let full = self.split.as_ref().and_then(|s| s.full);
         // Only the focused one may take the keyboard.
         if let Some(s) = self.split.as_mut() {
-            for (p, on) in s.shells.iter_mut().zip(focus_flags(focus, n)) {
+            for (p, on) in s.shells.iter_mut().zip(focus_flags(if blocked { None } else { focus }, n)) {
                 p.dock.focused = on;
             }
         }
         let mut after: Vec<bool> = vec![false; n];
-        self.split_room(ui, n, full, |app, ui, i| {
+        self.split_room(ui, n, full, false, |app, ui, i| {
             let Some(pod) = app.split.as_ref().and_then(|s| s.shells.get(i)).map(|p| p.pod.clone()) else { return };
-            let (alive, on) = app.split.as_ref().and_then(|s| s.shells.get(i)).map(|p| (p.dock.tabs().0.first().map(|t| t.1).unwrap_or(false), p.dock.focused)).unwrap_or((false, false));
+            let (alive, on, error) = app.split.as_ref().and_then(|s| s.shells.get(i)).map(|p| (p.dock.tabs().0.first().map(|t| t.1).unwrap_or(false), p.dock.focused, p.error.clone())).unwrap_or((false, false, None));
             let body = app.split_title(ui, i, &pod, clusters, on, |_, ui| {
-                if on {
+                if error.is_some() {
+                    ui.label(RichText::new("couldn't start").size(z(11.5)).color(DANGER()));
+                } else if on {
                     ui.label(RichText::new("⌨ typing here").size(z(11.5)).strong().color(part_color(i)));
                 } else if alive {
                     ui.label(RichText::new("click to type").size(z(11.5)).color(TEXT_PLACEHOLDER()));
@@ -181,12 +187,20 @@ impl KubedogApp {
                 }
             });
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("shell-body", i)).max_rect(body).layout(Layout::top_down(Align::Min)));
+            if let Some(e) = error {
+                child.add(egui::Label::new(RichText::new(format!("The shell couldn't start: {e}")).size(z(12.5)).color(DANGER())).wrap());
+                return;
+            }
             if let Some(p) = app.split.as_mut().and_then(|s| s.shells.get_mut(i)) {
                 p.dock.screen(&mut child, 12.5);
                 after[i] = p.dock.focused;
             }
         });
-        let next = next_focus(focus, &after);
+        let next = if blocked { focus } else { next_focus(focus, &after) };
+        if next.is_some() {
+            // A click in one of these takes the keyboard from the terminal at the bottom too.
+            self.term.focused = false;
+        }
         if let Some(s) = self.split.as_mut() {
             s.focus = next;
             for (p, on) in s.shells.iter_mut().zip(focus_flags(next, n)) {
