@@ -6748,7 +6748,7 @@ impl KubedogApp {
             keep = false;
         }
         if let Some(a) = run {
-            if matches!(a, Action::Scale(..) | Action::Drain(..) | Action::Delete(..) | Action::Patch(..) | Action::Many { .. } | Action::Shells { .. }) {
+            if matches!(a, Action::Scale(..) | Action::Drain(..) | Action::Delete(..) | Action::Patch(..) | Action::Many { .. }) {
                 // Scale/drain dialogs already passed the protection check.
                 if self.unlocked.contains(a.ctx()) {
                     self.run_action(a);

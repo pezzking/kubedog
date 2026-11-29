@@ -57,8 +57,8 @@ The short version is in the [README](../README.md). This is the whole list.
   - Pods of several clusters can be ticked together; each keeps its cluster. The logs stop when you leave the page
     (Back or Esc), and when a cluster of theirs is closed.
 - **Shells in 2 to 4 pods side by side:** "Shells…" for what's ticked opens a built-in terminal per pod, divided the
-  same way. Opening them is an exec in each: every cluster must be unlocked, and one question names every pod,
-  its namespace, container and cluster. Only running pods; one that isn't is named and nothing opens.
+  same way. Like a shell in one pod, they don't need the cluster unlocked; one question names every pod, its
+  namespace, container and cluster before they open. Only running pods; one that isn't is named and nothing opens.
   - Every shell has its own input. Typing goes only to the shell you clicked, which has a coloured frame and says
     "typing here"; a click outside the shells stops typing. There is no typing in all of them at once, on purpose.
   - They always use the built-in terminal, whatever terminal is chosen in Settings. They keep running while you

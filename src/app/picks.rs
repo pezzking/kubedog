@@ -598,13 +598,11 @@ impl KubedogApp {
                 }
                 // Logs and shells of 2 to 4 pods on one page.
                 if what == What::Kind(Kind::Pods) && n > 1 {
-                    let locked = ctxs.iter().any(|c| !self.unlocked.contains(c));
                     let far = if n > split::MOST { format!("At most {} pods side by side", split::MOST) } else { String::new() };
                     if ui.add(egui::Button::new(RichText::new("Logs").size(z(13.0)))).on_hover_text(if far.is_empty() { format!("The logs of these {n} pods side by side") } else { far.clone() }).clicked() {
                         split = Some(split::SplitKind::Logs);
                     }
-                    let t = if locked { "Shells…  🔒" } else { "Shells…" };
-                    if ui.add(egui::Button::new(RichText::new(t).size(z(13.0)))).on_hover_text(if far.is_empty() { format!("A shell in each of these {n} pods, each with its own input") } else { far }).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Shells…").size(z(13.0)))).on_hover_text(if far.is_empty() { format!("A shell in each of these {n} pods, each with its own input") } else { far }).clicked() {
                         split = Some(split::SplitKind::Shells);
                     }
                 }

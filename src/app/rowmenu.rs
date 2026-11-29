@@ -101,7 +101,7 @@ impl KubedogApp {
                 if item(ui, &format!("Logs of all {picked}"), false) {
                     put(RowDo::Split(split::SplitKind::Logs));
                 }
-                if item(ui, &format!("Shells in all {picked}…{lock}"), false) {
+                if item(ui, &format!("Shells in all {picked}…"), false) {
                     put(RowDo::Split(split::SplitKind::Shells));
                 }
             }

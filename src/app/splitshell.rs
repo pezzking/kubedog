@@ -1,12 +1,31 @@
 //! Shells in two to four pods on one page, divided like their logs. Every shell keeps its own input: what's
 //! typed goes only to the one that was clicked, which is marked. There is no typing in all of them at once, on
-//! purpose: people use this on live clusters as admin. Opening them is an exec, so it goes through the lock and
-//! one confirmation that names every pod.
+//! purpose: people use this on live clusters as admin. Like one shell, they don't need the cluster unlocked; one
+//! question names every pod before they open (`ASK_FIRST`).
 
 use super::split::{part_color, Split, SplitKind, SplitPod};
 use super::*;
 use super::terminal::Dock;
 use std::collections::BTreeSet;
+
+/// One question before shells open in several pods, naming them all. (false: they open at once, like one shell.)
+pub(super) const ASK_FIRST: bool = true;
+
+/// What happens on "Shells…": the question, or opening them.
+#[derive(Debug, PartialEq)]
+pub(super) enum ShellsGo {
+    Ask,
+    Open,
+}
+
+/// Whether to ask first. The lock isn't part of it: a shell is the person's own, as with one pod.
+pub(super) fn shells_go(ask_first: bool) -> ShellsGo {
+    if ask_first {
+        ShellsGo::Ask
+    } else {
+        ShellsGo::Open
+    }
+}
 
 pub(super) struct ShellPart {
     pub pod: SplitPod,
@@ -86,7 +105,7 @@ pub(super) fn pictures(pods: Vec<SplitPod>) -> Split {
 }
 
 impl KubedogApp {
-    /// Shells for what's ticked: only running pods, behind the lock of every cluster, after one question.
+    /// Shells for what's ticked: only running pods, after one question; the lock isn't asked, as for one shell.
     pub(super) fn ask_shells(&mut self, pods: Vec<SplitPod>) {
         if self.demo {
             return self.toast("Demo data: shells are turned off.".into(), true);
@@ -97,25 +116,22 @@ impl KubedogApp {
             return self.toast(format!("A shell needs a running pod: {}. Untick it and try again.", l.join("; ")), true);
         }
         let ctxs: BTreeSet<String> = pods.iter().map(|p| p.sel.ctx.clone()).collect();
-        if let Some(c) = ctxs.iter().find(|c| !self.unlocked.contains(*c)) {
-            self.dialog = Some(Dialog::Protected { ctx: c.clone() });
-            return;
-        }
         let Some(ctx) = pods.first().map(|p| p.sel.ctx.clone()) else { return };
-        let body = ask_words(&pods, ctxs.len() > 1);
-        let title = format!("Open {} shells", pods.len());
-        self.request(Action::Shells { ctx, pods }, title, body, "Open shells", false);
+        match shells_go(ASK_FIRST) {
+            ShellsGo::Open => self.start_shells(pods),
+            // The question only, not `request`: that would ask for the lock.
+            ShellsGo::Ask => {
+                let body = ask_words(&pods, ctxs.len() > 1);
+                let title = format!("Open {} shells", pods.len());
+                self.dialog = Some(Dialog::Confirm { title, body, button: "Open shells".into(), danger: false, action: Action::Shells { ctx, pods } });
+            }
+        }
     }
 
     /// Confirmed: one built-in terminal per pod, on the divided page.
     pub(super) fn start_shells(&mut self, pods: Vec<SplitPod>) {
         // Never in a picture, even when a scripted mouse clicks the confirmation.
         if self.screenshot.is_some() || self.demo {
-            return;
-        }
-        // Still behind every lock: the confirmation was for these clusters.
-        if let Some(c) = pods.iter().map(|p| p.sel.ctx.clone()).find(|c| !self.unlocked.contains(c)) {
-            self.dialog = Some(Dialog::Protected { ctx: c });
             return;
         }
         let Some((program, first)) = self.kubectl.program() else {
@@ -245,6 +261,13 @@ mod tests {
         }
         // A focus past the end (a part went) takes nothing.
         assert_eq!(focus_flags(Some(5), 4), vec![false; 4]);
+    }
+
+    #[test]
+    fn asked_once_never_the_lock() {
+        assert_eq!(shells_go(true), ShellsGo::Ask);
+        assert_eq!(shells_go(false), ShellsGo::Open);
+        assert!(ASK_FIRST);
     }
 
     #[test]
