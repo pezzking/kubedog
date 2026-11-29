@@ -71,6 +71,8 @@ The short version is in the [README](../README.md). This is the whole list.
     part; a pod with several containers shows their lines in time order.
   - One set of controls for all: filter, levels, how much to read (lines are of each pod and container), Follow,
     Timestamps, Previous, Wrap, Copy and Clear.
+    With Timestamps on, the time in front of each line is in the colour of your theme, so it stands apart from
+    the line itself.
     **A−** and **A+** change the text size while reading, for one pod and for pods side by side; it's the same
     size as in Settings > Logs. Every terminal (the one at the bottom, the Shell page, shells side by side) has
     the same two buttons for one size of their own, kept in Settings > Terminal.

@@ -1006,7 +1006,7 @@ impl KubedogApp {
                     let mut found = false;
                     for (k, li) in shown.iter().enumerate().skip(start) {
                         let l = &part.lines[*li];
-                        let r = ui.add(egui::Label::new(RichText::new(text_of(l)).monospace().size(log_size).color(level_color(l.level))).wrap());
+                        let r = ui.add(egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level))).wrap());
                         if !found && r.rect.bottom() > clip.top() {
                             top = k;
                             found = true;
@@ -1023,7 +1023,7 @@ impl KubedogApp {
                 let o = sa.show_rows(ui, row_h, shown.len(), |ui, range| {
                     for li in &shown[range] {
                         let l = &part.lines[*li];
-                        ui.add(egui::Label::new(RichText::new(text_of(l)).monospace().size(log_size).color(level_color(l.level))).extend());
+                        ui.add(egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level))).extend());
                     }
                 });
                 (((o.state.offset().y / step).floor().max(0.0) as usize).min(shown.len().saturating_sub(1)), o.state.offset().y + o.inner_rect.height() >= o.content_size.y - 2.0)
@@ -1081,7 +1081,7 @@ impl KubedogApp {
             let font = FontId::monospace(log_size);
             let mut j = egui::text::LayoutJob::default();
             j.append(&format!("{:<width$} ", names[pi as usize]), 0.0, egui::TextFormat { font_id: font.clone(), color: part_color(pi as usize), ..Default::default() });
-            j.append(&shown_text(l, ts, p.many_containers()), 0.0, egui::TextFormat { font_id: font, color: level_color(l.level), ..Default::default() });
+            log_append(&mut j, &shown_text(l, ts, p.many_containers()), log_size, level_color(l.level));
             if wrap {
                 j.wrap.max_width = ui.available_width();
             }

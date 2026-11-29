@@ -104,6 +104,14 @@ fn is_moment(w: &str) -> bool {
     b.len() >= 20 && b[..4].iter().all(u8::is_ascii_digit) && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':' && b[16] == b':'
 }
 
+/// Where the time kubectl puts in front of a line is, as (start, end): at the very start, or right after a name in
+/// square brackets. None when the line has none there.
+pub fn stamp_span(line: &str) -> Option<(usize, usize)> {
+    let start = if line.starts_with('[') { line.find("] ").map(|i| i + 2)? } else { 0 };
+    let word = line[start..].split(' ').next()?;
+    is_moment(word).then_some((start, start + word.len()))
+}
+
 /// Split off what kubectl adds in front ("[pod/name/container]" and the time).
 pub fn split_prefixes(line: &str) -> (&str, &str) {
     let mut rest = line;
@@ -201,6 +209,20 @@ pub fn level_of(body: &str) -> Level {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn where_the_time_is() {
+        let t = "2026-11-29T10:00:07.123456789Z";
+        assert_eq!(stamp_span(&format!("{t} INFO request served")), Some((0, t.len())));
+        // After the container's name, as with several containers.
+        assert_eq!(stamp_span(&format!("[web] {t} INFO x")), Some((6, 6 + t.len())));
+        assert_eq!(stamp_span(&format!("[pod/web-1/app] {t} x")), Some((16, 16 + t.len())));
+        // No time in front: a time further on is the program's own text.
+        assert_eq!(stamp_span(&format!("INFO at {t}")), None);
+        assert_eq!(stamp_span("[web] INFO x"), None);
+        assert_eq!(stamp_span(""), None);
+        assert_eq!(stamp_span("[half open"), None);
+    }
 
     #[test]
     fn levels() {

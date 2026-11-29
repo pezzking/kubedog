@@ -3553,6 +3553,31 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// A log line to draw: the time kubectl put in front in the theme's own colour, the rest in the colour of its level.
+fn log_job(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
+    let mut j = egui::text::LayoutJob::default();
+    log_append(&mut j, text, size, color);
+    j
+}
+
+/// Adds a log line to what's drawn already (the pod's name in front of it, in the merged view).
+fn log_append(j: &mut egui::text::LayoutJob, text: &str, size: f32, color: Color32) {
+    let font = FontId::monospace(size);
+    let mut put = |t: &str, c: Color32| {
+        if !t.is_empty() {
+            j.append(t, 0.0, egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() });
+        }
+    };
+    match logparse::stamp_span(text) {
+        Some((a, b)) => {
+            put(&text[..a], color);
+            put(&text[a..b], PRIMARY_TEXT());
+            put(&text[b..], color);
+        }
+        None => put(text, color),
+    }
+}
+
 /// The smallest and largest text of logs, and of terminals.
 const LOG_SIZES: (f32, f32) = (9.0, 20.0);
 const TERM_SIZES: (f32, f32) = (8.0, 24.0);
@@ -6570,13 +6595,13 @@ impl KubedogApp {
                 sa.show(ui, |ui| {
                     let start = lines.len().saturating_sub(WRAP_RENDER_LINES);
                     for x in &lines[start..] {
-                        ui.add(egui::Label::new(RichText::new(&x.text).monospace().size(log_size).color(level_color(x.level))).wrap());
+                        ui.add(egui::Label::new(log_job(&x.text, log_size, level_color(x.level))).wrap());
                     }
                 });
             } else {
                 sa.show_rows(ui, row_h, lines.len(), |ui, range| {
                     for x in &lines[range] {
-                        ui.add(egui::Label::new(RichText::new(&x.text).monospace().size(log_size).color(level_color(x.level))).extend());
+                        ui.add(egui::Label::new(log_job(&x.text, log_size, level_color(x.level))).extend());
                     }
                 });
             }
