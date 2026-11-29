@@ -211,7 +211,7 @@ impl KubedogApp {
     pub(super) fn kubeconfig_files_card(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             ui.label(RichText::new("Kubeconfig files").size(z(15.0)).strong().color(TEXT_DEFAULT()));
-            ui.label(RichText::new("Kubedog reads these files in order; switch one off to leave its clusters out.").size(z(12.0)).color(TEXT_SUBTLE()));
+            ui.label(RichText::new("Where Kubedog finds your clusters; it starts with the same files kubectl uses. They're read in order; switch one off to leave its clusters out.").size(z(12.0)).color(TEXT_SUBTLE()));
             ui.add_space(6.0);
             let mut changed = false;
             let mut remove: Option<usize> = None;

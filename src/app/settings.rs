@@ -1,14 +1,13 @@
 //! The Settings page: a list of sections on the left, one section on the right.
 //! Everything here is Kubedog's own; kubeconfig files are only changed from the
-//! Kubeconfig files section, and only when asked.
+//! kubeconfig files part of the Clusters section, and only when asked.
 
 use super::*;
 
 /// Section names, in the order they're listed.
-pub(super) const SECTIONS: [(&str, &str); 11] = [
+pub(super) const SECTIONS: [(&str, &str); 10] = [
     ("General", "⚙"),
     ("Clusters", "◆"),
-    ("Kubeconfig files", "⛁"),
     ("Sidebar", "☰"),
     ("Superpowers", "⚡"),
     ("Special monitoring", "◎"),
@@ -42,7 +41,7 @@ impl KubedogApp {
 
     fn settings_body(&mut self, ui: &mut Ui) {
         if self.screenshot.is_some() {
-            if let Ok(want) = std::env::var("KUBEDOG_SHOT_SETTINGS") {
+            if let Ok(want) = std::env::var("KUBEDOG_SHOT_SETTINGS").map(|w| if w.to_lowercase().starts_with("kubeconfig") { "Clusters".to_string() } else { w }) {
                 if let Some(s) = SECTIONS.iter().find(|s| s.0.eq_ignore_ascii_case(&want) || s.0.to_lowercase().starts_with(&want.to_lowercase())) {
                     self.settings_section = s.0;
                 }
@@ -81,10 +80,6 @@ impl KubedogApp {
                 ui.add_space(12.0);
                 match self.settings_section {
                     "Clusters" => self.settings_clusters(ui),
-                    "Kubeconfig files" => {
-                        title(ui, "Kubeconfig files", "Where Kubedog finds your clusters. It starts with the same files kubectl uses.");
-                        self.kubeconfig_files_card(ui);
-                    }
                     "Sidebar" => self.settings_sidebar(ui),
                     "Superpowers" => self.settings_powers(ui),
                     "Special monitoring" => self.settings_monitoring(ui),
@@ -264,7 +259,7 @@ impl KubedogApp {
         ui.add_space(12.0);
         card(ui, |ui| {
             if names.is_empty() {
-                hint(ui, "No clusters found. Add a kubeconfig file in Kubeconfig files.");
+                hint(ui, "No clusters found. Add a kubeconfig file under Kubeconfig files below.");
             }
             let n = names.len();
             for (i, name) in names.iter().enumerate() {
@@ -347,6 +342,10 @@ impl KubedogApp {
             self.prefs.ctx_order = names.clone();
             changed = true;
         }
+
+        // Where the clusters come from: the files Kubedog reads, with adding one and pasting a kubeconfig.
+        ui.add_space(14.0);
+        self.kubeconfig_files_card(ui);
 
         ui.add_space(14.0);
         ui.horizontal(|ui| {
