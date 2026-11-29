@@ -33,8 +33,10 @@ The short version is in the [README](../README.md). This is the whole list.
     and taints.
   - **Secrets:** certificates are decoded in full; other values are blurred until clicked. Config maps and
     secrets can be edited as key/value pairs.
-- **Logs:** for pods and whole workloads, with level detection and filtering, live follow and a
-  time range.
+- **Logs:** for pods and whole workloads, with level detection and filtering, live follow and how much to read:
+  the last 100, 300, 500 or 1000 lines, a time back (1 minute to 1 week), new lines only, or everything. The last
+  100 lines is the start until you choose another one (Settings > Logs > Start with keeps it). kubectl counts the
+  lines per container (and per pod of a workload), so the page says "of each container" where there are several.
 - **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
   "Logs of all 3" in the right-click menu). With more than 4 ticked it says "at most 4 pods" and opens nothing.
   - The page is divided: 2 side by side; 3 as two on top and one below; 4 as quarters. In a small window the parts
@@ -43,7 +45,8 @@ The short version is in the [README](../README.md). This is the whole list.
   - Each part says its pod, namespace, cluster (when several are open), has a colour of its own, its number of
     lines, warnings and errors, "live", and its own error when its log can't be read. The container is chosen per
     part; a pod with several containers shows their lines in time order.
-  - One set of controls for all: filter, levels, time range, Follow, Timestamps, Previous, Wrap, Copy and Clear.
+  - One set of controls for all: filter, levels, how much to read (lines are of each pod and container), Follow,
+    Timestamps, Previous, Wrap, Copy and Clear.
   - Scroll together (on to start with): scrolling one part moves the others to the same moment; back at the end,
     they follow again. Timestamps are always read for this, and shown only when ticked; when lines have none it
     says so.

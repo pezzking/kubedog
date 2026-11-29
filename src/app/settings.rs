@@ -467,9 +467,9 @@ impl KubedogApp {
                 changed |= ui.add(egui::Slider::new(&mut self.prefs.log_size, 9.0..=20.0).step_by(1.0).fixed_decimals(0).suffix(" pt")).changed();
             });
             row(ui, "Start with", |ui| {
-                egui::ComboBox::from_id_salt("log-since").selected_text(self.prefs.log_since.clone()).width(140.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("log-since").selected_text(since_label(&self.prefs.log_since)).width(160.0).show_ui(ui, |ui| {
                     for s in SINCE_CHOICES {
-                        changed |= ui.selectable_value(&mut self.prefs.log_since, s.to_string(), s).changed();
+                        changed |= ui.selectable_value(&mut self.prefs.log_since, s.to_string(), since_label(s)).changed();
                     }
                 });
             });

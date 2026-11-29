@@ -344,11 +344,7 @@ pub(super) fn log_args(pod: &Selected, container: &str, p: &LogPrefs, follow: bo
         args.push("-c".into());
         args.push(container.to_string());
     }
-    match p.since {
-        NEW_LINES => args.push("--tail=0".into()),
-        EVERYTHING => args.push("--tail=-1".into()),
-        other => args.push(format!("--since={}", kubectl_since(other))),
-    }
+    args.extend(since_args(p.since));
     if follow && p.follow && !p.previous {
         args.push("-f".into());
     }
@@ -652,10 +648,6 @@ impl KubedogApp {
         let merged = self.split.as_ref().map(|s| s.merged).unwrap_or(false);
         // The controls for all of them.
         ui.horizontal_wrapped(|ui| {
-            let since_label = |t: &str| match t {
-                NEW_LINES | EVERYTHING => t.to_string(),
-                x => format!("Last {x}"),
-            };
             egui::ComboBox::from_id_salt("split-since").selected_text(since_label(self.log_prefs.since)).show_ui(ui, |ui| {
                 for t in SINCE_CHOICES {
                     if ui.selectable_value(&mut self.log_prefs.since, t, since_label(t)).clicked() {
@@ -665,6 +657,10 @@ impl KubedogApp {
             })
             .response
             .on_hover_text("How far back to read");
+            // kubectl counts lines per container: so many of each pod, more with several containers.
+            if since_lines(self.log_prefs.since).is_some() {
+                ui.label(RichText::new("of each pod and container").size(z(12.0)).color(TEXT_SUBTLE()));
+            }
             restart |= ui.checkbox(&mut self.log_prefs.follow, "Follow").changed();
             ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)");
             restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed containers").changed();
@@ -1206,6 +1202,9 @@ mod tests {
         let p = LogPrefs { hidden_levels: HashSet::new(), container: String::new(), follow: true, timestamps: false, wrap: false, previous: false, since: "1h", filter: String::new() };
         let a = log_args(&sel, "", &p, true);
         assert_eq!(a, ["--context", "shop", "-n", "shop", "logs", "web-1", "--all-containers", "--prefix", "--since=1h", "-f", "--timestamps"]);
+        // The last lines, and new ones after them.
+        let l = LogPrefs { since: "300 lines", hidden_levels: HashSet::new(), container: String::new(), filter: String::new(), follow: true, timestamps: false, wrap: false, previous: false };
+        assert_eq!(log_args(&sel, "", &l, true)[6..], ["--all-containers", "--prefix", "--tail=300", "-f", "--timestamps"]);
         // A picture never follows; "previous" doesn't follow.
         assert!(!log_args(&sel, "app", &p, false).contains(&"-f".to_string()));
         let prev = LogPrefs { previous: true, ..p };

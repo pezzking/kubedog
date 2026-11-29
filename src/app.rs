@@ -97,8 +97,9 @@ const WRAP_RENDER_LINES: usize = 3_000;
 /// How far back a log view starts.
 const NEW_LINES: &str = "New lines only";
 const EVERYTHING: &str = "Everything";
-const SINCE_CHOICES: [&str; 11] = [NEW_LINES, "1m", "10m", "30m", "1h", "3h", "12h", "1d", "3d", "1w", EVERYTHING];
-const DEFAULT_SINCE: &str = "10m";
+/// How much of a log to read: the last lines, a time back, new lines only, or everything.
+const SINCE_CHOICES: [&str; 15] = ["100 lines", "300 lines", "500 lines", "1000 lines", "1m", "10m", "30m", "1h", "3h", "12h", "1d", "3d", "1w", NEW_LINES, EVERYTHING];
+const DEFAULT_SINCE: &str = "100 lines";
 const SIDEBAR_WIDTH: f32 = 218.0;
 /// ⌘= and ⌘- go through these; ⌘0 is 1.
 const ZOOMS: [f32; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
@@ -1823,11 +1824,7 @@ impl KubedogApp {
             args.push("-c".into());
             args.push(p.container.clone());
         }
-        match p.since {
-            NEW_LINES => args.push("--tail=0".into()),
-            EVERYTHING => args.push("--tail=-1".into()),
-            other => args.push(format!("--since={}", kubectl_since(other))),
-        }
+        args.extend(since_args(p.since));
         if p.follow && !p.previous && self.screenshot.is_none() {
             args.push("-f".into());
         }
@@ -6333,10 +6330,6 @@ impl KubedogApp {
                     }
                 });
             }
-            let since_label = |t: &str| match t {
-                NEW_LINES | EVERYTHING => t.to_string(),
-                x => format!("Last {x}"),
-            };
             egui::ComboBox::from_id_salt("log-since").selected_text(since_label(self.log_prefs.since)).show_ui(ui, |ui| {
                 for t in SINCE_CHOICES {
                     if ui.selectable_value(&mut self.log_prefs.since, t, since_label(t)).clicked() {
@@ -6346,6 +6339,17 @@ impl KubedogApp {
             })
             .response
             .on_hover_text("How far back to read");
+            // kubectl counts lines per container (and per pod of a workload).
+            let each = if sel.kind != Kind::Pods {
+                Some("of each pod and container")
+            } else if self.log_prefs.container.is_empty() && containers.len() > 1 {
+                Some("of each container")
+            } else {
+                None
+            };
+            if let (Some(w), Some(_)) = (each, since_lines(self.log_prefs.since)) {
+                ui.label(RichText::new(w).size(z(12.0)).color(TEXT_SUBTLE()));
+            }
             restart |= ui.checkbox(&mut self.log_prefs.follow, "Follow").changed();
             restart |= ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)").changed();
             restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed container").changed();
@@ -7648,6 +7652,31 @@ fn kubectl_since(choice: &str) -> String {
     }
 }
 
+/// A choice of the last lines: how many.
+fn since_lines(choice: &str) -> Option<u32> {
+    choice.strip_suffix(" lines").and_then(|n| n.parse().ok())
+}
+
+/// A choice in the menu: "Last 100 lines", "Last 10m", "New lines only".
+fn since_label(choice: &str) -> String {
+    match choice {
+        NEW_LINES | EVERYTHING => choice.to_string(),
+        x => format!("Last {x}"),
+    }
+}
+
+/// kubectl's arguments for a choice (one of `SINCE_CHOICES`). With Follow, new lines come after these.
+fn since_args(choice: &str) -> Vec<String> {
+    match choice {
+        NEW_LINES => vec!["--tail=0".into()],
+        EVERYTHING => vec!["--tail=-1".into()],
+        c => match since_lines(c) {
+            Some(n) => vec![format!("--tail={n}")],
+            None => vec![format!("--since={}", kubectl_since(c))],
+        },
+    }
+}
+
 /// A choice saved by an earlier version, as the nearest one there is now.
 fn since_choice(saved: &str) -> &str {
     match saved {
@@ -8006,6 +8035,13 @@ mod tests {
         for old in ["Live Tail", "5m", "10m", "30m", "1h", "2h", "6h", "24h", "7d", "30d", "All Logs"] {
             assert!(SINCE_CHOICES.contains(&since_choice(old)), "{old}");
         }
+        // The last lines: --tail, never --since; the lines come first in the menu, new lines only and everything last.
+        for (c, a) in [("100 lines", "--tail=100"), ("300 lines", "--tail=300"), ("500 lines", "--tail=500"), ("1000 lines", "--tail=1000"), (NEW_LINES, "--tail=0"), (EVERYTHING, "--tail=-1"), ("1d", "--since=24h")] {
+            assert_eq!(since_args(c), vec![a.to_string()], "{c}");
+        }
+        assert_eq!(&SINCE_CHOICES[..4], ["100 lines", "300 lines", "500 lines", "1000 lines"]);
+        assert_eq!(&SINCE_CHOICES[13..], [NEW_LINES, EVERYTHING]);
+        assert_eq!((since_label("100 lines"), since_label("10m"), since_label(NEW_LINES)), ("Last 100 lines".to_string(), "Last 10m".to_string(), NEW_LINES.to_string()));
         assert_eq!((zoom_step(1.0, true), zoom_step(1.0, false), zoom_step(3.0, true), zoom_step(0.5, false), zoom_step(1.2, true)), (1.1, 0.9, 3.0, 0.5, 1.25));
         assert!(free_port() > 1023);
         let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -8058,6 +8094,12 @@ mod tests {
         assert_eq!((back.refresh_secs, back.metrics_secs), (30, 60));
         assert_eq!(back.log_size, 15.0);
         assert_eq!(back.log_since, "1h");
+        // The start for whoever chose nothing: the last 100 lines; also for an old file without it, or a value not known.
+        assert_eq!(Prefs::default().log_since, "100 lines");
+        assert_eq!(prefs_from_json(&serde_json::json!({})).log_since, "100 lines");
+        assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "2 fortnights"})).log_since, "100 lines");
+        assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "10m"})).log_since, "10m");
+        assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "500 lines"})).log_since, "500 lines");
         assert!(!back.log_wrap && !back.log_timestamps);
         assert_eq!(back.ctx_alias, p.ctx_alias);
         assert_eq!(back.powers, p.powers);
