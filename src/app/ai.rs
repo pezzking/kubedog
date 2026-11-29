@@ -448,7 +448,16 @@ pub(super) fn route(p: &AiPrefs, seen: &Seen, ctxs: &[String], work: Work) -> Re
 
 /// Where an AI's questions would end up, whether or not it's ready. None: it depends on the model.
 pub(super) fn place_of(id: &str, p: &AiPrefs, seen: &Seen) -> Option<Place> {
-    let m = p.models.get(id).cloned().unwrap_or_default();
+    // A provider with a model per kind of work: the furthest any of them goes.
+    let all: Vec<Option<Place>> = [Work::Chat, Work::Explain, Work::Agent].into_iter().map(|w| place_for(id, p, seen, w)).collect();
+    if all.contains(&Some(Place::Cloud)) {
+        return Some(Place::Cloud);
+    }
+    all[0]
+}
+
+fn place_for(id: &str, p: &AiPrefs, seen: &Seen, work: Work) -> Option<Place> {
+    let m = p.model_for(id, work);
     match id {
         "ollama" => match &seen.ollama {
             Some(l) => {
@@ -475,7 +484,16 @@ pub(super) fn place_of(id: &str, p: &AiPrefs, seen: &Seen) -> Option<Place> {
 
 /// Who is used for which clusters: (cluster, the way or why not). The first is without a cluster.
 fn ways(p: &AiPrefs, seen: &Seen, ctxs: &[String]) -> Vec<(String, Result<Use, String>)> {
-    std::iter::once((String::new(), route(p, seen, &[], Work::Chat))).chain(ctxs.iter().map(|c| (c.clone(), route(p, seen, std::slice::from_ref(c), Work::Chat)))).collect()
+    // With a model per kind of work the kinds can end up in different places: shown is the one that's told least
+    // (a cloud before your own server before this computer), so nothing is sent further than the settings say.
+    let widest = |ctxs: &[String]| {
+        let chat = route(p, seen, ctxs, Work::Chat);
+        [Work::Explain, Work::Agent].into_iter().filter_map(|w| route(p, seen, ctxs, w).ok()).fold(chat, |best, u| match best {
+            Ok(b) if (u.place as usize) > (b.place as usize) => Ok(u),
+            other => other,
+        })
+    };
+    std::iter::once((String::new(), widest(&[]))).chain(ctxs.iter().map(|c| (c.clone(), widest(std::slice::from_ref(c))))).collect()
 }
 
 /// The AIs whose questions now go to a place.
@@ -697,26 +715,22 @@ fn keychain(id: &str, address: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new("kubedog", &name).map_err(|e| format!("The system's keychain: {e}"))
 }
 
+/// Takes a key out of the keychain by its name; true when there was one. Also the name from before keys went by
+/// address, so an old key can't linger.
+fn forget_key(name: &str) -> bool {
+    let gone = |n: &str| keyring::Entry::new("kubedog", n).ok().is_some_and(|e| e.delete_credential().is_ok());
+    let old = name.split_once('@').map(|x| gone(x.0)).unwrap_or(false);
+    gone(name) || old
+}
+
 fn key_of(id: &str, address: &str) -> Result<Option<String>, String> {
     if key_name(id, address).is_none() {
         return Ok(None);
     }
     match keychain(id, address)?.get_password() {
         Ok(k) => Ok(Some(k)),
-        Err(keyring::Error::NoEntry) => {
-            // A key kept before keys went by address belongs to the address that's set now: moved there, once.
-            if key_name(id, address).is_some_and(|n| n.contains('@')) {
-                if let Ok(old) = keyring::Entry::new("kubedog", &format!("ai-{id}")) {
-                    if let Ok(k) = old.get_password() {
-                        if keychain(id, address)?.set_password(&k).is_ok() {
-                            let _ = old.delete_credential();
-                        }
-                        return Ok(Some(k));
-                    }
-                }
-            }
-            Ok(None)
-        }
+        // A key kept before keys went by address isn't known to be for this one: it's typed again.
+        Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!("The key couldn't be read from the keychain: {e}")),
     }
 }
@@ -845,6 +859,8 @@ pub(super) struct AiState {
     pub shown: HashSet<(String, String)>,
     pub key_draft: HashMap<String, String>,
     pub key_word: HashMap<String, String>,
+    /// The keychain name each provider's key row was last drawn for: when its address changes, that key goes.
+    pub key_at: HashMap<String, String>,
     pub test: Option<(Running, String)>,
     pub tested: Option<(String, Result<String, String>)>,
     /// The provider whose settings were opened with a click on its row.
@@ -986,6 +1002,7 @@ impl KubedogApp {
     pub(super) fn model_menu(&mut self, ui: &mut Ui, at: &str, id: &str, m: &mut String, list: &[(String, String)], width: f32) -> bool {
         let mut fetch = false;
         let none = match id {
+            _ if at == "chat-same" => "same as Chat",
             "claude" | "codex" => "its own choice",
             "ollama" => "the first that runs here",
             "lmstudio" => "the first one",
@@ -1005,7 +1022,7 @@ impl KubedogApp {
         let asking = matches!(self.ai.served.get(id), Some(None));
         let mut other = false;
         egui::ComboBox::from_id_salt(("ai-model", at, id)).width(width).height(u(360.0)).truncate().selected_text(RichText::new(shown).size(z(13.0))).show_ui(ui, |ui| {
-            if !matches!(id, "server" | "anthropic" | "litellm" | "openrouter" | "azure") {
+            if at == "chat-same" || !matches!(id, "server" | "anthropic" | "litellm" | "openrouter" | "azure") {
                 ui.selectable_value(m, String::new(), none);
             }
             if !m.is_empty() && !list.iter().any(|x| x.0 == *m) {
@@ -1452,7 +1469,7 @@ impl KubedogApp {
                     }
                 });
                 if work != Work::Chat && m != was {
-                    if m.trim().is_empty() || m == chat {
+                    if m.trim().is_empty() || (m == chat && !self.ai.typing.contains(&key)) {
                         p.work_models.remove(&key);
                     } else {
                         p.work_models.insert(key.clone(), m.trim().to_string());
@@ -1462,7 +1479,8 @@ impl KubedogApp {
                 if work != Work::Chat && m.is_empty() {
                     // The same model as Chat: it runs where that one does.
                     if own_place && !chat.is_empty() {
-                        let pl = if p.runs_in_cloud(id, &chat) || cloud_name(&chat) { Place::Cloud } else { Place::Server };
+                        let at_cloud = if id == "server" { check_server(&p.url).map(|x| x.1).ok() } else { home(id, p.urls.get(id).map(|s| s.as_str()).unwrap_or("")).map(|h| h.place).ok() } == Some(Place::Cloud);
+                        let pl = if at_cloud || p.runs_in_cloud(id, &chat) || cloud_name(&chat) { Place::Cloud } else { Place::Server };
                         ui.label(RichText::new(if pl == Place::Cloud { "as Chat: in a cloud" } else { "as Chat: on our own servers" }).size(z(12.5)).color(TEXT_SUBTLE()));
                     }
                 } else {
@@ -1491,32 +1509,55 @@ impl KubedogApp {
     /// A key goes to the system's keychain, and nowhere else.
     fn ai_key(&mut self, ui: &mut Ui, id: &str, address: &str) {
         // A key is kept for the address that's filled in: without one there's nowhere to keep it.
-        let known = key_name(id, address).is_some();
+        let name = key_name(id, address);
+        let known = name.is_some();
+        // The address changed: the key that was kept for the old one is forgotten, as every login is.
+        let before = self.ai.key_at.get(id).cloned();
+        if self.screenshot.is_none() && before != name {
+            if let Some(old) = before.filter(|_| self.ai_gate().is_ok()) {
+                std::thread::spawn(move || forget_key(&old));
+            }
+            match &name {
+                Some(n) => self.ai.key_at.insert(id.to_string(), n.clone()),
+                None => self.ai.key_at.remove(id),
+            };
+            self.ai.key_draft.remove(id);
+        }
+        // What was said is about one address.
+        let said = name.clone().unwrap_or_else(|| id.to_string());
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Key for {}", match id { "server" => "your server (if it needs one)", "litellm" => "LiteLLM (if it needs one)", x => label(x) })).size(z(13.0)).color(TEXT_MUTED()));
             let d = self.ai.key_draft.entry(id.to_string()).or_default();
             ui.add(egui::TextEdit::singleline(d).password(true).hint_text("paste it here").desired_width(u(220.0)));
             let k = d.trim().to_string();
             let mut word = None;
-            if ui.add_enabled(!k.is_empty() && known, egui::Button::new(RichText::new("Keep it in the keychain").size(z(13.0)))).on_disabled_hover_text(if known { "Paste the key first." } else { "Enter the address first: the key is kept for that address only." }).clicked() {
+            let tip = "Enter the address first: a key is kept for that address only.";
+            if ui.add_enabled(!k.is_empty() && known, egui::Button::new(RichText::new("Keep it in the keychain").size(z(13.0)))).on_disabled_hover_text(if known { "Paste the key first." } else { tip }).clicked() {
                 word = Some(match self.ai_gate().and_then(|_| keychain(id, address)?.set_password(&k).map_err(|e| e.to_string())) {
-                    Ok(()) => "kept".to_string(),
+                    Ok(()) => {
+                        // One from before keys went by address is gone with it.
+                        if let Some((old, _)) = said.split_once('@') {
+                            forget_key(old);
+                        }
+                        "kept".to_string()
+                    }
                     Err(e) => format!("not kept: {}", truncate(&e, 120)),
                 });
             }
-            if button(ui, "Forget it", false, false) {
-                word = Some(match self.ai_gate().and_then(|_| keychain(id, address)?.delete_credential().map_err(|e| e.to_string())) {
-                    Ok(()) => "forgotten".into(),
-                    Err(_) => "there was none".into(),
+            if ui.add_enabled(known, egui::Button::new(RichText::new("Forget it").size(z(13.0)))).on_disabled_hover_text(tip).clicked() {
+                word = Some(match self.ai_gate() {
+                    Ok(()) if forget_key(&said) => "forgotten".into(),
+                    Ok(()) => "there was none".into(),
+                    Err(e) => e,
                 });
             }
             if let Some(w) = word {
                 if let Some(d) = self.ai.key_draft.get_mut(id) {
                     d.clear();
                 }
-                self.ai.key_word.insert(id.to_string(), w);
+                self.ai.key_word.insert(said.clone(), w);
             }
-            if let Some(w) = self.ai.key_word.get(id) {
+            if let Some(w) = self.ai.key_word.get(&said) {
                 ui.label(RichText::new(w).size(z(12.5)).color(TEXT_SUBTLE()));
             }
         });
@@ -1956,6 +1997,13 @@ mod tests {
         p.in_cloud.push("litellm|big".into());
         assert_eq!((to(&p, Work::Chat), to(&p, Work::Explain), to(&p, Work::Agent)), (Ok(("big".into(), Place::Cloud)), Ok(("big".into(), Place::Cloud)), Ok(("local".into(), Place::Server))));
         assert_eq!(place_of("litellm", &p, &s), Some(Place::Cloud));
+        // The settings show the furthest any kind goes: the agent's model in a cloud counts, also when Chat's isn't.
+        let mut q = p.clone();
+        q.in_cloud = vec!["litellm|local".into()];
+        assert_eq!((to(&q, Work::Chat).map(|x| x.1), to(&q, Work::Agent).map(|x| x.1)), (Ok(Place::Server), Ok(Place::Cloud)));
+        assert_eq!(place_of("litellm", &q, &s), Some(Place::Cloud));
+        assert_eq!(used_at(&ways(&q, &s, &[]), Place::Cloud), vec!["litellm"]);
+        assert!(used_at(&ways(&q, &s, &[]), Place::Server).is_empty());
         // Another provider's kinds aren't touched, and one that is always a cloud stays one.
         p.models.insert("openrouter".into(), "made-up/a".into());
         p.choice = "openrouter".into();

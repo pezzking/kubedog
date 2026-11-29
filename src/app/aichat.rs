@@ -345,10 +345,9 @@ impl KubedogApp {
     }
 
     /// Which way questions about these clusters go.
-    fn ai_route(&self, ctxs: &[String]) -> Result<Use, String> {
+    /// What the conversation is for decides the model, where the provider has one per kind of work.
+    fn ai_route(&self, ctxs: &[String], work: super::ai::Work) -> Result<Use, String> {
         let seen = self.ai.seen.clone().unwrap_or_default();
-        // What the conversation at hand is for decides the model, where the provider has one per kind of work.
-        let work = self.ai.chat.as_ref().map(|c| c.work()).unwrap_or(super::ai::Work::Chat);
         let to = super::ai::route(&self.prefs.ai, &seen, ctxs, work)?;
         if self.prefs.ai.facts[to.place as usize] { Ok(to) } else { Err("Facts may not be sent there (Settings > AI).".into()) }
     }
@@ -368,7 +367,7 @@ impl KubedogApp {
                 ctxs.push(x.clone());
             }
         }
-        let to = match self.ai_route(&ctxs) {
+        let to = match self.ai_route(&ctxs, c.work()) {
             Ok(to) => to,
             Err(e) => {
                 if let Some(c) = self.ai.chat.as_mut() {
@@ -562,7 +561,7 @@ impl KubedogApp {
         let Some(c) = self.ai.chat.as_ref() else { return };
         let Some(was) = c.to.clone() else { return };
         // Where it goes may have changed in the meantime.
-        let now = self.ai_route(&c.facts.ctxs);
+        let now = self.ai_route(&c.facts.ctxs, c.work());
         let same = now.as_ref().map(|n| n.id == was.id && n.place == was.place).unwrap_or(false) && c.way.as_ref().map(|w| {
             let i = was.place as usize;
             w.2 == [self.prefs.ai.logs[i], self.prefs.ai.values[i], self.prefs.ai.names[i]]
@@ -658,7 +657,7 @@ impl KubedogApp {
         if !c.busy() && c.ask_look.is_none() && !c.confirm && c.pending.is_none() && c.err.is_none() && self.ai.seen.is_some() {
             let mut ctxs = c.facts.ctxs.clone();
             ctxs.extend(c.peek.iter().filter(|_| c.page).flat_map(|p| p.2.ctxs.clone()));
-            if let Ok(to) = self.ai_route(&ctxs) {
+            if let Ok(to) = self.ai_route(&ctxs, c.work()) {
                 c.to = Some(to);
             }
         }
@@ -689,7 +688,7 @@ impl KubedogApp {
                     let mut m = was.clone();
                     let list = self.ai_models(t.id);
                     let w = (ui.available_width() - u(10.0)).min(u(260.0));
-                    let fetch = ui.add_enabled_ui(!c.busy() && c.ask_look.is_none(), |ui| self.model_menu(ui, "chat", t.id, &mut m, &list, w)).inner;
+                    let fetch = ui.add_enabled_ui(!c.busy() && c.ask_look.is_none(), |ui| self.model_menu(ui, if work != super::ai::Work::Chat && self.prefs.ai.split.iter().any(|x| x == t.id) { "chat-same" } else { "chat" }, t.id, &mut m, &list, w)).inner;
                     if fetch {
                         self.ai_fetch(t.id);
                     }
