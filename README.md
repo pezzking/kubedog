@@ -14,6 +14,9 @@ A fast desktop app for Kubernetes clusters, for macOS, Windows and Linux. It tal
 - **Every cluster starts protected.** Nothing is scaled, deleted or restarted until you unlock that cluster and
   confirm, and the confirmation says which cluster it acts on.
 - **Several clusters side by side**, each with its own colour in every list.
+- **Up to four pods side by side:** tick 2 to 4 pods for their logs on one page (one set of controls, scrolling
+  together by time, or merged into one list), or a shell in each. Every shell has its own input: what you type goes
+  only to the one you clicked.
 - **Superpowers:** pages that answer a question (what changed, is the network well, can this be upgraded), and pages
   for what runs in a cluster, such as Argo CD, OpenShift and Postgres. See [below](#superpowers).
 - **Works without internet.** Nothing is downloaded after installing and there are no statistics. Every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask.

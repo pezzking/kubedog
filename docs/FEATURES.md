@@ -35,6 +35,29 @@ The short version is in the [README](../README.md). This is the whole list.
     secrets can be edited as key/value pairs.
 - **Logs:** for pods and whole workloads, with level detection and filtering, live follow and a
   time range.
+- **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
+  "Logs of all 3" in the right-click menu). With more than 4 ticked it says "at most 4 pods" and opens nothing.
+  - The page is divided: 2 side by side; 3 as two on top and one below; 4 as quarters. In a small window the parts
+    are one below the other and the page scrolls. A click on a part's title makes it full size, again brings the
+    division back.
+  - Each part says its pod, namespace, cluster (when several are open), has a colour of its own, its number of
+    lines, warnings and errors, "live", and its own error when its log can't be read. The container is chosen per
+    part; a pod with several containers shows their lines in time order.
+  - One set of controls for all: filter, levels, time range, Follow, Timestamps, Previous, Wrap, Copy and Clear.
+  - Scroll together (on to start with): scrolling one part moves the others to the same moment; back at the end,
+    they follow again. Timestamps are always read for this, and shown only when ticked; when lines have none it
+    says so.
+  - Merged: all the pods' lines in one list in time order, each with its pod's colour and short name. A line
+    without a timestamp stays after the line before it; lines of the same moment keep the order of the parts.
+  - Pods of several clusters can be ticked together; each keeps its cluster. The logs stop when you leave the page.
+- **Shells in 2 to 4 pods side by side:** "Shells…" for what's ticked opens a built-in terminal per pod, divided the
+  same way. Opening them is an exec in each: every cluster must be unlocked, and one question names every pod,
+  its namespace, container and cluster. Only running pods; one that isn't is named and nothing opens.
+  - Every shell has its own input. Typing goes only to the shell you clicked, which has a coloured frame and says
+    "typing here"; a click outside the shells stops typing. There is no typing in all of them at once, on purpose.
+  - They always use the built-in terminal, whatever terminal is chosen in Settings. They keep running while you
+    look elsewhere and end when their page is closed (Back or Esc while no shell has the keyboard).
+  - (A shell in one pod, from its page or its row, opens as before, without the question.)
 - **Custom resources:** every CRD of the open clusters in the sidebar, grouped by API group (with
   sub-groups such as cert-manager.io → acme) and a filter.
   - Each kind opens a list with its own printer columns; Argo CD Applications have Project, Sync,
