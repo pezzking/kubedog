@@ -67,6 +67,7 @@ mod rowmenu;
 mod favs;
 mod filters;
 mod secrets;
+mod scope;
 mod netpath;
 mod openshift;
 mod oscatalog;
@@ -554,6 +555,8 @@ pub struct KubedogApp {
     revealed: HashSet<String>,
     /// The secret whose page is open: its values are read for that page only.
     secret_open: secrets::Open,
+    /// Per cluster: whether the account may read all namespaces (asked once, by the first read).
+    scopes: scope::Known,
     /// Editing a config map's or secret's data: (object key, rows of key/value, original keys).
     data_edit: Option<(String, Vec<(String, String)>, Vec<String>)>,
 
@@ -686,6 +689,7 @@ impl KubedogApp {
             reveal_secrets: false,
             revealed: HashSet::new(),
             secret_open: secrets::Open::default(),
+            scopes: scope::Known::default(),
             data_edit: None,
             log: None,
             split: None,
@@ -867,12 +871,16 @@ impl KubedogApp {
         st.loading = true;
         let ctx = ctx.to_string();
         let fallback_ns = self.default_ns(&ctx);
-        // A cluster limited to some namespaces: read only those.
-        if let Some(patterns) = self.prefs.ctx_namespaces.get(&ctx).cloned() {
-            let known = self.namespaces.get(&ctx).cloned().unwrap_or_default();
-            self.spawn(move |k| {
+        let reach = self.reach(&ctx);
+        let known = self.namespaces.get(&ctx).cloned().unwrap_or_default();
+        self.spawn(move |k| {
+            // Namespaces listed for the cluster, or an account that may not read all of them: read only those
+            // (see scope.rs). Nothing is asked across the cluster then.
+            let limited = if kind == Kind::Namespaces || kind.namespaced() { reach.limit(k, &ctx, kind == Kind::Secrets) } else { None };
+            if let Some(patterns) = limited {
                 let result = if kind == Kind::Namespaces {
-                    limited_namespace_items(k, &ctx, &patterns)
+                    let may = reach.may_list_namespaces(k, &ctx);
+                    limited_namespace_items(k, &ctx, &patterns, may)
                 } else if kind.namespaced() {
                     expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| get_in_namespaces(k, &ctx, kind, &names))
                 } else {
@@ -885,11 +893,8 @@ impl KubedogApp {
                     r => r,
                 };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
-                Msg::List { key, result, rows }
-            });
-            return;
-        }
-        self.spawn(move |k| {
+                return Msg::List { key, result, rows };
+            }
             // Secrets are asked without their values (see secrets.rs).
             let [o, how] = secrets::output(kind);
             let mut args: Vec<String> = vec!["--context".into(), ctx.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
@@ -901,7 +906,8 @@ impl KubedogApp {
             // (OpenShift lists them as projects), else the context's own namespace.
             if let Err(e) = &result {
                 if e.contains("forbidden") || e.contains("Forbidden") {
-                    let visible = visible_namespaces(k, &ctx).ok().filter(|v| !v.is_empty());
+                    // Only asked for where it's used: a refused kind of the whole cluster (nodes) needs no namespaces.
+                    let visible = if kind == Kind::Namespaces || kind.namespaced() { visible_namespaces(k, &ctx).ok().filter(|v| !v.is_empty()) } else { None };
                     if kind == Kind::Namespaces {
                         if let Some(v) = visible {
                             result = Ok(v.into_iter().map(|n| serde_json::json!({"metadata": {"name": n}, "status": {"phase": "Active"}})).collect());
@@ -991,10 +997,12 @@ impl KubedogApp {
         }
         self.helm.insert(key.clone(), (true, Ok(vec![])));
         let ctx = ctx.to_string();
-        let limited = self.prefs.ctx_namespaces.get(&ctx).cloned();
+        let reach = self.reach(&ctx);
         let known = self.namespaces.get(&ctx).cloned().unwrap_or_default();
         let own = self.default_ns(&ctx);
         self.spawn(move |k| {
+            // Helm keeps its releases in secrets.
+            let limited = reach.limit(k, &ctx, true);
             let list = |ns: Option<&str>| {
                 let mut a: Vec<String> = ["list", "--kube-context", &ctx, "-o", "json"].iter().map(|s| s.to_string()).collect();
                 match ns {
@@ -1187,9 +1195,10 @@ impl KubedogApp {
         let skip_nodes = m.nodes_refused;
         let ctx = ctx.to_string();
         let fallback_ns = self.default_ns(&ctx);
-        let limited = self.prefs.ctx_namespaces.get(&ctx).cloned();
+        let reach = self.reach(&ctx);
         let known = self.namespaces.get(&ctx).cloned().unwrap_or_default();
         self.spawn(move |k| {
+            let limited = reach.limit(k, &ctx, false);
             let base = |what: &str| -> Vec<String> {
                 vec!["--context".into(), ctx.clone(), "top".into(), what.into(), "--no-headers".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)]
             };
@@ -2377,7 +2386,11 @@ fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String]) -> Re
 
 /// The Namespaces list of a limited cluster: the real ones that match when they can be read,
 /// otherwise one entry per name (so the namespace picker still offers them).
-fn limited_namespace_items(k: &Kubectl, ctx: &str, patterns: &[String]) -> Result<Vec<Value>, String> {
+fn limited_namespace_items(k: &Kubectl, ctx: &str, patterns: &[String], may_list: bool) -> Result<Vec<Value>, String> {
+    // An account that may not list namespaces isn't made to try: full names are taken as they are.
+    if !may_list && !patterns.iter().any(|p| is_pattern(p)) {
+        return Ok(patterns.iter().map(|n| serde_json::json!({"metadata": {"name": n}, "status": {"phase": "Active"}})).collect());
+    }
     let all = k
         .run(&["--context".into(), ctx.into(), "get".into(), "namespaces".into(), "-o".into(), "json".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
         .and_then(|j| kube::parse_items(&j));
@@ -4506,9 +4519,13 @@ impl KubedogApp {
         }
         // Refused, and the cluster isn't limited to some namespaces yet: offer that here.
         if matches!(kind, Kind::Namespaces) || kind.namespaced() {
-            for c in errors.iter().filter(|(c, e)| is_refusal(e) && !self.prefs.ctx_namespaces.contains_key(c)).map(|x| x.0.clone()).collect::<Vec<_>>() {
+            for c in errors.iter().filter(|(c, e)| is_refusal(e) && !self.some_namespaces(c) && !self.scope_noted(c, kind == Kind::Secrets)).map(|x| x.0.clone()).collect::<Vec<_>>() {
                 card(ui, |ui| self.namespaces_field(ui, &c, true));
                 ui.add_space(6.0);
+            }
+            // The account may not read all namespaces and none are listed: say what is read.
+            for c in self.active.clone().into_iter().filter(|c| self.ctx_shown(c)).collect::<Vec<_>>() {
+                self.scope_note(ui, &c, kind == Kind::Secrets);
             }
         }
         if kind == Kind::Nodes && !errors.is_empty() {

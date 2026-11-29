@@ -344,6 +344,8 @@ impl KubedogApp {
     /// Drop what was read from a cluster so it's read again (its namespaces setting changed).
     pub(super) fn forget_cluster_data(&mut self, ctx: &str) {
         self.namespaces.remove(ctx);
+        // What the account may read is asked again.
+        self.scopes.lock().unwrap_or_else(|e| e.into_inner()).remove(ctx);
         self.lists.retain(|k, _| k.split('|').nth(1) != Some(ctx));
         self.metrics.remove(ctx);
         self.list_cache = None;

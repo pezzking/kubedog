@@ -152,6 +152,8 @@ impl KubedogApp {
                         self.fetch_list(&ctx, k);
                     }
                     self.refresh_current(true);
+                    // Another login may have other rights: what it may read is asked again.
+                    self.scopes.lock().unwrap_or_else(|e| e.into_inner()).remove(&ctx);
                     self.toast(format!("{}: logged in", ctx_label(&ctx)), false);
                 }
                 Err(e) => {

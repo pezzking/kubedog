@@ -256,21 +256,22 @@ impl KubedogApp {
                 }
                 2 => {
                     let ctx = c.clone();
+                    let (reach, seen) = (self.reach(&c), self.namespaces.get(&c).cloned().unwrap_or_default());
                     self.read_custom("certificates.cert-manager.io", 120, force);
                     self.ask(&format!("tls|{c}"), 600, force, move |k| {
                         // Only certificates are asked for, never keys.
-                        let a: Vec<String> = ["--context", &ctx, "get", "secrets", "--all-namespaces", "--field-selector", "type=kubernetes.io/tls", "-o", "go-template={{range .items}}{{.metadata.namespace}}{{\"\\t\"}}{{.metadata.name}}{{\"\\t\"}}{{index .data \"tls.crt\"}}{{\"\\n\"}}{{end}}", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect();
-                        let t = k.run(&a)?;
+                        let t = reach.each(k, &ctx, true, &seen, |ns| scope::get_args(&ctx, "secrets", ns, &["--field-selector", "type=kubernetes.io/tls", "-o", "go-template={{range .items}}{{.metadata.namespace}}{{\"\\t\"}}{{.metadata.name}}{{\"\\t\"}}{{index .data \"tls.crt\"}}{{\"\\n\"}}{{end}}"]))?.concat();
                         let l: Vec<Value> = t.lines().filter_map(|l| { let f: Vec<&str> = l.split('\t').collect(); let c = certs::cert_from_secret_b64(f.get(2)?).ok()?; Some(serde_json::json!({"ns": f[0], "name": f[1], "end": c.not_after, "start": c.not_before, "issuer": c.issuer, "subject": c.subject})) }).collect();
                         Ok(Value::Array(l).to_string())
                     });
                 }
                 4 => {
                     let ctx = c.clone();
+                    let (reach, seen) = (self.reach(&c), self.namespaces.get(&c).cloned().unwrap_or_default());
                     self.ask(&format!("secretnames|{c}"), 300, force, move |k| {
                         // Names and types only.
-                        let a: Vec<String> = ["--context", &ctx, "get", "secrets", "--all-namespaces", "-o", "go-template={{range .items}}{{.metadata.namespace}}{{\"\\t\"}}{{.metadata.name}}{{\"\\t\"}}{{.type}}{{\"\\t\"}}{{if .metadata.ownerReferences}}owned{{end}}{{\"\\n\"}}{{end}}", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect();
-                        let l: Vec<Value> = k.run(&a)?.lines().filter_map(|l| { let f: Vec<&str> = l.split('\t').collect(); (f.len() >= 3).then(|| serde_json::json!({"ns": f[0], "name": f[1], "type": f[2], "owned": f.get(3) == Some(&"owned")})) }).collect();
+                        let t = reach.each(k, &ctx, true, &seen, |ns| scope::get_args(&ctx, "secrets", ns, &["-o", "go-template={{range .items}}{{.metadata.namespace}}{{\"\\t\"}}{{.metadata.name}}{{\"\\t\"}}{{.type}}{{\"\\t\"}}{{if .metadata.ownerReferences}}owned{{end}}{{\"\\n\"}}{{end}}"]))?.concat();
+                        let l: Vec<Value> = t.lines().filter_map(|l| { let f: Vec<&str> = l.split('\t').collect(); (f.len() >= 3).then(|| serde_json::json!({"ns": f[0], "name": f[1], "type": f[2], "owned": f.get(3) == Some(&"owned")})) }).collect();
                         Ok(Value::Array(l).to_string())
                     });
                 }
@@ -479,7 +480,7 @@ impl KubedogApp {
             said(ui, "Pick one or more nodes.", TEXT_SUBTLE());
             return None;
         };
-        if self.prefs.ctx_namespaces.contains_key(&ctx) || self.refused(&ctx, Kind::Namespaces) {
+        if self.some_namespaces(&ctx) || self.refused(&ctx, Kind::Namespaces) {
             said(ui, "Kubedog only sees the pods of some namespaces here, so it can't tell how full the nodes are.", WARNING());
             return None;
         }

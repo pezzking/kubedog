@@ -374,9 +374,10 @@ impl KubedogApp {
         st.loading = true;
         let ctx = ctx.to_string();
         let own = self.default_ns(&ctx);
-        let limited = self.prefs.ctx_namespaces.get(&ctx).cloned();
+        let reach = self.reach(&ctx);
         let known = self.namespaces.get(&ctx).cloned().unwrap_or_default();
         self.spawn(move |kc| {
+            let limited = if k.namespaced { reach.limit(kc, &ctx, false) } else { None };
             let get = |ns: Option<&str>| -> Result<Vec<Value>, String> {
                 let mut args: Vec<String> = vec!["--context".into(), ctx.clone(), "get".into(), k.key.clone(), "-o".into(), "json".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
                 match ns {

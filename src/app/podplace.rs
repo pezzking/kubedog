@@ -205,7 +205,7 @@ impl KubedogApp {
         if self.refused(&sel.ctx, Kind::Nodes) {
             return Err("Your account can't read nodes, so other places can't be compared.".into());
         }
-        if self.prefs.ctx_namespaces.contains_key(&sel.ctx) || self.refused(&sel.ctx, Kind::Namespaces) {
+        if self.some_namespaces(&sel.ctx) || self.refused(&sel.ctx, Kind::Namespaces) {
             return Err("Kubedog only sees the pods of some namespaces here, so it can't tell how full the nodes are.".into());
         }
         let (Some(nodes), Some(pods)) = (self.lists.get(&Self::list_key(&sel.ctx, Kind::Nodes)).filter(|l| l.fetched.is_some()), self.lists.get(&Self::list_key(&sel.ctx, Kind::Pods))) else { return Err("Reading the nodes…".into()) };

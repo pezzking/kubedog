@@ -506,7 +506,8 @@ impl KubedogApp {
         let Some(c) = self.ai.chat.as_ref() else { return };
         let Some(to) = c.to.clone() else { return };
         let ctxs: Vec<(String, String)> = c.facts.ctxs.iter().map(|x| (x.clone(), ctx_label(x))).collect();
-        let allowed = aitools::Allowed { ctxs: &ctxs, limits: &self.prefs.ctx_namespaces, logs: self.prefs.ai.may(super::aifacts::Class::Log, to.place) };
+        let limits = self.limits();
+        let allowed = aitools::Allowed { ctxs: &ctxs, limits: &limits, logs: self.prefs.ai.may(super::aifacts::Class::Log, to.place) };
         let mut good = vec![];
         let mut refused = vec![];
         for (i, v) in l.iter().enumerate() {

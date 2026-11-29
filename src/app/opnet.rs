@@ -79,10 +79,16 @@ impl KubedogApp {
     pub(super) fn ask_routes(&mut self, force: bool) {
         for c in self.active.clone() {
             let ctx = c.clone();
+            let (reach, seen) = (self.reach(&c), self.namespaces.get(&c).cloned().unwrap_or_default());
             self.ask(&format!("routes|{c}"), 30, force, move |k| {
-                let a: Vec<String> = ["--context", &ctx, "get", "routes.route.openshift.io", "--all-namespaces", "-o", "json", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect();
-                let items = match k.run(&a) {
-                    Ok(j) => kube::parse_items(&j)?,
+                let items = match reach.each(k, &ctx, false, &seen, |ns| scope::get_args(&ctx, "routes.route.openshift.io", ns, &["-o", "json"])) {
+                    Ok(l) => {
+                        let mut items = vec![];
+                        for j in l {
+                            items.extend(kube::parse_items(&j)?);
+                        }
+                        items
+                    }
                     Err(e) if e.contains("doesn't have a resource type") => vec![],
                     Err(e) => return Err(e),
                 };
@@ -301,9 +307,13 @@ impl KubedogApp {
         }
         for c in self.active.clone() {
             let ctx = c.clone();
+            let (reach, seen) = (self.reach(&c), self.namespaces.get(&c).cloned().unwrap_or_default());
             self.ask(&format!("kasten|{c}"), 60, force, move |k| {
-                let a: Vec<String> = ["--context", &ctx, "get", "restorepoints.apps.kio.kasten.io", "--all-namespaces", "-o", "json", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect();
-                let l: Vec<Value> = kube::parse_items(&k.run(&a)?)?.iter().map(|o| serde_json::json!({"ns": o["metadata"]["namespace"], "name": o["metadata"]["name"], "at": o["metadata"]["creationTimestamp"]})).collect();
+                let mut items = vec![];
+                for j in reach.each(k, &ctx, false, &seen, |ns| scope::get_args(&ctx, "restorepoints.apps.kio.kasten.io", ns, &["-o", "json"]))? {
+                    items.extend(kube::parse_items(&j)?);
+                }
+                let l: Vec<Value> = items.iter().map(|o| serde_json::json!({"ns": o["metadata"]["namespace"], "name": o["metadata"]["name"], "at": o["metadata"]["creationTimestamp"]})).collect();
                 Ok(Value::Array(l).to_string())
             });
         }

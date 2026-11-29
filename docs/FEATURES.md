@@ -9,6 +9,10 @@ The short version is in the [README](../README.md). This is the whole list.
   - Add more kubeconfig files, or paste a kubeconfig.
   - Give clusters short names and colours, and save groups of clusters to open together.
   - For accounts that can only see some namespaces, list them per cluster (wildcards allowed).
+  - Kubedog asks each cluster once whether your account may read all namespaces (a question about rights; it
+    lists nothing). If not, it never asks for all of them: it reads the namespaces listed for the cluster, or,
+    with none listed, only the namespace of the cluster's context, and says so on the page. Secrets are asked
+    about on their own: an account that may read everything but secrets gets secrets from that one namespace.
 - **Several clusters at once:** each cluster has its own colour stripe in every list, the namespace
   menu is grouped by cluster, and every confirmation says which cluster it acts on.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,

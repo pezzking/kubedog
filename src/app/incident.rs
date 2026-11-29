@@ -288,9 +288,12 @@ impl KubedogApp {
     /// Who wrote objects and when (names of writers only).
     fn ask_writers(&mut self, ctx: &str, force: bool) {
         let c = ctx.to_string();
+        let (reach, seen) = (self.reach(ctx), self.namespaces.get(ctx).cloned().unwrap_or_default());
         self.ask(&format!("writers|{ctx}"), 120, force, move |k| {
-            let a: Vec<String> = ["--context", &c, "get", "deployments.apps,statefulsets.apps,daemonsets.apps,configmaps,services,ingresses.networking.k8s.io", "--all-namespaces", "-o", "json", "--show-managed-fields", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect();
-            let items = kube::parse_items(&k.run(&a)?)?;
+            let mut items = vec![];
+            for t in reach.each(k, &c, false, &seen, |ns| scope::get_args(&c, "deployments.apps,statefulsets.apps,daemonsets.apps,configmaps,services,ingresses.networking.k8s.io", ns, &["-o", "json", "--show-managed-fields"]))? {
+                items.extend(kube::parse_items(&t)?);
+            }
             Ok(Value::Array(items.iter().map(compare::slim_writers).collect()).to_string())
         });
     }

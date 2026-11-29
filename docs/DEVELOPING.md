@@ -93,6 +93,7 @@ platform-specific.
 | `src/app/shells.rs` | Shell: terminals set up for a cluster, the question before changes, the ready commands |
 | `src/app/favs.rs` | Favorite pages in the sidebar |
 | `src/app/filters.rs` | The last ten filters of the Filter box, offered under it |
+| `src/app/scope.rs` | Which namespaces a cluster is read in: asks once whether the account may read all; every read across namespaces goes through `reach()` |
 | `src/app/secrets.rs` | Secrets without their values: the list asks for names, types and key names; one secret is read when its page opens |
 | `src/app/rowmenu.rs` | The right-click menu on list rows |
 | `src/app/side.rs` | The order of the sidebar, and Settings > Sidebar |

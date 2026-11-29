@@ -285,8 +285,14 @@ impl KubedogApp {
                 continue;
             }
             let get = |what: &str, more: &[&str]| -> Vec<String> { ["--context", &c, "get", what, "-o", "json", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).chain(more.iter().map(|s| s.to_string())).collect() };
-            let a = get("clusterserviceversions.operators.coreos.com", &["--all-namespaces", "-l", "!olm.copiedFrom"]);
-            self.ask(&format!("oscsv|{c}"), 90, force, move |k| Ok(slim_csv(&kube::parse_items(&k.run(&a)?)?).to_string()));
+            let (reach, seen, ctx) = (self.reach(&c), self.namespaces.get(&c).cloned().unwrap_or_default(), c.clone());
+            self.ask(&format!("oscsv|{c}"), 90, force, move |k| {
+                let mut items = vec![];
+                for j in reach.each(k, &ctx, false, &seen, |ns| scope::get_args(&ctx, "clusterserviceversions.operators.coreos.com", ns, &["-o", "json", "-l", "!olm.copiedFrom"]))? {
+                    items.extend(kube::parse_items(&j)?);
+                }
+                Ok(slim_csv(&items).to_string())
+            });
             let a = get("apirequestcounts.apiserver.openshift.io", &[]);
             self.ask(&format!("osold|{c}"), 900, force, move |k| Ok(slim_old(&kube::parse_items(&k.run(&a)?)?).to_string()));
             let a = get("infrastructures.config.openshift.io", &["--field-selector=metadata.name=cluster"]);

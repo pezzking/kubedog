@@ -809,7 +809,7 @@ impl KubedogApp {
                     ui.label(RichText::new(ctx_label(&c)).strong().color(TEXT_DEFAULT()));
                 }
                 ui.add(egui::Label::new(RichText::new(if refused.is_empty() { "Nothing has been refused so far.".to_string() } else { format!("Refused so far: {}", refused.join(", ")) }).size(z(13.0)).color(if refused.is_empty() { SUCCESS() } else { WARNING() })).wrap());
-                if !self.prefs.ctx_namespaces.contains_key(&c) && (self.refused(&c, Kind::Pods) || self.refused(&c, Kind::Namespaces)) {
+                if !self.prefs.ctx_namespaces.contains_key(&c) && (self.refused(&c, Kind::Pods) || self.refused(&c, Kind::Namespaces) || self.some_namespaces(&c)) {
                     self.namespaces_field(ui, &c, true);
                 }
                 let key = |n: &str| format!("rights|{c}|{n}");

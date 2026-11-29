@@ -186,10 +186,11 @@ impl KubedogApp {
                 }
             }
             let own = self.default_ns(&c);
-            let limited = self.prefs.ctx_namespaces.get(&c).cloned();
+            let reach = self.reach(&c);
             let known = self.namespaces.get(&c).cloned().unwrap_or_default();
             let ctx = c.clone();
             self.spawn(move |k| {
+                let limited = reach.limit(k, &ctx, false);
                 let names = |k: &Kubectl| match &limited {
                     Some(p) => expand_namespaces(k, &ctx, p, &known).unwrap_or_default(),
                     None => visible_namespaces(k, &ctx).unwrap_or_default(),
