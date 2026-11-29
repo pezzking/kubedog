@@ -59,7 +59,7 @@ platform-specific.
 | `src/app.rs` | The window: start-up, background work, lists, object pages, dialogs, settings storage, shortcuts |
 | `src/app/clusters.rs` | Start page, kubeconfig files, cluster names, namespaces per cluster |
 | `src/app/relogin.rs` | A cluster whose login has ended: the card that says so, and `oc login --web` for OpenShift |
-| `src/app/update.rs` | Asking GitHub every four hours for the newest version, saying how to update, and Air-gapped (never asking) |
+| `src/app/update.rs` | Asking GitHub every four hours for the newest version, saying how to update, and Air-gapped (never asking; the notice when switching on by itself pauses channels) |
 | `src/app/settings.rs` | The Settings page (General, Clusters, Kubeconfig files, Grafana, Terminal, Logs, Shortcuts, About) |
 | `src/app/dash.rs` | Cluster and Workloads overview dashboards |
 | `src/app/nodeview.rs` | A node's page: gauges, history, allocation, busiest pods |
@@ -101,7 +101,12 @@ platform-specific.
 | `src/app/aitools.rs` | AI: look-ups, what's allowed and how they're run |
 | `src/app/openshift.rs`, `oscatalog.rs` | OpenShift, and its catalog |
 | `src/app/proxmox.rs` | Proxmox |
-| `src/app/companion.rs` | The Ai-health-agent and its cases |
+| `src/app/companion.rs` | The Ai-health-agent: what becomes a case, AI investigating it, and the hooks that log and report it |
+| `src/app/agentpage.rs` | The Ai Agent page: its heading, the row per cluster (with its name in reports), the tabs Cases and What it did |
+| `src/app/report.rs` | Reporting: what a channel is, when a case is reported, the message, the hour's limit, the keychain entries of channels, and `report_send`, the only thing that sends |
+| `src/app/channels.rs` | The shape of a message per kind of channel (Slack, Mattermost, Webhook, Email, Teams, Telegram, Discord, Signal, WhatsApp) and posting it |
+| `src/app/chanform.rs` | The Ai Agent's Channels tab: the list, the form per kind, Try, the look at the message before the first save |
+| `src/app/backup.rs` | Settings as a file: export (channels without secrets or who gets them) and import |
 | `src/app/workload.rs` | References (uses / used by) and deployment Revisions |
 | `src/app/search.rs` | The ⌘K search box |
 | `src/app/netmap.rs` | Service Map, ingress TLS certificate check |
@@ -149,9 +154,40 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_BREW=1|running|done|failed` (with `KUBEDOG_SHOT_UPDATE`) shows the Homebrew update in Settings > About; Homebrew is never started in a screenshot
 - `KUBEDOG_SHOT_START=settings` shows Settings as opened from the start page
 - `KUBEDOG_SHOT_AI_OPEN=litellm` (or another provider) shows that provider's settings open in Settings > AI
-- `KUBEDOG_SHOT_AIRGAPPED=on|auto|forced` shows Settings > About as air-gapped: by hand, by itself, or by the installation
+- `KUBEDOG_SHOT_AIRGAPPED=on|auto|forced` shows Settings > About as air-gapped: by hand, by itself, or by the installation;
+  with `auto` and channels of other kinds than Slack, Mattermost and Email, the top bar also says how many are paused
+- `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
+- `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels` (or 0, 1, 2) shows the Ai Agent page;
+  `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;
+  `KUBEDOG_SHOT_CHANNELS=1` makes up channels (never saved, no keychain), with `KUBEDOG_SHOT_AIRGAPPED=on` for
+  the paused ones. Nothing is ever sent and no keychain is read in a screenshot
 - `KUBEDOG_SHOT_ZOOM=0.6` (see more of a long page), `KUBEDOG_SHOT_SCROLL=600`, `KUBEDOG_SHOT_THRESHOLD=50`
 
 - `KUBEDOG_SHOT_AI=1` (or `confirm`, `look`, or `chat` for the chat about a page) shows the AI panel with a made-up answer; nothing is ever asked in a screenshot
 
 The full list is in `maybe_screenshot` in `src/app.rs`.
+
+## Trying a channel without sending anywhere
+
+Tests and pictures never send a message to a real service (a test that posts uses a listener on 127.0.0.1). To try **Try it with a made-up problem** in the app, give a channel an
+address on this computer instead of a real service. Plain `http://` is only accepted for 127.0.0.1, so a small
+listener that prints what it gets is enough:
+
+```sh
+python3 -c '
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        print(self.path, body.decode(errors="replace"), flush=True)
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+HTTPServer(("127.0.0.1", 8099), H).serve_forever()'
+```
+
+Then add a **Mattermost** or **Webhook** channel with the address `http://127.0.0.1:8099/hooks/try` (a **Signal**
+channel takes `http://127.0.0.1:8099` as its bridge and posts to `/v2/send`), and click Try: the listener prints
+the JSON. Answer with another status (`self.send_response(429)` with a `Retry-After` header, or 500) to see what
+Kubedog says when a channel refuses. Slack, Discord, Teams, Telegram and WhatsApp only take their own hosts, so
+they can't be pointed at a listener: only their unit tests cover them. Email needs a mail server with TLS. The
+address goes into the system's keychain, under `report-<id>@<host>`, like a real one.
+This uses no cluster: the made-up problem is about deployment web in shop.

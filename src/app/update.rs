@@ -28,6 +28,9 @@ pub(super) struct Update {
     said: Option<(String, bool)>,
     /// Homebrew updating Kubedog, after a click.
     brew: Option<Brew>,
+    /// The top bar's note that Air-gapped, switched on by itself, pauses channels of the Ai Agent was clicked: put
+    /// away until Air-gapped switches on by itself again (or Kubedog starts again, while it's still paused).
+    paused_seen: bool,
 }
 
 /// One run of Homebrew: what it says while it works, and how it ended.
@@ -134,6 +137,21 @@ pub(super) fn how(exe: &str, cask: bool) -> How {
     }
 }
 
+/// How many channels of the Ai Agent Air-gapped pauses: those switched on whose kind isn't Slack, Mattermost or
+/// Email. A channel that is off sends nothing either way, so it isn't counted.
+pub(super) fn paused_count(channels: &[report::Channel]) -> usize {
+    channels.iter().filter(|c| c.on && report::paused(c.kind, true)).count()
+}
+
+/// The top bar's words when Air-gapped switched on by itself and that pauses channels; nothing when it pauses none.
+pub(super) fn paused_note(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("Air-gapped switched on by itself: 1 channel is paused".into()),
+        n => Some(format!("Air-gapped switched on by itself: {n} channels are paused")),
+    }
+}
+
 /// A proxy named in the environment (HTTPS_PROXY) is used, as a browser would: GitHub is outside, unlike what the
 /// other requests of Kubedog talk to.
 fn ask() -> Result<String, (String, bool)> {
@@ -197,8 +215,25 @@ impl KubedogApp {
     }
 
     /// Air-gapped was just switched on by itself: a message at the top of the app when that pauses channels of the
-    /// Ai Agent ("Air-gapped switched on by itself: 1 channel is paused"). Not written yet.
-    pub(super) fn airgap_auto_on(&mut self) {}
+    /// Ai Agent ("Air-gapped switched on by itself: 1 channel is paused"). Settings > About says it too.
+    pub(super) fn airgap_auto_on(&mut self) {
+        self.update.paused_seen = false;
+    }
+
+    /// The words for the top bar about paused channels: while Air-gapped is on by itself and pauses at least one,
+    /// until the note is clicked. In a screenshot KUBEDOG_SHOT_AIRGAPPED=auto stands for "on by itself", with the
+    /// channels of KUBEDOG_SHOT_CHANNELS or KUBEDOG_SHOT_PREFS.
+    fn paused_top(&mut self) -> Option<String> {
+        let (_, _, auto) = self.airgap_state();
+        if !auto {
+            self.update.paused_seen = false;
+            return None;
+        }
+        if self.update.paused_seen {
+            return None;
+        }
+        paused_note(paused_count(&self.prefs.channels))
+    }
 
     /// Every frame: takes an answer that came, and asks when a day has passed. Never in a screenshot.
     pub(super) fn update_tick(&mut self) {
@@ -285,6 +320,28 @@ impl KubedogApp {
 
     /// The top bar: a few words when there is a newer version; a click leads to Settings > About.
     pub(super) fn update_top(&mut self, ui: &mut Ui) {
+        if let Some(t) = self.paused_top() {
+            // Long: fewer words where the bar is narrow, the whole in the tip.
+            let room = ui.available_width() - u(96.0);
+            let short = t.replace("Air-gapped switched on by itself: ", "Air-gapped: ");
+            let shown = if room >= z(330.0) { Some(t.as_str()) } else if room >= z(200.0) { Some(short.as_str()) } else { None };
+            if let Some(shown) = shown {
+                let tip = format!("{t}. github.com couldn't be reached three times, a day apart. While Air-gapped is on, the Ai Agent only reports to Slack, Mattermost and Email; channels of other kinds are kept and send nothing. Click for the channels.");
+                let b = ui.add(egui::Button::new(RichText::new(shown).size(z(12.5)).color(WARNING())).frame(false)).on_hover_text(tip);
+                if b.clicked() {
+                    self.update.paused_seen = true;
+                    if self.power_shown("incident") {
+                        self.agent.tab = 2;
+                        self.navigate(View::Agent, None);
+                    } else {
+                        self.settings_section = "About";
+                        if self.view != View::Settings {
+                            self.navigate(View::Settings, None);
+                        }
+                    }
+                }
+            }
+        }
         let Some(v) = self.update_there().filter(|v| *v != self.prefs.update_skip) else { return };
         // Only where the bar has room for it: Settings > About says it too.
         if ui.available_width() < z(130.0) + u(96.0) {
@@ -492,6 +549,12 @@ impl KubedogApp {
                 settings::hint(ui, "Set by how Kubedog was installed: a file named airgapped next to the program, or KUBEDOG_AIRGAPPED. It can't be switched off here.");
             } else if auto {
                 work::said(ui, "Switched on by itself: github.com couldn't be reached three times, a day apart. Reaching it switches this off again.", WARNING());
+                let n = paused_count(&self.prefs.channels);
+                if n > 0 {
+                    ui.add_space(4.0);
+                    let (what, back) = if n == 1 { ("1 channel of the Ai Agent is paused".to_string(), "Its settings stay; switching Air-gapped off brings it back.") } else { (format!("{n} channels of the Ai Agent are paused"), "Their settings stay; switching Air-gapped off brings them back.") };
+                    work::said(ui, &format!("{what}: only Slack, Mattermost and Email are used while Air-gapped is on. {back}"), WARNING());
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if self.update.asking {
@@ -506,7 +569,7 @@ impl KubedogApp {
                     work::said(ui, t, WARNING());
                 }
             } else {
-                settings::hint(ui, "The only thing Kubedog asks the internet without a click is the look for a new version. What you set up yourself (AI, Grafana, Proxmox, Elasticsearch) still goes where you point it.");
+                settings::hint(ui, "The only thing Kubedog asks the internet without a click is the look for a new version. Air-gapped also keeps the Ai Agent to Slack, Mattermost and Email channels: channels of other kinds are kept and send nothing. What you set up yourself (AI, Grafana, Proxmox, Elasticsearch, channels of those three kinds) still goes where you point it.");
             }
             ui.add_space(10.0);
             let mut on = self.prefs.update_check && !gap;
@@ -634,6 +697,21 @@ mod tests {
         // Said plainly in the environment, it goes before the file.
         assert!(!forced_by(Some("0"), true) && !forced_by(Some("off"), true) && !forced_by(Some("No"), true));
         assert!(forced_by(Some(""), true) && !forced_by(Some("  "), false));
+    }
+
+    #[test]
+    fn channels_paused_by_air_gapped() {
+        use report::ChannelKind::*;
+        let ch = |kind, on| report::Channel { id: "c".into(), kind, on, ..Default::default() };
+        // Slack, Mattermost and Email go on; every other kind that is on is paused; one that is off isn't counted.
+        assert_eq!(paused_count(&[ch(Slack, true), ch(Mattermost, true), ch(Email, true)]), 0);
+        assert_eq!(paused_count(&[ch(Slack, true), ch(Signal, true), ch(WhatsApp, false)]), 1);
+        assert_eq!(paused_count(&[ch(Webhook, true), ch(Teams, true), ch(Telegram, true), ch(Discord, true), ch(Signal, true), ch(WhatsApp, true)]), 6);
+        assert_eq!(paused_count(&[]), 0);
+        // Nothing to say when nothing is paused.
+        assert_eq!(paused_note(0), None);
+        assert_eq!(paused_note(1).as_deref(), Some("Air-gapped switched on by itself: 1 channel is paused"));
+        assert_eq!(paused_note(3).as_deref(), Some("Air-gapped switched on by itself: 3 channels are paused"));
     }
 
     #[test]

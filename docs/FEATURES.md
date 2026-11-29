@@ -69,7 +69,8 @@ The short version is in the [README](../README.md). This is the whole list.
     Health, Repository, Revision, Destination, Auto-sync, Prune and Self-heal, in a GitOps group.
   - Each object has Overview (fields, conditions, labels, spec and status), YAML and Events tabs, and
     can be deleted.
-- **Incident Room:** what broke and why.
+- **Incident Room:** what broke and why, in six tabs. The cases of the Ai-health-agent are on the **Ai Agent** page
+  (see below); when cases are open, the room says so in one line with a link ("2 open cases: see Ai Agent").
   - *What changed:* a timeline of changes (with before and after), rollouts, warnings, restarts and who
     wrote what. Details of changes are remembered while Kubedog is open.
   - *Why is it broken:* follows an object's chain (ways in, services, pods, nodes, disks, configuration,
@@ -148,9 +149,56 @@ The short version is in the [README](../README.md). This is the whole list.
   - What looks like a secret is taken out (a filter can miss things); secret values are never read for it.
     Keys are in the system's keychain. Kubedog doesn't keep conversations, and asks
     Claude Code and Codex not to.
-- **Ai-health-agent (off by default, per cluster):** watches workloads, nodes and volumes with Kubedog's own rules,
-  from lists that are read anyway, and opens a case in the Incident Room for what stays broken. If you let it,
-  AI investigates new cases by itself, at most a few an hour; then facts go out without asking each time.
+- **Ai Agent** (a page under Superpowers, right after Incident Room, with "1 new" when there's a new case). It
+  belongs to the Incident Room: with that one Off in Settings > Superpowers, the page isn't in the sidebar and
+  nothing is watched or sent.
+  - *The Ai-health-agent* (off by default, per cluster: Off, Watch, or Watch and let AI investigate) watches
+    workloads, nodes and volumes with Kubedog's own rules, from lists that are read anyway, and opens a case for
+    what stays broken. If you let it, AI investigates new cases by itself, at most a few an hour; then facts go
+    out without asking each time.
+  - At the top: what is ("2 open cases"), which clusters are watched and how many messages went out today. Then a
+    row per open cluster: the switch, the last look, its open cases, the channels it reports to, and its **name in
+    reports** (see below).
+  - *Cases:* a card per case, with where it was reported and when, or why it wasn't, and **Send again**.
+  - *What it did:* every step, newest first: began watching, opened a case, AI investigated, sent, not sent (and
+    why), held back, solved. Chips to show only some of them, the last 500 lines, and **Copy as text**.
+  - *Channels:* where reports go. There is none until you add one, and no address is filled in for you.
+    - **Slack** and **Mattermost**: an incoming webhook's address. **Webhook**: plain JSON to an https address of
+      your own, with a header for a token if it needs one. **Email**: your mail server, always with TLS (STARTTLS or
+      TLS from the start), with a login if it needs one. **Microsoft Teams**: a Workflows address (the older
+      "connector" webhooks aren't supported). **Telegram**: a bot's token and a chat's id. **Discord**: a webhook's
+      address.
+    - **Signal** has no service to send to: it only works through a bridge you run yourself
+      (signal-cli-rest-api) with a phone number registered to it; Kubedog sends to the bridge and doesn't install
+      it. **WhatsApp** needs a WhatsApp Business account at Meta and a message template Meta approved beforehand (the
+      words are fixed, only the names are filled in), and Meta may charge per message. The form says so.
+    - Per channel: a name, the address or key, which clusters (all watched, or chosen), what to tell (Broken, Not
+      quite right, Solved), and at most how many messages an hour (10 to start with; the rest become one line,
+      "4 more problems"). **Try it with a made-up problem** sends one message about deployment web in shop. The
+      first time a channel is saved, the exact message is shown before anything goes out.
+    - The address (whoever has a Slack webhook's address can post), tokens and mail passwords go in the system's
+      keychain, bound to the host they were typed for, and are forgotten when it changes. They're never shown
+      again. Addresses are checked per kind (Slack's must be on hooks.slack.com, Discord's on discord.com) and may
+      hold no user name or password. HTTPS only, certificates always checked (your own authorities can be added),
+      no redirects; plain `http://` only to 127.0.0.1 (a Signal bridge on this computer). A known cloud is
+      reached the way this computer reaches the internet (a proxy from the environment); a server of your own is
+      asked directly.
+  - *When a message goes:* when Kubedog has named a likely cause, or a minute after the case opened, whichever is
+    first ("no clear cause yet"). Not for what was broken already when watching began. "Solved" only for a case
+    that was reported. Nothing is sent in a screenshot or with demo data.
+  - *What a message holds*, the same few lines in every channel's own shape:
+    `Kubedog · shop-prod · problem` / `Deployment web in shop: 0/3 pods ready` / `Likely cause: it runs out of
+    memory` / `Since 10:31 · seen by Kubedog's own rules`, and later `… · solved`, "is fine again, after 34
+    minutes". The cluster goes by the short name you type for it on the page, never by its context's name (which
+    can hold its address and your account); until a cluster has one, nothing is sent for it and the page says so.
+    The kind, namespace and name of what's broken go as they are, to whoever reads that channel: the stand-ins for
+    names from Settings > AI don't apply. The cause is one of Kubedog's own fixed sentences; one that would carry
+    text from an event or a log is sent as "see Kubedog". Everything goes through the filter for secrets.
+  - *Never sent:* log lines, values, events' text, YAML, secrets, or what the AI found.
+  - *Limits, said on the page:* it only watches while Kubedog is open on this computer. Two people who watch the
+    same cluster with the same channel send the same message twice. Cases and what it did are forgotten when
+    Kubedog closes: a problem reported before a restart never gets its "solved", and if it's still there after the
+    restart it counts as old and isn't reported again.
 - **OpenShift:** updates (what's offered, known risks, what's in the way, old APIs still used and by whom),
   cluster operators, installed operators and what waits for approval, machine pools and machines, certificate
   requests, routers, and security: apps whose constraint (SCC) gives more rights than they ask for. The software catalog: operators to search and
@@ -184,13 +232,19 @@ The short version is in the [README](../README.md). This is the whole list.
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
   off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
   Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
-- **Air-gapped** (Settings > About): a switch that makes Kubedog never ask the internet by itself, which today means
-  it doesn't look for a new version. Kubedog switches it on by itself after three looks, a day apart, in which
+- **Air-gapped** (Settings > About): a switch that makes Kubedog never ask the internet by itself: it doesn't
+  look for a new version. Kubedog switches it on by itself after three looks, a day apart, in which
   github.com couldn't be reached, and says so there; **Look now** tries once more, and an answer switches it off again. An installation can fix it
   on: the Windows installer has a tick for it (or `/AIRGAPPED` on its command line, with `/S` for no questions), which
   puts an empty file named `airgapped` next to the program; `KUBEDOG_AIRGAPPED=1` does the same anywhere. Then the
   switch can't be turned off in the app. A settings file can switch it on, never off. What you set up yourself (AI,
   Grafana, Proxmox, Elasticsearch) still goes where you point it.
+  - It also limits the **Ai Agent's channels** to Slack, Mattermost and Email: only those are
+    offered and sent to. A channel of another kind made earlier is kept, with its settings,
+    but nothing is sent to it ("Paused: Air-gapped is on"); switching Air-gapped off brings it back.
+  - The same holds when Kubedog switched Air-gapped on by itself. Then the top bar says so ("Air-gapped switched on
+    by itself: 1 channel is paused", a click leads to the channels and puts the note away) and Settings > About
+    says it too. Channels that are switched off aren't counted.
 - **Tools installed with mise are found**: `kubectl`, `oc`, `helm`, kubectl's plugins and the AI programs (Claude
   Code, Codex). mise puts its programs on the PATH only inside a shell, which an app started from the Dock or the
   Start menu isn't in, so Kubedog looks in mise's own folder: per tool the version mise calls the latest, and the
@@ -200,6 +254,14 @@ The short version is in the [README](../README.md). This is the whole list.
   file never changes: your kubeconfig files (they go along by where they are, and are added when they're there),
   your logins, which clusters start with changes allowed, and AI stays off unless it's on already. You're shown what
   the file holds and asked before anything changes.
+  - The Ai Agent's channels go along without their secrets (addresses, tokens, passwords: those are in the
+    keychain), without who gets the messages (mail addresses, phone numbers, chat ids) and with only the host they
+    go to; a channel named by a mail address or a phone number goes by its kind instead. The short names of
+    clusters for reports go along as they are.
+  - Read in, this computer's channels stay as they are. A channel from the file that isn't one of them already is
+    added under a new name in the keychain, so it can't use a secret kept here or change who gets the messages of a
+    channel here: it needs its address (and who gets it) again before it sends. A file from an older Kubedog,
+    without channels, leaves them alone.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:

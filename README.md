@@ -19,8 +19,12 @@ A fast desktop app for Kubernetes clusters, for macOS, Windows and Linux. It tal
   only to the one you clicked.
 - **Superpowers:** pages that answer a question (what changed, is the network well, can this be upgraded), and pages
   for what runs in a cluster, such as Argo CD, OpenShift and Postgres. See [below](#superpowers).
-- **Works without internet.** Nothing is downloaded after installing and there are no statistics. Every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask.
+- **Works without internet.** Nothing is downloaded after installing and there are no statistics. Every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask (and keeps the Ai Agent to Slack, Mattermost and Email).
 - **AI help only if you want it.** It's off until you switch it on, and you decide what may be sent and where.
+- **An Ai Agent that can tell your team.** Switched on per cluster, it watches while Kubedog is open and opens a case
+  for what stays broken, on a page of its own (Ai Agent, under Superpowers). If you add a channel (Slack,
+  Mattermost, Email, Microsoft Teams, Telegram, Discord, Signal, WhatsApp or a plain webhook), it sends a few
+  lines there: which cluster, what's broken and Kubedog's likely cause. Never logs, values or secrets.
 
 Everything it does is in [docs/FEATURES.md](docs/FEATURES.md).
 
@@ -37,7 +41,7 @@ be set to Auto, On or Off in Settings; Off reads nothing for it.
 
 | | |
 |---|---|
-| ![Incident Room](docs/images/incident.png) **Incident Room:** what changed, why it's broken, errors in logs, can A reach B, comparing clusters and drift from Git. | ![Pod Hive](docs/images/hive.png) **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit, with what's close to the edge and what asks for far more than it uses. |
+| ![Incident Room](docs/images/incident.png) **Incident Room:** what changed, why it's broken, errors in logs, can A reach B, comparing clusters and drift from Git; its Ai Agent watches and reports. | ![Pod Hive](docs/images/hive.png) **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit, with what's close to the edge and what asks for far more than it uses. |
 | ![Readiness](docs/images/readiness.png) **Readiness:** before an upgrade or a drain: what stands in the way, what expires, who may do what, what's wasted. | ![Network Lab](docs/images/netlab.png) **Network Lab:** is the network well, from what the cluster says itself, with tests from this computer or from a pod, and a look at packets. |
 
 ![Shell](docs/images/shell.png)
@@ -137,7 +141,9 @@ Its AI help is off until you switch it on, and can be pointed at a model inside 
 To make Kubedog never ask: switch on **Air-gapped** in Settings > About. Left alone, Kubedog does it itself: after
 a look without an answer it waits a day, and after three of those it stops and switches Air-gapped on. To have it
 on from the first start, tick **Air-gapped** in the Windows installer (or run it with `/AIRGAPPED`, and `/S` for no
-questions), or start Kubedog with `KUBEDOG_AIRGAPPED=1` on any system.
+questions), or start Kubedog with `KUBEDOG_AIRGAPPED=1` on any system. While Air-gapped is on, the Ai Agent only
+sends to Slack, Mattermost and Email; channels of other kinds are kept but
+paused, and the top bar says so when Kubedog switched it on by itself.
 
 - **Windows:** carry `kubedog-<version>-windows-setup.exe` and `SHA256SUMS` inside. The installer
   holds everything, `kubectl` included, and needs no administrator. Tick **Air-gapped** while installing.
