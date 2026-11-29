@@ -21,6 +21,8 @@ A fast desktop app for Kubernetes clusters, for macOS, Windows and Linux. It tal
 - **Superpowers:** pages that answer a question (what changed, is the network well, can this be upgraded), and pages
   for what runs in a cluster, such as Argo CD, OpenShift and Postgres. See [below](#superpowers).
 - **Works without internet.** Nothing is downloaded after installing and there are no statistics. Every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask (and keeps the Ai Agent to Slack, Mattermost and Email).
+- **Works with a limited account.** Kubedog asks a cluster once whether you may read all namespaces. If not, it
+  reads only the namespaces you list for that cluster (or the one of its context) and never asks for all of them.
 - **AI help only if you want it.** It's off until you switch it on, and you decide what may be sent and where.
 - **An Ai Agent that can tell your team.** Switched on per cluster, it watches while Kubedog is open and opens a case
   for what stays broken, on a page of its own (Ai Agent, under Superpowers). If you add a channel (Slack,

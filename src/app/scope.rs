@@ -15,7 +15,23 @@ pub(super) struct Scope {
 }
 
 /// The answers so far, per cluster. Kept for as long as Kubedog runs, or until the cluster's data is forgotten.
-pub(super) type Known = Arc<Mutex<HashMap<String, Scope>>>;
+pub(super) type Known = Arc<Mutex<HashMap<String, Arc<Mutex<Asked>>>>>;
+
+/// One cluster's answer. Each cluster has its own, so one that doesn't answer keeps no other waiting.
+#[derive(Default)]
+pub(super) struct Asked {
+    scope: Option<Scope>,
+    /// When the cluster last gave no answer: it isn't asked again right away.
+    silent: Option<Instant>,
+}
+
+/// How long a cluster that gave no answer is left alone.
+const AGAIN: Duration = Duration::from_secs(30);
+
+/// Takes a cluster's answer out, so it's asked again (another login, other namespaces listed).
+pub(super) fn forget(known: &Known, ctx: &str) {
+    known.lock().unwrap_or_else(|e| e.into_inner()).remove(ctx);
+}
 
 /// The question itself. It asks the cluster about a right; it lists nothing and nothing is refused.
 pub(super) fn check_args(ctx: &str, resource: &str) -> Vec<String> {
@@ -29,7 +45,8 @@ pub(super) fn said(answer: &Result<String, String>) -> Option<bool> {
     match answer {
         Ok(t) if t.trim() == "no" => Some(false),
         Ok(_) => Some(true),
-        Err(e) if e.trim() == "no" || e.starts_with("kubectl exited with") => Some(false),
+        // "exit status: 1" (or "exit code: 1" on Windows) and nothing else.
+        Err(e) if e.trim() == "no" || (e.starts_with("kubectl exited with") && e.trim_end().ends_with(": 1")) => Some(false),
         Err(_) => None,
     }
 }
@@ -37,18 +54,26 @@ pub(super) fn said(answer: &Result<String, String>) -> Option<bool> {
 /// Asks, or gives the answer there already is. An answer that isn't known isn't kept and counts as "may":
 /// the reads then go as before and say themselves what was refused.
 pub(super) fn of(k: &Kubectl, ctx: &str, known: &Known) -> Scope {
-    // Held while asking, so a cluster is asked once however many reads start together.
-    let mut m = known.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = m.get(ctx) {
-        return *s;
+    let may = Scope { all: true, secrets: true, namespaces: true };
+    // The list of clusters is held for a moment only; the cluster's own answer while it's asked, so it is asked
+    // once however many of its reads start together.
+    let one = known.lock().unwrap_or_else(|e| e.into_inner()).entry(ctx.to_string()).or_default().clone();
+    let mut m = one.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = m.scope {
+        return s;
+    }
+    if m.silent.is_some_and(|t| t.elapsed() < AGAIN) {
+        return may;
     }
     let ask = |resource: &str| said(&k.run(&check_args(ctx, resource)));
     let all = ask("pods");
     // Whoever may read nothing everywhere isn't asked the rest.
     let (secrets, namespaces) = if all == Some(false) { (Some(false), ask("namespaces")) } else { (ask("secrets"), Some(true)) };
-    let s = Scope { all: all.unwrap_or(true), secrets: secrets.unwrap_or(true), namespaces: namespaces.unwrap_or(true) };
+    let s = Scope { all: all.unwrap_or(may.all), secrets: secrets.unwrap_or(may.secrets), namespaces: namespaces.unwrap_or(may.namespaces) };
     if all.is_some() && secrets.is_some() && namespaces.is_some() {
-        m.insert(ctx.to_string(), s);
+        m.scope = Some(s);
+    } else {
+        m.silent = Some(Instant::now());
     }
     s
 }
@@ -123,7 +148,9 @@ impl KubedogApp {
 
     /// The answer for a cluster, when there is one. Never waits: a read that's asking right now holds it.
     pub(super) fn scope(&self, ctx: &str) -> Option<Scope> {
-        self.scopes.try_lock().ok().and_then(|m| m.get(ctx).copied())
+        let one = self.scopes.try_lock().ok()?.get(ctx)?.clone();
+        let s = one.try_lock().ok()?.scope;
+        s
     }
 
     /// Kubedog reads only some namespaces of this cluster: they're listed in its settings, or the account may not
@@ -176,6 +203,10 @@ mod tests {
         assert_eq!(said(&Ok("no\n".into())), Some(false));
         // kubectl says "no" and ends with an error without text.
         assert_eq!(said(&Err("kubectl exited with exit status: 1".into())), Some(false));
+        assert_eq!(said(&Err("kubectl exited with exit code: 1".into())), Some(false));
+        // Ended some other way: not an answer.
+        assert_eq!(said(&Err("kubectl exited with signal: 9 (SIGKILL)".into())), None);
+        assert_eq!(said(&Err("kubectl exited with exit status: 137".into())), None);
         // Not known: no connection, a login that ended.
         assert_eq!(said(&Err("Unable to connect to the server: dial tcp 192.0.2.1:6443: i/o timeout".into())), None);
         assert_eq!(said(&Err("error: You must be logged in to the server (Unauthorized)".into())), None);
@@ -187,6 +218,24 @@ mod tests {
     fn the_question_lists_nothing() {
         assert_eq!(check_args("shop", "pods"), ["--context", "shop", "auth", "can-i", "list", "pods", "--all-namespaces", "--request-timeout=15s"]);
         assert_eq!(check_args("shop", "namespaces"), ["--context", "shop", "auth", "can-i", "list", "namespaces", "--all-namespaces", "--request-timeout=15s"]);
+    }
+
+    #[test]
+    fn a_cluster_that_doesnt_answer_holds_no_other() {
+        let k = Known::default();
+        let dead = k.lock().unwrap().entry("dead".to_string()).or_default().clone();
+        // Someone is asking the dead cluster: its answer is held.
+        let held = dead.lock().unwrap();
+        // Another cluster's answer can be put in and read meanwhile, and the window's side never waits.
+        k.lock().unwrap().entry("shop".to_string()).or_default().lock().unwrap().scope = Some(Scope { all: false, secrets: false, namespaces: false });
+        assert!(k.try_lock().is_ok() && dead.try_lock().is_err());
+        assert_eq!(of(&Kubectl::detect(), "shop", &k), Scope { all: false, secrets: false, namespaces: false });
+        drop(held);
+        // No answer a moment ago: not asked again, and read as before.
+        dead.lock().unwrap().silent = Some(Instant::now());
+        assert_eq!(of(&Kubectl::detect(), "dead", &k), Scope { all: true, secrets: true, namespaces: true });
+        forget(&k, "shop");
+        assert!(!k.lock().unwrap().contains_key("shop"));
     }
 
     #[test]
