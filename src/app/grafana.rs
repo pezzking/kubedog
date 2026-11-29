@@ -1513,7 +1513,7 @@ impl KubedogApp {
         // The list kept for all of Kubedog, or one server's own.
         let all = ctx == SHARED_KEY;
         if all {
-            ui.add(egui::Label::new(RichText::new("When several servers (the Grafana of each cluster, Proxmox) are signed by the same authority of your own, add it here once. A server uses it when \"Also trust the shared certificate authorities\" is ticked in its settings; nothing else in Kubedog does. A .pem, .crt or .cer file, chains too; never a private key.").size(z(12.0)).color(TEXT_MUTED())).wrap());
+            ui.add(egui::Label::new(RichText::new("When several servers (the Grafana of each cluster, Proxmox) are signed by the same authority of your own, add it here once. A server uses it when \"Also trust the shared certificate authorities\" is ticked in its settings, and an Ai Agent channel to a server of your own when \"The shared authorities\" is picked in its form; nothing else in Kubedog does. A .pem, .crt or .cer file, chains too; never a private key.").size(z(12.0)).color(TEXT_MUTED())).wrap());
         } else {
             ui.label(RichText::new("Certificate authority").size(z(13.5)).color(TEXT_DEFAULT()));
             ui.add(egui::Label::new(RichText::new("Needed when the certificate is signed by your own authority. It's only used for this server. A .pem, .crt or .cer file, chains too; never a private key.").size(z(11.5)).color(TEXT_PLACEHOLDER())).wrap());

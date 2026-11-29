@@ -2,8 +2,7 @@
 //! reads anyway, and opens a case for each problem that stays. Off until it's switched on per cluster.
 
 use super::aichat::{answer, Chat};
-use super::face::{many, Face, Side};
-use super::incident::chip_button;
+use super::face::many;
 use super::podxray::Go;
 use super::work::{name_of, said};
 use super::*;
@@ -41,6 +40,14 @@ pub(super) struct Case {
     pub sent: Vec<(String, i64, Result<(), String>)>,
     /// The same for its "solved" message.
     pub solved_sent: Vec<(String, i64, Result<(), String>)>,
+}
+
+#[cfg(test)]
+impl Case {
+    /// A case for tests elsewhere (report.rs): open, not seen, never investigated.
+    pub(super) fn for_test(id: u64, sel: Selected, tone: Tone, head: &str, cause: &str, first: i64, old: bool) -> Case {
+        Case { id, sel, tone, head: head.into(), cause: cause.into(), first, last: first, gone: None, old, seen: false, chat: None, ai_err: None, tried: false, looked: first, sent: vec![], solved_sent: vec![] }
+    }
 }
 
 #[derive(Default)]
@@ -279,41 +286,12 @@ impl KubedogApp {
     }
 
     pub(super) fn companion_view(&mut self, ui: &mut Ui) -> Option<Go> {
+        // The heading and the switch per cluster are the Ai Agent page's (agentpage.rs `agent_cases`), above this.
         let mut go = None;
-        let on: Vec<String> = self.active.iter().filter(|c| self.watched(c).is_some()).cloned().collect();
         let now = kube::now_secs();
-        let open = self.companion.cases.iter().filter(|c| c.gone.is_none()).count();
-        let f = if on.is_empty() && open == 0 {
-            Face { tone: Tone::Muted, head: "The Ai-health-agent is off".into(), sub: "switch it on per cluster: it watches workloads, nodes and volumes, and opens a case when something stays broken".into(), notes: vec![], pills: vec![], facts: vec![] }
-        } else if open == 0 && on.iter().any(|c| !self.companion.started.contains(c)) {
-            Face { tone: Tone::Muted, head: "Having a first look".into(), sub: "workloads, nodes and volumes are read once a minute".into(), notes: vec![], pills: vec![], facts: vec![] }
-        } else if open == 0 {
-            Face { tone: Tone::Success, head: "Nothing stays broken".into(), sub: format!("workloads, nodes and volumes in {}; a problem becomes a case when it stays for a minute, or five when it's minor", on.iter().map(|c| ctx_label(c)).collect::<Vec<_>>().join(", ")), notes: vec![], pills: vec![], facts: vec![] }
-        } else {
-            Face { tone: Tone::Warning, head: many(open as i64, "open case"), sub: format!("watching {}", on.iter().map(|c| ctx_label(c)).collect::<Vec<_>>().join(", ")), notes: vec![], pills: vec![], facts: vec![] }
-        };
-        face::show(ui, &f, Side::None);
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            for c in self.active.clone() {
-                let how = self.watched(&c).map(String::from);
-                let (d, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-                ui.painter().circle_filled(d.center(), 3.5, context_color(&c));
-                ui.label(RichText::new(ctx_label(&c)).size(z(13.0)).color(TEXT_MUTED()));
-                for (t, v) in [("Off", None), ("Watch", Some("watch")), ("Watch, and let AI investigate", Some("ai"))] {
-                    if v == Some("ai") && !self.prefs.ai.on {
-                        continue;
-                    }
-                    if chip_button(ui, t, how.as_deref() == v) && self.screenshot.is_none() {
-                        self.companion_set(&c, v);
-                    }
-                }
-                ui.add_space(16.0);
-            }
-            if self.companion.cases.iter().any(|c| c.gone.is_some()) && button(ui, "Forget what's solved", false, false) {
-                self.companion.cases.retain(|c| c.gone.is_none());
-            }
-        });
+        if self.companion.cases.iter().any(|c| c.gone.is_some()) && button(ui, "Forget what's solved", false, false) {
+            self.companion.cases.retain(|c| c.gone.is_none());
+        }
         if self.power_off("incident") {
             said(ui, "The Incident Room is off in Settings > Superpowers, so nothing is watched.", WARNING());
         }

@@ -7,11 +7,8 @@
 //!
 //! Every shape was built from each service's own documentation as read on 2026-11-29; what those pages didn't say is
 //! marked "not confirmed" where it matters. No error text here ever holds an address, a token or an answer's body.
-// Nothing outside this file calls it yet (report.rs is filled by another package): whoever wires `report_send` to it
-// takes this out.
-#![allow(dead_code)]
 
-use super::report::{Channel, ChannelKind, Event, Message, Secret, X_CHAT, X_FROM, X_HEADER, X_LANG, X_NUMBER, X_PHONE_ID, X_PORT, X_RECIPIENTS, X_TEMPLATE, X_TLS, X_TO, X_USER};
+use super::report::{Channel, ChannelKind, Event, Message, Secret, TELEGRAM_HOST, WHATSAPP_HOST, X_CHAT, X_FROM, X_HEADER, X_LANG, X_NUMBER, X_PHONE_ID, X_PORT, X_RECIPIENTS, X_TEMPLATE, X_TLS, X_TO, X_USER};
 use super::*;
 
 /// Where one message goes, worked out from a channel and its secret by `dest`. Never logged, never shown: the
@@ -26,8 +23,10 @@ pub(super) struct Dest {
     pub(super) cloud: bool,
     /// More headers: ("Authorization", "Bearer <token>") for WhatsApp, a Webhook's own header with its token.
     pub(super) headers: Vec<(String, String)>,
-    /// Certificate authorities of your own (PEM) trusted as well; empty: this computer's own list.
+    /// Certificate authorities of your own (PEM) checked in place of this computer's own list; empty: its own.
     pub(super) ca: String,
+    /// The longest one post may take, in seconds: 15, and 60 for Signal's bridge (see `dest`).
+    pub(super) secs: u64,
 }
 
 impl std::fmt::Debug for Dest {
@@ -148,8 +147,11 @@ fn pieces(m: &Message) -> Vec<Vec<Piece>> {
         }
         Event::More(n) => vec![
             vec![b(&format!("Kubedog · {} · {n} more problem{}", m.ctx_label, if n == 1 { "" } else { "s" }))],
-            // The channel's limit isn't in `Message`, so the number isn't named here.
-            vec![t("More messages this hour than this channel takes, so the rest are in Kubedog > Ai Agent")],
+            vec![t(&if m.cap > 0 {
+                format!("More than {} message{} this hour, so the rest are in Kubedog > Ai Agent", m.cap, if m.cap == 1 { "" } else { "s" })
+            } else {
+                "More messages this hour than this channel takes, so the rest are in Kubedog > Ai Agent".to_string()
+            })],
         ],
     }
 }
@@ -330,8 +332,9 @@ fn list(s: &str) -> Vec<String> {
     s.split([',', '\n', ';']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
 
-/// A typed address that is the secret: an http(s) address with a host, no login in it, and the host it was kept for.
-/// Kind by kind checks of the host are `report::check_address`'s, when it is typed.
+/// A typed address that is the secret: an http(s) address with a host, no login in it, and exactly the host it was
+/// kept for (`Channel.host`, what `report::check_address` gave at Save). Kind by kind checks of the host are
+/// `check_address`'s, when it is typed.
 fn address(ch: &Channel, s: &str) -> Result<String, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -344,7 +347,7 @@ fn address(ch: &Channel, s: &str) -> Result<String, String> {
     if uri.authority().map(|a| a.as_str().contains('@')).unwrap_or(false) {
         return Err("The address kept for this channel has a login in it: type it again without.".into());
     }
-    if !ch.host.is_empty() && !ai::host_of(s).eq_ignore_ascii_case(ch.host.trim()) {
+    if ch.host.trim().is_empty() || !ai::host_of(s).eq_ignore_ascii_case(ch.host.trim()) {
         return Err("The address kept for this channel is for another host: type it again.".into());
     }
     Ok(s.to_string())
@@ -355,37 +358,87 @@ fn header_ok(v: &str) -> bool {
     !v.is_empty() && !v.chars().any(|c| c.is_control())
 }
 
-/// Where a channel's message goes, from its settings and its secret; `ca` are the authorities of your own
-/// (Settings). An error says what's missing ("needs its address again"), never the address. What `bodies` needs is
-/// checked here too, so a channel without its recipients never counts as sent.
-///
-/// Which road: Slack, Teams, Discord, Telegram and WhatsApp are clouds (through the environment's proxy); Mattermost,
-/// Webhook and Signal's bridge are servers of your own (directly). Decided by kind here, as the channel doesn't keep
-/// `check_address`'s answer.
-pub(super) fn dest(ch: &Channel, secret: &Secret, ca: &str) -> Result<Dest, String> {
-    let ca = ca.to_string();
-    let d = |url: String, cloud: bool, headers: Vec<(String, String)>| Ok(Dest { url, cloud, headers, ca: ca.clone() });
+/// A header's name as a Webhook may have it: letters, digits, `-` and `_`.
+pub(super) fn header_name_ok(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A Telegram bot token: "123456:ABC-DEF…", digits, a colon, then letters, digits, `-` and `_`. Anything else would
+/// change the address it goes in.
+pub(super) fn telegram_token_ok(t: &str) -> bool {
+    t.split_once(':').map(|(id, k)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).unwrap_or(false)
+}
+
+/// A WhatsApp access token as it can go after "Bearer ": no spaces or control characters.
+pub(super) fn bearer_ok(t: &str) -> bool {
+    header_ok(t) && !t.contains(' ')
+}
+
+/// What a channel's settings lack before it can send (not its secret), as a few words ("who gets its messages"):
+/// None when nothing. Who gets the messages doesn't travel in the settings file, so an imported channel lacks it.
+/// `dest` and `mail_of` ask the same, so the list and a send never disagree.
+pub(super) fn settings_missing(ch: &Channel) -> Option<&'static str> {
+    let x = |k| extra(ch, k).is_empty();
     match ch.kind {
-        ChannelKind::Slack | ChannelKind::Teams => d(address(ch, &secret.address)?, true, vec![]),
-        ChannelKind::Mattermost => d(address(ch, &secret.address)?, false, vec![]),
+        ChannelKind::Signal if x(X_NUMBER) => Some("the number that sends"),
+        ChannelKind::Signal if list(extra(ch, X_RECIPIENTS)).is_empty() => Some("who gets its messages"),
+        ChannelKind::Telegram if x(X_CHAT) => Some("the chat's id"),
+        ChannelKind::WhatsApp if x(X_PHONE_ID) || !extra(ch, X_PHONE_ID).bytes().all(|b| b.is_ascii_digit()) => Some("the id of the sending number"),
+        ChannelKind::WhatsApp if x(X_TEMPLATE) || !extra(ch, X_TEMPLATE).bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') => Some("its template's name"),
+        ChannelKind::WhatsApp if x(X_LANG) || !extra(ch, X_LANG).bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') => Some("its template's language"),
+        ChannelKind::WhatsApp if list(extra(ch, X_TO)).is_empty() => Some("who gets its messages"),
+        ChannelKind::Webhook if !x(X_HEADER) && !header_name_ok(extra(ch, X_HEADER)) => Some("a header name of letters, digits and -"),
+        ChannelKind::Email if ch.host.trim().is_empty() || !ch.host.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') => Some("its mail server's name"),
+        ChannelKind::Email if extra(ch, X_FROM).parse::<lettre::message::Mailbox>().is_err() => Some("who it's from"),
+        ChannelKind::Email if list(extra(ch, X_TO)).is_empty() || list(extra(ch, X_TO)).iter().any(|t| t.parse::<lettre::message::Mailbox>().is_err()) => Some("who gets its messages"),
+        _ => None,
+    }
+}
+
+/// What a channel's secret (from the keychain) lacks, as a few words ("its address"): None when it's enough. The
+/// Channels tab asks this once per channel and keeps only a yes or no; `dest` and `mail_of` ask it before sending.
+pub(super) fn secret_missing(ch: &Channel, s: &Secret) -> Option<&'static str> {
+    let header = !extra(ch, X_HEADER).is_empty();
+    match ch.kind {
+        ChannelKind::Telegram if !telegram_token_ok(s.token.trim()) => Some("its bot's token"),
+        ChannelKind::WhatsApp if !bearer_ok(s.token.trim()) => Some("its access token"),
+        ChannelKind::Telegram | ChannelKind::WhatsApp => None,
+        ChannelKind::Email if !extra(ch, X_USER).is_empty() && s.password.is_empty() => Some("its mail password"),
+        ChannelKind::Email => None,
+        _ if address(ch, &s.address).is_err() => Some("its address"),
+        ChannelKind::Webhook if header && !header_ok(s.token.trim()) => Some("its header's token"),
+        _ => None,
+    }
+}
+
+/// Where a channel's message goes, from its settings and its secret; `ca` are the authorities of your own
+/// (`report::authorities_for`). An error says what's missing ("needs its address again"), never the address. What
+/// `bodies` needs is checked here too (`settings_missing`), so a channel without its recipients never counts as sent.
+///
+/// Which road: `report::cloud_of`, from the host kept for it (the environment's proxy for a cloud, directly for a
+/// server of your own). The host of Telegram and WhatsApp is fixed; the secret kept for another is not used.
+pub(super) fn dest(ch: &Channel, secret: &Secret, ca: &str) -> Result<Dest, String> {
+    if let Some(m) = secret_missing(ch, secret) {
+        return Err(format!("This channel needs {m} again."));
+    }
+    if let Some(m) = settings_missing(ch) {
+        return Err(format!("This channel needs {m}."));
+    }
+    let cloud = report::cloud_of(ch);
+    let ca = ca.to_string();
+    let d = |url: String, headers: Vec<(String, String)>, secs: u64| Ok(Dest { url, cloud, headers, ca: ca.clone(), secs });
+    let fixed = |h: &str| if ch.host.trim().eq_ignore_ascii_case(h) { Ok(()) } else { Err("The token kept for this channel is for another host: type it again.".to_string()) };
+    match ch.kind {
+        ChannelKind::Slack | ChannelKind::Teams | ChannelKind::Mattermost => d(address(ch, &secret.address)?, vec![], 15),
         ChannelKind::Webhook => {
             let url = address(ch, &secret.address)?;
             let name = extra(ch, X_HEADER);
             let mut headers = vec![];
             if !name.is_empty() {
-                if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-                    return Err("The header's name can only have letters, digits and -.".into());
-                }
-                let token = secret.token.trim();
-                if token.is_empty() {
-                    return Err("This channel needs its header's token again.".into());
-                }
-                if !header_ok(token) {
-                    return Err("The header's token has characters that can't be sent.".into());
-                }
-                headers.push((name.to_string(), token.to_string()));
+                // The token is the header's whole value, as typed: nothing like "Bearer " is added.
+                headers.push((name.to_string(), secret.token.trim().to_string()));
             }
-            d(url, false, headers)
+            d(url, headers, 15)
         }
         ChannelKind::Discord => {
             // `wait=true`: Discord says that without it "a message that is not saved does not return an error".
@@ -393,57 +446,21 @@ pub(super) fn dest(ch: &Channel, secret: &Secret, ca: &str) -> Result<Dest, Stri
             let url = if url.contains('?') { format!("{url}&wait=true") } else { format!("{url}?wait=true") };
             // Discord wants a User-Agent of the form "DiscordBot ($url, $versionNumber)".
             let ua = format!("DiscordBot ({}, {})", env!("CARGO_PKG_REPOSITORY"), env!("CARGO_PKG_VERSION"));
-            d(url, true, vec![("User-Agent".into(), ua)])
+            d(url, vec![("User-Agent".into(), ua)], 15)
         }
         ChannelKind::Signal => {
             let base = address(ch, &secret.address)?;
-            if extra(ch, X_NUMBER).is_empty() {
-                return Err("This channel needs the number that sends.".into());
-            }
-            if list(extra(ch, X_RECIPIENTS)).is_empty() {
-                return Err("This channel needs who gets its messages.".into());
-            }
-            d(format!("{}/v2/send", base.trim_end_matches('/')), false, vec![])
+            // signal-cli-rest-api in its "normal" mode starts signal-cli (Java) for every request, which can take
+            // longer than 15 seconds; a time-out counts as "try again", which could send the same message twice.
+            d(format!("{}/v2/send", base.trim_end_matches('/')), vec![], 60)
         }
         ChannelKind::Telegram => {
-            let token = secret.token.trim();
-            if token.is_empty() {
-                return Err("This channel needs its bot's token again.".into());
-            }
-            // "123456:ABC-DEF…": digits, a colon, then letters, digits, - and _. Anything else would change the address.
-            let ok = token.split_once(':').map(|(id, k)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).unwrap_or(false);
-            if !ok {
-                return Err("That isn't a bot token: it looks like 123456:ABC-DEF…".into());
-            }
-            if extra(ch, X_CHAT).is_empty() {
-                return Err("This channel needs the chat's id.".into());
-            }
-            d(format!("https://api.telegram.org/bot{token}/sendMessage"), true, vec![])
+            fixed(TELEGRAM_HOST)?;
+            d(format!("https://{TELEGRAM_HOST}/bot{}/sendMessage", secret.token.trim()), vec![], 15)
         }
         ChannelKind::WhatsApp => {
-            let token = secret.token.trim();
-            if token.is_empty() {
-                return Err("This channel needs its access token again.".into());
-            }
-            if !header_ok(token) || token.contains(' ') {
-                return Err("The access token has characters that can't be sent.".into());
-            }
-            let id = extra(ch, X_PHONE_ID);
-            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("This channel needs the id of the sending number (digits, from Meta).".into());
-            }
-            let t = extra(ch, X_TEMPLATE);
-            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
-                return Err("This channel needs its template's name (lowercase letters, digits and _).".into());
-            }
-            let lang = extra(ch, X_LANG);
-            if lang.is_empty() || !lang.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') {
-                return Err("This channel needs its template's language, like en_US.".into());
-            }
-            if list(extra(ch, X_TO)).is_empty() {
-                return Err("This channel needs who gets its messages.".into());
-            }
-            d(format!("https://graph.facebook.com/{GRAPH}/{id}/messages"), true, vec![("Authorization".into(), format!("Bearer {token}"))])
+            fixed(WHATSAPP_HOST)?;
+            d(format!("https://{WHATSAPP_HOST}/{GRAPH}/{}/messages", extra(ch, X_PHONE_ID)), vec![("Authorization".into(), format!("Bearer {}", secret.token.trim()))], 15)
         }
         ChannelKind::Email => Err("Email goes by its mail server, not to an address.".into()),
     }
@@ -518,7 +535,7 @@ fn answer(status: u16, retry_header: Option<&str>, body: &str) -> Result<(), Fai
 
 /// Posts one body (JSON) with `ai::report_agent`. Only a 2xx counts as sent; a 3xx is a `Stop` (no redirects).
 pub(super) fn post(d: &Dest, body: &Value) -> Result<(), Fail> {
-    let agent = ai::report_agent(&d.url, d.cloud, &d.ca).map_err(Fail::Stop)?;
+    let agent = ai::report_agent(&d.url, d.cloud, &d.ca, d.secs).map_err(Fail::Stop)?;
     let mut r = agent.post(&d.url).header("Content-Type", "application/json").header("Accept", "application/json");
     for (k, v) in &d.headers {
         if !header_ok(v) {
@@ -551,10 +568,13 @@ pub(super) fn mail_of(ch: &Channel, secret: &Secret, ca: &str) -> Result<Mail, S
     if ch.kind != ChannelKind::Email {
         return Err("That isn't an Email channel.".into());
     }
-    let server = ch.host.trim().to_lowercase();
-    if server.is_empty() || !server.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
-        return Err("This channel needs its mail server's name (like mail.example.com).".into());
+    if let Some(m) = secret_missing(ch, secret) {
+        return Err(format!("This channel needs {m} again."));
     }
+    if let Some(m) = settings_missing(ch) {
+        return Err(format!("This channel needs {m}."));
+    }
+    let server = ch.host.trim().to_lowercase();
     let port = match extra(ch, X_PORT) {
         "" => None,
         p => Some(p.parse::<u16>().ok().filter(|p| *p > 0).ok_or("The mail server's port must be a number.")?),
@@ -567,20 +587,8 @@ pub(super) fn mail_of(ch: &Channel, secret: &Secret, ca: &str) -> Result<Mail, S
     };
     let port = port.unwrap_or(if tls { 465 } else { 587 });
     let user = extra(ch, X_USER).to_string();
-    if !user.is_empty() && secret.password.is_empty() {
-        return Err("This channel needs its mail password again.".into());
-    }
     let from = extra(ch, X_FROM).to_string();
-    if from.parse::<lettre::message::Mailbox>().is_err() {
-        return Err("This channel needs a sender's mail address that can be read.".into());
-    }
     let to = list(extra(ch, X_TO));
-    if to.is_empty() {
-        return Err("This channel needs who gets its messages.".into());
-    }
-    if to.iter().any(|t| t.parse::<lettre::message::Mailbox>().is_err()) {
-        return Err("A mail address in To can't be read.".into());
-    }
     Ok(Mail { server, port, tls, user, password: secret.password.clone(), from, to, ca: ca.to_string() })
 }
 
@@ -619,6 +627,8 @@ fn mailer(mail: &Mail) -> Result<lettre::SmtpTransport, Fail> {
 }
 
 /// What a mail server's error means, in fixed words (its own text can hold addresses).
+// (Unit tests never send: `report_send` hands its message to a fake there, so in a test build this is unused.)
+#[cfg_attr(test, allow(dead_code))]
 fn mail_trouble(e: &lettre::transport::smtp::Error) -> Fail {
     if e.is_transient() {
         return Fail::Again(None, "The mail server asked to try again later.".into());
@@ -656,6 +666,7 @@ fn mail_trouble(e: &lettre::transport::smtp::Error) -> Fail {
 
 /// Sends one mail with `lettre` (SMTP, STARTTLS or TLS from the start, certificates checked, about 15 seconds).
 /// Blocking: only in a thread.
+#[cfg_attr(test, allow(dead_code))]
 pub(super) fn send_mail(mail: &Mail, subject: &str, text: &str) -> Result<(), Fail> {
     use lettre::Transport;
     let msg = mail_message(mail, subject, text).map_err(Fail::Stop)?;
@@ -717,8 +728,11 @@ mod tests {
         s.since = NOW - 34 * 60;
         assert_eq!(lines(&s), vec!["Kubedog · shop-prod · solved", "Volume claim data-db-2 in shop is fine again, after 34 minutes"]);
         let mut more = msg(Event::More(4));
+        more.cap = 10;
         more.ctx_label = "shop-test".into();
-        assert_eq!(lines(&more), vec!["Kubedog · shop-test · 4 more problems", "More messages this hour than this channel takes, so the rest are in Kubedog > Ai Agent"]);
+        assert_eq!(lines(&more), vec!["Kubedog · shop-test · 4 more problems", "More than 10 messages this hour, so the rest are in Kubedog > Ai Agent"]);
+        more.cap = 0;
+        assert_eq!(lines(&more)[1], "More messages this hour than this channel takes, so the rest are in Kubedog > Ai Agent");
         assert_eq!(lines(&msg(Event::More(1)))[0], "Kubedog · shop-prod · 1 more problem");
         // No clear cause, another cause, and a node (no namespace).
         let mut n = msg(Event::Problem);
@@ -901,9 +915,17 @@ mod tests {
         assert!(d.headers[0].0 == "User-Agent" && d.headers[0].1.starts_with("DiscordBot (https://"));
         let d = dest(&chan(ChannelKind::Signal, "127.0.0.1", &[(X_NUMBER, "+15555550100"), (X_RECIPIENTS, "+15555550101")]), &sec("http://127.0.0.1:8080/", "", ""), "").unwrap();
         assert_eq!((d.url.as_str(), d.cloud), ("http://127.0.0.1:8080/v2/send", false));
-        let d = dest(&chan(ChannelKind::Telegram, "", &[(X_CHAT, "-100")]), &sec("", "123:AbC-d_e", ""), "").unwrap();
-        assert_eq!(d.url, "https://api.telegram.org/bot123:AbC-d_e/sendMessage");
-        let w = chan(ChannelKind::WhatsApp, "", &[(X_PHONE_ID, "1055"), (X_TEMPLATE, "kubedog_report"), (X_LANG, "en_US"), (X_TO, "+15555550103")]);
+        // Signal's bridge has more time: it can start Java for every request.
+        assert_eq!(d.secs, 60);
+        let d = dest(&chan(ChannelKind::Telegram, TELEGRAM_HOST, &[(X_CHAT, "-100")]), &sec("", "123:AbC-d_e", ""), "").unwrap();
+        assert_eq!((d.url.as_str(), d.cloud, d.secs), ("https://api.telegram.org/bot123:AbC-d_e/sendMessage", true, 15));
+        // A token kept for another host (or none) isn't used.
+        assert!(dest(&chan(ChannelKind::Telegram, "", &[(X_CHAT, "-100")]), &sec("", "123:AbC-d_e", ""), "").is_err());
+        assert!(dest(&chan(ChannelKind::Slack, "", &[]), &sec(&slack_url, "", ""), "").is_err());
+        // The road is the host's.
+        let d = dest(&chan(ChannelKind::Webhook, "discord.com", &[]), &sec("https://discord.com/api/webhooks/1/x", "", ""), "").unwrap();
+        assert!(d.cloud);
+        let w = chan(ChannelKind::WhatsApp, WHATSAPP_HOST, &[(X_PHONE_ID, "1055"), (X_TEMPLATE, "kubedog_report"), (X_LANG, "en_US"), (X_TO, "+15555550103")]);
         let d = dest(&w, &sec("", "EAAtok", ""), "").unwrap();
         assert_eq!(d.url, "https://graph.facebook.com/v27.0/1055/messages");
         assert_eq!(d.headers, vec![("Authorization".to_string(), "Bearer EAAtok".to_string())]);
@@ -921,12 +943,12 @@ mod tests {
             (chan(ChannelKind::Slack, "hooks.slack.com", &[]), sec(&format!("https://u:{SECRET}@hooks.slack.com/x"), "", "")),
             (chan(ChannelKind::Slack, "hooks.slack.com", &[]), sec(&format!("ftp://{SECRET}"), "", "")),
             (chan(ChannelKind::Slack, "hooks.slack.com", &[]), sec(&format!("not an address {SECRET}"), "", "")),
-            (chan(ChannelKind::Telegram, "", &[(X_CHAT, "1")]), sec("", &format!("123:{SECRET}/../x"), "")),
-            (chan(ChannelKind::Telegram, "", &[]), sec("", "123:abc", "")),
+            (chan(ChannelKind::Telegram, TELEGRAM_HOST, &[(X_CHAT, "1")]), sec("", &format!("123:{SECRET}/../x"), "")),
+            (chan(ChannelKind::Telegram, TELEGRAM_HOST, &[]), sec("", "123:abc", "")),
             (chan(ChannelKind::Webhook, "hooks.example.com", &[(X_HEADER, "X-Token")]), sec("https://hooks.example.com/in", &format!("{SECRET}\r\nX: y"), "")),
             (chan(ChannelKind::Webhook, "hooks.example.com", &[(X_HEADER, "X-Token")]), sec("https://hooks.example.com/in", "", "")),
-            (chan(ChannelKind::WhatsApp, "", &[(X_PHONE_ID, "1/2"), (X_TEMPLATE, "t"), (X_LANG, "en"), (X_TO, "+1")]), sec("", SECRET, "")),
-            (chan(ChannelKind::WhatsApp, "", &[(X_PHONE_ID, "12"), (X_TEMPLATE, "t"), (X_LANG, "en")]), sec("", SECRET, "")),
+            (chan(ChannelKind::WhatsApp, WHATSAPP_HOST, &[(X_PHONE_ID, "1/2"), (X_TEMPLATE, "t"), (X_LANG, "en"), (X_TO, "+1")]), sec("", SECRET, "")),
+            (chan(ChannelKind::WhatsApp, WHATSAPP_HOST, &[(X_PHONE_ID, "12"), (X_TEMPLATE, "t"), (X_LANG, "en")]), sec("", SECRET, "")),
             (chan(ChannelKind::Signal, "127.0.0.1", &[(X_NUMBER, "+1")]), sec("http://127.0.0.1:8080", "", "")),
             (chan(ChannelKind::Email, "mail.example.com", &[]), sec(&s, SECRET, SECRET)),
         ];
@@ -978,7 +1000,7 @@ mod tests {
     }
 
     fn to(addr: &str, path: &str) -> Dest {
-        Dest { url: format!("{addr}{path}"), cloud: false, headers: vec![], ca: String::new() }
+        Dest { url: format!("{addr}{path}"), cloud: false, headers: vec![], ca: String::new(), secs: 15 }
     }
 
     fn no_secret(r: &Result<(), Fail>) {
@@ -1053,7 +1075,7 @@ mod tests {
         assert!(matches!(r, Err(Fail::Again(None, _))), "{r:?}");
         no_secret(&r);
         // Plain http anywhere but 127.0.0.1 is refused before anything goes out.
-        let r = post(&Dest { url: format!("http://192.0.2.10/{SECRET}"), cloud: false, headers: vec![], ca: String::new() }, &serde_json::json!({}));
+        let r = post(&Dest { url: format!("http://192.0.2.10/{SECRET}"), cloud: false, headers: vec![], ca: String::new(), secs: 15 }, &serde_json::json!({}));
         assert!(matches!(r, Err(Fail::Stop(_))), "{r:?}");
         assert!(!format!("{r:?}").contains(SECRET));
     }

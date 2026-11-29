@@ -160,7 +160,10 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels` (or 0, 1, 2) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;
   `KUBEDOG_SHOT_CHANNELS=1` makes up channels (never saved, no keychain), with `KUBEDOG_SHOT_AIRGAPPED=on` for
-  the paused ones. Nothing is ever sent and no keychain is read in a screenshot
+  the paused ones (in a picture `airgapped()` follows `KUBEDOG_SHOT_AIRGAPPED`); `KUBEDOG_SHOT_CHANFORM=<kind>|edit|look`
+  opens the form. Nothing is ever sent and no keychain is read in a screenshot. In unit tests `report_send` hands
+  what it would send to `Reports::fake` (a test without one fails there), and the keychain helpers of report.rs
+  refuse, so no test reaches the keychain or the network
 - `KUBEDOG_SHOT_ZOOM=0.6` (see more of a long page), `KUBEDOG_SHOT_SCROLL=600`, `KUBEDOG_SHOT_THRESHOLD=50`
 
 - `KUBEDOG_SHOT_AI=1` (or `confirm`, `look`, or `chat` for the chat about a page) shows the AI panel with a made-up answer; nothing is ever asked in a screenshot

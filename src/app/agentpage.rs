@@ -15,9 +15,6 @@ pub(super) const TABS: [&str; 3] = ["Cases", "What it did", "Channels"];
 /// The chips above the log.
 pub(super) const CHIPS: [&str; 5] = ["Everything", "Cases", "AI", "Messages", "Not sent"];
 
-/// The longest short name for reports.
-const NAME_MAX: usize = 32;
-
 /// What the page keeps while Kubedog runs (owned by this file: add fields freely).
 #[derive(Default)]
 pub(super) struct AgentPage {
@@ -44,25 +41,6 @@ pub(super) fn shot_tab(v: &str) -> Option<usize> {
 }
 
 // ---------- deciding (pure) ----------
-
-/// A short name for reports, as typed: the name to keep, or why it can't be one. Short, only letters, digits,
-/// `-`, `_` and `.`, so no address or account name (`@`, `:`) can be in it. Empty means: no name.
-pub(super) fn report_name_ok(t: &str) -> Result<String, String> {
-    let t = t.trim();
-    if t.is_empty() {
-        return Ok(String::new());
-    }
-    if t.chars().count() > NAME_MAX {
-        return Err(format!("At most {NAME_MAX} letters."));
-    }
-    if t.contains('@') || t.contains(':') {
-        return Err("No @ or : in it: it must not be an address or an account.".into());
-    }
-    if !t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
-        return Err("Only letters, digits, - _ and . please.".into());
-    }
-    Ok(t.to_string())
-}
 
 /// The channels that report on a cluster: on, not paused by Air-gapped, and for all watched clusters or this one.
 pub(super) fn reports_to<'a>(channels: &'a [Channel], ctx: &str, airgapped: bool) -> Vec<&'a Channel> {
@@ -225,10 +203,13 @@ pub(super) fn what(l: &Line, chan: &dyn Fn(&str) -> String) -> String {
             (Some(t), n) => format!("Sent to {t}: {n}"),
             (None, _) => with("Sent"),
         },
-        Step::NotSent(why) => match to {
-            Some(t) => format!("Not sent to {t}: {}", why.trim_end_matches('.')),
-            None => format!("Not sent: {}", why.trim_end_matches('.')),
-        },
+        Step::NotSent(why) => {
+            let what = if l.note == "solved" { "\"Solved\" not sent" } else { "Not sent" };
+            match to {
+                Some(t) => format!("{what} to {t}: {}", why.trim_end_matches('.')),
+                None => format!("{what}: {}", why.trim_end_matches('.')),
+            }
+        }
         Step::Held => {
             let h = match to {
                 Some(t) => format!("Held back for {t}"),
@@ -329,7 +310,7 @@ impl KubedogApp {
     pub(super) fn agent_cases(&mut self, ui: &mut Ui) -> Option<Go> {
         let now = kube::now_secs();
         let airgapped = self.airgapped();
-        let watched: Vec<(String, Option<String>)> = self.active.iter().filter(|c| self.watched(c).is_some()).map(|c| (ctx_label(c), self.prefs.report_names.get(c).cloned())).collect();
+        let watched: Vec<(String, Option<String>)> = self.active.iter().filter(|c| self.watched(c).is_some()).map(|c| (ctx_label(c), report::short_name(&self.prefs.report_names, c))).collect();
         let open = self.companion.cases.iter().filter(|c| c.gone.is_none()).count();
         let first_look = self.active.iter().any(|c| self.watched(c).is_some() && !self.companion.started.contains(c));
         let log: Vec<&Line> = self.companion.log.iter().collect();
@@ -382,7 +363,7 @@ impl KubedogApp {
                 self.agent.bad.remove(c);
             }
             if r.lost_focus() && self.screenshot.is_none() {
-                match report_name_ok(&t) {
+                match report::name_ok(&t) {
                     Ok(n) => {
                         self.agent.typing.remove(c);
                         if n != kept {
@@ -399,7 +380,9 @@ impl KubedogApp {
                     }
                 }
             }
-            if let Some(e) = self.agent.bad.get(c) {
+            // A name kept from before (prefs.json, a settings file) is checked the same way as one typed.
+            let unusable = report::name_ok(&kept).err();
+            if let Some(e) = self.agent.bad.get(c).or(unusable.as_ref()) {
                 ui.label(RichText::new(e).size(z(12.5)).color(WARNING()));
             } else if kept.is_empty() {
                 ui.label(RichText::new("give this cluster a name for reports: nothing is sent for it").size(z(12.5)).color(WARNING()));
@@ -429,7 +412,7 @@ impl KubedogApp {
         let Some(c) = self.companion.cases.iter().find(|c| c.id == case_id) else { return None };
         let ctx = c.sel.ctx.clone();
         let held = c.sent.is_empty() && self.companion.log.iter().any(|l| l.case == Some(case_id) && l.step == Step::Held);
-        let f = CaseFacts { old: c.old, first: c.first, cause: &c.cause, gone: c.gone.is_some(), sent: &c.sent, solved_sent: &c.solved_sent, named: self.prefs.report_names.contains_key(&ctx), wanted: wanting(&self.prefs.channels, &ctx, c.tone, airgapped), held };
+        let f = CaseFacts { old: c.old, first: c.first, cause: &c.cause, gone: c.gone.is_some(), sent: &c.sent, solved_sent: &c.solved_sent, named: report::short_name(&self.prefs.report_names, &ctx).is_some(), wanted: wanting(&self.prefs.channels, &ctx, c.tone, airgapped), held };
         let now = kube::now_secs();
         let names = self.chan_names();
         let lines = case_lines(&f, now, &names, &|t| ops::ago(now, Some(t)));
@@ -562,14 +545,23 @@ mod tests {
 
     #[test]
     fn names_for_reports() {
-        assert_eq!(report_name_ok(" shop-prod "), Ok("shop-prod".into()));
-        assert_eq!(report_name_ok("web_1.eu"), Ok("web_1.eu".into()));
-        assert_eq!(report_name_ok("  "), Ok(String::new()));
+        use report::name_ok;
+        assert_eq!(name_ok(" shop-prod "), Ok("shop-prod".into()));
+        assert_eq!(name_ok("web_1.eu"), Ok("web_1.eu".into()));
+        assert_eq!(name_ok("  "), Ok(String::new()));
         // Never an address or an account.
         for bad in ["admin@shop-prod", "192.0.2.10:6443", "https://192.0.2.10", "shop prod", "shop/prod", "shöp", &"a".repeat(33)] {
-            assert!(report_name_ok(bad).is_err(), "{bad}");
+            assert!(name_ok(bad).is_err(), "{bad}");
         }
-        assert!(report_name_ok(&"a".repeat(32)).is_ok());
+        assert!(name_ok(&"a".repeat(32)).is_ok());
+        // A name kept from before (prefs.json, an imported file) is checked the same way when it's used.
+        let mut kept = HashMap::new();
+        kept.insert("ctx".to_string(), "admin@shop-prod".to_string());
+        assert_eq!(report::short_name(&kept, "ctx"), None);
+        kept.insert("ctx".to_string(), "a".repeat(33));
+        assert_eq!(report::short_name(&kept, "ctx"), None);
+        kept.insert("ctx".to_string(), " shop-prod ".to_string());
+        assert_eq!(report::short_name(&kept, "ctx").as_deref(), Some("shop-prod"));
     }
 
     fn ch(id: &str, on: bool, ctxs: &[&str], kind: report::ChannelKind) -> Channel {

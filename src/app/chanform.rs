@@ -4,23 +4,17 @@
 use super::face::{Face, Side};
 use super::incident::chip_button;
 use super::pg::pill;
-use super::report::{self, Channel, ChannelKind, Secret, X_CHAT, X_FROM, X_HEADER, X_LANG, X_NUMBER, X_PHONE_ID, X_PORT, X_RECIPIENTS, X_TEMPLATE, X_TLS, X_TO, X_USER};
+use super::report::{self, cloud_of, Channel, ChannelKind, Secret, X_CHAT, X_FROM, X_HEADER, X_LANG, X_NUMBER, X_PHONE_ID, X_PORT, X_RECIPIENTS, X_SHARED_CA, X_TEMPLATE, X_TLS, X_TO, X_USER};
 use super::work::said;
 use super::*;
 use std::collections::BTreeMap;
-
-/// Key of `Channel::extra` kept by this tab: "yes" when `check_address` said the address is a cloud, "no" when it's a
-/// server of your own. Kept at Save because the address itself is in the keychain and not read again to draw.
-const X_CLOUD: &str = "cloud";
-
-/// The hosts the secrets of Telegram and WhatsApp are bound to (they take a token, not an address).
-const TELEGRAM_HOST: &str = "api.telegram.org";
-const WHATSAPP_HOST: &str = "graph.facebook.com";
 
 /// The line under every form: what goes out, and what never does.
 const SENT_LINE: &str = "Sent: the cluster's name, the kind, namespace and name of what's broken, its state and Kubedog's likely cause. Never logs, values or secrets. Names are sent as they are, to whoever reads this channel.";
 const SIGNAL_LINE: &str = "Signal has no service to send to: it goes through signal-cli-rest-api, a program you run yourself with a phone number registered to it. Kubedog doesn't install it.";
 const WHATSAPP_LINE: &str = "Needs a WhatsApp Business account at Meta and a message template approved by Meta (its words are fixed, only the names are filled in). Meta may charge per message.";
+const WHATSAPP_VALUES: &str = "Have Meta approve a template with this body, in the language chosen above. Kubedog fills in {{1}} the cluster's name for reports, {{2}} problem, solved or how many more, {{3}} what is wrong, {{4}} the likely cause and since when.";
+const WEBHOOK_TOKEN: &str = "the whole value of that header, as it is: nothing like \"Bearer \" is added";
 
 /// A place in the form, for its field and for what's wrong with it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -75,8 +69,8 @@ pub(super) fn fields(kind: ChannelKind) -> Vec<Field> {
         ChannelKind::Discord => vec![f(Slot::Address, "Webhook address", "https://discord.com/api/webhooks/...", true, posts)],
         ChannelKind::Webhook => vec![
             f(Slot::Address, "Address", "https://example.com/...", true, "kept in the keychain"),
-            f(Slot::Extra(X_HEADER), "Header name", "optional, like Authorization", false, "sent with a token"),
-            f(Slot::Token, "Header's token", "optional", false, "kept in the keychain"),
+            f(Slot::Extra(X_HEADER), "Header name", "optional, like Authorization", false, ""),
+            f(Slot::Token, "Header's value", "like Bearer abc123", false, "kept in the keychain"),
         ],
         ChannelKind::Email => vec![
             f(Slot::Server, "Mail server", "mail.example.com", true, ""),
@@ -87,7 +81,7 @@ pub(super) fn fields(kind: ChannelKind) -> Vec<Field> {
             f(Slot::Extra(X_USER), "User", "optional, if the server wants a login", false, ""),
             f(Slot::Password, "Password", "with a user", false, "kept in the keychain"),
         ],
-        ChannelKind::Telegram => vec![f(Slot::Token, "Bot token", "from BotFather", true, "kept in the keychain"), f(Slot::Extra(X_CHAT), "Chat id", "-1001234567890", true, "")],
+        ChannelKind::Telegram => vec![f(Slot::Token, "Bot token", "123456:ABC-DEF..., from BotFather", true, "kept in the keychain"), f(Slot::Extra(X_CHAT), "Chat id", "-1001234567890", true, "")],
         ChannelKind::WhatsApp => vec![
             f(Slot::Extra(X_PHONE_ID), "Phone number id", "Meta's id of the sending number", true, ""),
             f(Slot::Token, "Access token", "from Meta", true, "kept in the keychain"),
@@ -148,23 +142,36 @@ pub(super) fn needs_secret(ch: &Channel) -> bool {
     ch.kind != ChannelKind::Email || ch.extra.get(X_USER).is_some_and(|u| !u.trim().is_empty())
 }
 
-/// Is a secret read from the keychain enough for this channel (only a yes or no is kept of it)?
+/// Is a secret read from the keychain enough for this channel (only a yes or no is kept of it)? The same question
+/// `channels::dest` and `channels::mail_of` ask before sending.
 pub(super) fn secret_ok(ch: &Channel, s: &Secret) -> bool {
-    let header = ch.extra.get(X_HEADER).is_some_and(|h| !h.trim().is_empty());
-    match ch.kind {
-        ChannelKind::Telegram | ChannelKind::WhatsApp => !s.token.is_empty(),
-        ChannelKind::Email => !needs_secret(ch) || !s.password.is_empty(),
-        ChannelKind::Webhook => !s.address.is_empty() && (!header || !s.token.is_empty()),
-        _ => !s.address.is_empty(),
+    channels::secret_missing(ch, s).is_none()
+}
+
+/// What its secret is called, for "needs ... again".
+pub(super) fn secret_word(kind: ChannelKind) -> &'static str {
+    match kind {
+        ChannelKind::Telegram | ChannelKind::WhatsApp => "its token",
+        ChannelKind::Email => "its password",
+        _ => "its address",
     }
 }
 
-/// What has to be typed again when the keychain has nothing for a channel.
-pub(super) fn again_word(kind: ChannelKind) -> &'static str {
-    match kind {
-        ChannelKind::Telegram | ChannelKind::WhatsApp => "needs its token again",
-        ChannelKind::Email => "needs its password again",
-        _ => "needs its address again",
+/// What a channel needs typed again before it can send, as the list says it: "needs its address and who gets its
+/// messages again". From its settings (an imported channel comes without who gets the messages) and from what the
+/// one check of the keychain said (`has`; None: not known yet, taken as there). None: nothing.
+pub(super) fn needs_text(ch: &Channel, has: Option<bool>) -> Option<String> {
+    let mut parts = vec![];
+    if needs_secret(ch) && has == Some(false) {
+        parts.push(secret_word(ch.kind));
+    }
+    if let Some(m) = channels::settings_missing(ch) {
+        parts.push(m);
+    }
+    match parts.as_slice() {
+        [] => None,
+        [a] => Some(format!("needs {a} again")),
+        [a, b, ..] => Some(format!("needs {a} and {b} again")),
     }
 }
 
@@ -176,30 +183,22 @@ pub(super) enum RowState {
     Off,
     /// A kind Air-gapped doesn't send to: kept, sends nothing, only Remove.
     Paused,
-    /// Nothing in the keychain for it (after an import, or taken out by hand).
-    NoSecret,
+    /// Something has to be typed again (`needs_text`): nothing in the keychain for it, or who gets the messages
+    /// (after an import).
+    Needs,
 }
 
-/// The state of a row: paused before off before a missing secret. `has`: what the one check of the keychain said
+/// The state of a row: paused before off before what it needs. `has`: what the one check of the keychain said
 /// (None: not known yet, taken as there; a picture always says yes).
 pub(super) fn row_state(ch: &Channel, airgapped: bool, has: Option<bool>) -> RowState {
     if report::paused(ch.kind, airgapped) {
         RowState::Paused
     } else if !ch.on {
         RowState::Off
-    } else if needs_secret(ch) && has == Some(false) {
-        RowState::NoSecret
+    } else if needs_text(ch, has).is_some() {
+        RowState::Needs
     } else {
         RowState::Fine
-    }
-}
-
-/// Whether a channel goes to a cloud: what `check_address` said at Save, else by its kind.
-pub(super) fn cloud_of(ch: &Channel) -> bool {
-    match ch.extra.get(X_CLOUD).map(|s| s.as_str()) {
-        Some("yes") => true,
-        Some("no") => false,
-        _ => matches!(ch.kind, ChannelKind::Slack | ChannelKind::Teams | ChannelKind::Discord | ChannelKind::Telegram | ChannelKind::WhatsApp),
     }
 }
 
@@ -253,18 +252,6 @@ pub(super) fn new_id(taken: &[&str], now_nanos: u128, n: u64) -> String {
     }
 }
 
-/// Email's server: only a host's name (or 127.0.0.1), lowercase.
-pub(super) fn server_ok(s: &str) -> Result<String, String> {
-    let h = s.trim().to_lowercase();
-    if h.is_empty() {
-        return Err("Needed.".into());
-    }
-    if h.starts_with('.') || h.ends_with('.') || h.contains("..") || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-        return Err("Only the server's name, like mail.example.com.".into());
-    }
-    Ok(h)
-}
-
 /// The form as it's being filled. The typed secrets are only here, in memory, until Save puts them in the keychain;
 /// they're never put back in the field.
 #[derive(Clone, Default)]
@@ -309,8 +296,7 @@ impl Draft {
 
     /// To change a channel: everything but its secret, which isn't read.
     pub(super) fn of(ch: &Channel) -> Draft {
-        let mut extra = ch.extra.clone();
-        extra.remove(X_CLOUD);
+        let extra = ch.extra.clone();
         Draft {
             id: ch.id.clone(),
             kind: ch.kind,
@@ -380,11 +366,16 @@ pub(super) fn check(d: &Draft, id: &str, old: Option<&Channel>, had: bool, addre
     }
     let old = old.filter(|o| o.kind == d.kind);
     let kept = |o: &Channel| (o.host.clone(), cloud_of(o));
+    // The host is what `report::check_address` says, for every kind: what the secret is bound to and what
+    // `channels::dest` compares the kept address with.
     let host: Option<(String, bool)> = match d.kind {
-        ChannelKind::Telegram => Some((TELEGRAM_HOST.into(), true)),
-        ChannelKind::WhatsApp => Some((WHATSAPP_HOST.into(), true)),
-        ChannelKind::Email => match server_ok(&d.server) {
-            Ok(h) => Some((h, false)),
+        ChannelKind::Telegram | ChannelKind::WhatsApp => report::check_address(d.kind, "").ok(),
+        ChannelKind::Email if d.server.trim().is_empty() => {
+            errs.push((Slot::Server, "Needed.".into()));
+            None
+        }
+        ChannelKind::Email => match report::check_address(d.kind, &d.server) {
+            Ok(h) => Some(h),
             Err(e) => {
                 errs.push((Slot::Server, e));
                 None
@@ -424,8 +415,14 @@ pub(super) fn check(d: &Draft, id: &str, old: Option<&Channel>, had: bool, addre
                     errs.push((fl.slot, "STARTTLS or TLS from the start.".into()));
                 } else if (k == X_FROM || (k == X_TO && d.kind == ChannelKind::Email)) && v.split(',').any(|a| !a.trim().contains('@')) {
                     errs.push((fl.slot, "Mail addresses, separated by commas.".into()));
-                } else if k == X_HEADER && !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-                    errs.push((fl.slot, "Letters, digits and - only.".into()));
+                } else if k == X_HEADER && !v.is_empty() && !channels::header_name_ok(&v) {
+                    errs.push((fl.slot, "Letters, digits, - and _ only.".into()));
+                } else if k == X_PHONE_ID && !v.bytes().all(|b| b.is_ascii_digit()) {
+                    errs.push((fl.slot, "Digits only: Meta's id of the number, not the number.".into()));
+                } else if k == X_TEMPLATE && !v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+                    errs.push((fl.slot, "Lowercase letters, digits and _, as Meta names it.".into()));
+                } else if k == X_LANG && !v.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') {
+                    errs.push((fl.slot, "Like en_US.".into()));
                 }
                 if !v.is_empty() {
                     extra.insert(k.to_string(), v);
@@ -444,12 +441,22 @@ pub(super) fn check(d: &Draft, id: &str, old: Option<&Channel>, had: bool, addre
     if fresh && d.kind == ChannelKind::Webhook && extra.contains_key(X_HEADER) && d.token.trim().is_empty() {
         errs.push((Slot::Token, "Needed with a header name.".into()));
     }
+    // What's typed must be what a send takes (the same checks as `channels::dest`).
+    let token = d.token.trim();
+    if !token.is_empty() && !errs.iter().any(|x| x.0 == Slot::Token) {
+        match d.kind {
+            ChannelKind::Telegram if !channels::telegram_token_ok(token) => errs.push((Slot::Token, "That isn't a bot token: it looks like 123456:ABC-DEF...".into())),
+            ChannelKind::WhatsApp if !channels::bearer_ok(token) => errs.push((Slot::Token, "No spaces in it: only the token, without Bearer.".into())),
+            ChannelKind::Webhook if token.chars().any(|c| c.is_control()) => errs.push((Slot::Token, "One line, without control characters.".into())),
+            _ => {}
+        }
+    }
     if !errs.is_empty() {
         return Err(errs);
     }
-    let (host, cloud) = host.unwrap_or_default();
-    if !matches!(d.kind, ChannelKind::Email | ChannelKind::Telegram | ChannelKind::WhatsApp) {
-        extra.insert(X_CLOUD.into(), if cloud { "yes" } else { "no" }.into());
+    let (host, _) = host.unwrap_or_default();
+    if report::takes_shared_ca(d.kind) && d.extra.get(X_SHARED_CA).is_some_and(|v| v == "yes") {
+        extra.insert(X_SHARED_CA.into(), "yes".into());
     }
     let secret = Secret { address: d.typed(Slot::Address).to_string(), token: d.typed(Slot::Token).to_string(), password: d.password.clone() };
     let typed = secret != Secret::default();
@@ -495,15 +502,6 @@ impl KubedogApp {
         self.screenshot.is_none() && !self.demo
     }
 
-    /// Is Air-gapped on (a picture can make it up with KUBEDOG_SHOT_AIRGAPPED, which only `airgap_state` sees).
-    fn chan_airgapped(&mut self) -> bool {
-        if self.screenshot.is_some() {
-            self.airgap_state().1
-        } else {
-            self.airgapped()
-        }
-    }
-
     /// Whether the keychain has this channel's secret; a picture takes it as there.
     fn chan_has(&self, ch: &Channel) -> Option<bool> {
         if !self.chan_keychain() {
@@ -544,15 +542,15 @@ impl KubedogApp {
         }
     }
 
-    /// A cluster as the form shows it: its name for reports, else its name in Kubedog.
+    /// A cluster as the form shows it: its name for reports (one that can be used), else its name in Kubedog.
     fn chan_ctx_name(&self, ctx: &str) -> String {
-        self.prefs.report_names.get(ctx).cloned().unwrap_or_else(|| ctx_label(ctx))
+        report::short_name(&self.prefs.report_names, ctx).unwrap_or_else(|| ctx_label(ctx))
     }
 
     /// The Channels tab of the Ai Agent page.
     pub(super) fn channels_tab(&mut self, ui: &mut Ui) {
         self.chan_check_keychain();
-        let air = self.chan_airgapped();
+        let air = self.airgapped();
         let paused = self.prefs.channels.iter().filter(|c| report::paused(c.kind, air)).count();
         if air {
             let head = match paused {
@@ -616,17 +614,17 @@ impl KubedogApp {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let col = match state {
                                 RowState::Fine => SUCCESS(),
-                                RowState::NoSecret => WARNING(),
+                                RowState::Needs => WARNING(),
                                 _ => TEXT_PLACEHOLDER(),
                             };
                             let (r, _) = ui.allocate_exact_size(egui::vec2(u(12.0), u(14.0)), Sense::hover());
                             ui.painter().circle_filled(r.center(), u(4.5), col);
-                            ui.add(egui::Label::new(RichText::new(&ch.name).size(z(13.0)).color(if open { PRIMARY_TEXT() } else { TEXT_DEFAULT() })).truncate());
+                            ui.add(egui::Label::new(RichText::new(&ch.name).size(z(13.0)).color(if open { PRIMARY_TEXT() } else { TEXT_DEFAULT() })).truncate()).on_hover_text(&ch.name);
                         });
                         ui.label(RichText::new(ch.kind.label()).size(z(11.5)).color(TEXT_SUBTLE()));
                     });
                     cell(ui, w[1], |ui| {
-                        ui.add(egui::Label::new(RichText::new(goes_to(ch)).size(z(12.5)).color(TEXT_MUTED())).truncate());
+                        ui.add(egui::Label::new(RichText::new(goes_to(ch)).size(z(12.5)).color(TEXT_MUTED())).truncate()).on_hover_text(goes_to(ch));
                         if state != RowState::Paused {
                             match (ch.on, cloud_of(ch)) {
                                 (false, _) => pill(ui, "off", TEXT_PLACEHOLDER()),
@@ -645,7 +643,7 @@ impl KubedogApp {
                     cell(ui, w[4], |ui| {
                         let (t, col) = match state {
                             RowState::Paused => ("Paused: Air-gapped is on".to_string(), WARNING()),
-                            RowState::NoSecret => (again_word(ch.kind).to_string(), WARNING()),
+                            RowState::Needs => (needs_text(ch, self.chan_has(ch)).unwrap_or_default(), WARNING()),
                             _ if self.reports.busy.contains(&ch.id) => ("sending...".to_string(), TEXT_SUBTLE()),
                             _ => match last_text(self.reports.last.get(&ch.id), now) {
                                 (t, None) => (t, TEXT_PLACEHOLDER()),
@@ -661,11 +659,11 @@ impl KubedogApp {
                             remove = Some(ch.id.clone());
                         }
                     } else {
-                        let r = ui.add_enabled_ui(state != RowState::NoSecret && !self.reports.busy.contains(&ch.id), |ui| button(ui, "Try", false, false));
+                        let r = ui.add_enabled_ui(state != RowState::Needs && !self.reports.busy.contains(&ch.id), |ui| button(ui, "Try", false, false));
                         if r.inner {
                             try_it = Some(ch.id.clone());
                         }
-                        r.response.on_hover_text(if state == RowState::NoSecret { "Edit it first: it needs its address or key again." } else { "Sends one message about a made-up problem: deployment web in shop." });
+                        r.response.on_hover_text(if state == RowState::Needs { "Edit it first: something it needs has to be typed again." } else { "Sends one message about a made-up problem: deployment web in shop." });
                         if button(ui, "Edit", false, false) {
                             edit = Some(ch.clone());
                         }
@@ -788,6 +786,10 @@ impl KubedogApp {
         let mut remove = false;
         if let Some(o) = &old {
             pg::panel(ui, &format!("Change {}", o.name), o.kind.label());
+            if let Some(n) = needs_text(o, has.flatten()) {
+                said(ui, &format!("It {n}: type it below. A channel from a settings file comes without its secret and without who gets the messages."), WARNING());
+                ui.add_space(4.0);
+            }
         }
         if d.look {
             self.chan_look(ui, &d, &mut save, &mut close);
@@ -846,6 +848,12 @@ impl KubedogApp {
                         ui.label(RichText::new(note).size(z(11.5)).color(TEXT_PLACEHOLDER()));
                     }
                 });
+                if fl.slot == Slot::Token && d.kind == ChannelKind::Webhook {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(z(140.0));
+                        said(ui, WEBHOOK_TOKEN, TEXT_PLACEHOLDER());
+                    });
+                }
                 err(ui, fl.slot);
             }
             // Clusters: context names are kept; the form shows their names for reports.
@@ -874,7 +882,7 @@ impl KubedogApp {
                 }
             });
             err(ui, Slot::Clusters);
-            let unnamed: Vec<&str> = shown.iter().filter(|(c, _)| (d.all || d.ctxs.contains(c)) && !self.prefs.report_names.contains_key(c)).map(|(_, n)| n.as_str()).collect();
+            let unnamed: Vec<&str> = shown.iter().filter(|(c, _)| (d.all || d.ctxs.contains(c)) && report::short_name(&self.prefs.report_names, c).is_none()).map(|(_, n)| n.as_str()).collect();
             if !unnamed.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(z(140.0));
@@ -894,6 +902,20 @@ impl KubedogApp {
                 ui.label(RichText::new("messages an hour; more become one line \"4 more problems\"").size(z(11.5)).color(TEXT_PLACEHOLDER()));
             });
             err(ui, Slot::Cap);
+            if report::takes_shared_ca(d.kind) {
+                let n = self.prefs.authorities.matches("-----BEGIN CERTIFICATE-----").count();
+                let on = d.extra.get(X_SHARED_CA).is_some_and(|v| v == "yes");
+                row(ui, "Certificate", |ui| {
+                    if chip_button(ui, "This computer's authorities", !on) {
+                        d.extra.remove(X_SHARED_CA);
+                    }
+                    let r = ui.add_enabled_ui(n > 0 || on, |ui| chip_button(ui, &format!("The shared authorities ({n})"), on));
+                    if r.inner {
+                        d.extra.insert(X_SHARED_CA.to_string(), "yes".to_string());
+                    }
+                    r.response.on_hover_text("The shared certificate authorities of Settings > Special monitoring, for a server of your own signed by an authority of your own. For a web address only those are then trusted; for mail they're added to this computer's own.");
+                });
+            }
             row(ui, "Sends", |ui| {
                 if chip_button(ui, "On", d.on) {
                     d.on = true;
@@ -906,7 +928,17 @@ impl KubedogApp {
             said(ui, SENT_LINE, TEXT_SUBTLE());
             match d.kind {
                 ChannelKind::Signal => said(ui, SIGNAL_LINE, TEXT_MUTED()),
-                ChannelKind::WhatsApp => said(ui, WHATSAPP_LINE, TEXT_MUTED()),
+                ChannelKind::WhatsApp => {
+                    said(ui, WHATSAPP_LINE, TEXT_MUTED());
+                    ui.add_space(4.0);
+                    said(ui, WHATSAPP_VALUES, TEXT_MUTED());
+                    Frame::new().fill(BG_MUTED()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for l in channels::WHATSAPP_TEMPLATE.lines() {
+                            ui.add(egui::Label::new(RichText::new(l).monospace().size(z(12.0)).color(TEXT_DEFAULT())).wrap());
+                        }
+                    });
+                }
                 _ => {}
             }
             if old.is_some() && report::paused(d.kind, air) {
@@ -969,7 +1001,7 @@ impl KubedogApp {
     /// The exact message, before a new channel is saved for the first time.
     fn chan_look(&mut self, ui: &mut Ui, d: &Draft, save: &mut bool, back: &mut bool) {
         let pick = if d.all { self.active.iter().find(|c| self.watched(c).is_some()).or(self.active.first()).cloned() } else { d.ctxs.first().cloned() };
-        let label = pick.and_then(|c| self.prefs.report_names.get(&c).cloned()).unwrap_or_else(|| "(the cluster's name for reports)".into());
+        let label = pick.and_then(|c| report::short_name(&self.prefs.report_names, &c)).unwrap_or_else(|| "(the cluster's name for reports)".into());
         let lines = channels::lines(&report::made_up(&label, kube::now_secs()));
         pg::panel(ui, "This is what a message looks like", "");
         said(ui, &format!("Each problem is sent to {} like this, with its own names. Saving sends nothing; Try sends this one.", d.name.trim()), TEXT_SUBTLE());
@@ -1242,28 +1274,40 @@ mod tests {
 
     #[test]
     fn row_states() {
-        let mut s = ChannelKind::Signal;
-        let mut ch = Channel { kind: s, on: false, ..slack() };
-        // Paused before off before a missing secret.
+        let sig = [(X_NUMBER.to_string(), "+15550100".to_string()), (X_RECIPIENTS.to_string(), "+15550101".to_string())];
+        let mut ch = Channel { kind: ChannelKind::Signal, on: false, host: "127.0.0.1".into(), extra: sig.clone().into(), ..slack() };
+        // Paused before off before what it needs.
         assert_eq!(row_state(&ch, true, Some(false)), RowState::Paused);
         assert_eq!(row_state(&ch, false, Some(false)), RowState::Off);
         ch.on = true;
-        assert_eq!(row_state(&ch, false, Some(false)), RowState::NoSecret);
+        assert_eq!(row_state(&ch, false, Some(false)), RowState::Needs);
+        assert_eq!(needs_text(&ch, Some(false)).as_deref(), Some("needs its address again"));
         // Not known yet (or a picture): taken as there.
         assert_eq!(row_state(&ch, false, None), RowState::Fine);
         assert_eq!(row_state(&ch, false, Some(true)), RowState::Fine);
-        s = ChannelKind::Slack;
-        ch.kind = s;
+        // Imported: no recipients. Said without the keychain, and with it.
+        ch.extra.clear();
+        assert_eq!(needs_text(&ch, None).as_deref(), Some("needs the number that sends again"));
+        assert_eq!(needs_text(&ch, Some(false)).as_deref(), Some("needs its address and the number that sends again"));
+        ch.extra.insert(X_NUMBER.into(), "+15550100".into());
+        assert_eq!(needs_text(&ch, Some(true)).as_deref(), Some("needs who gets its messages again"));
+        assert_eq!(row_state(&ch, false, Some(true)), RowState::Needs);
+        ch.kind = ChannelKind::Slack;
         assert_eq!(row_state(&ch, true, Some(true)), RowState::Fine);
-        // Email without a login needs nothing from the keychain.
+        // Email without a login needs nothing from the keychain, but needs who it's from and for.
         let mut mail = Channel { kind: ChannelKind::Email, host: "mail.example.com".into(), ..slack() };
         assert!(!needs_secret(&mail));
+        assert_eq!(needs_text(&mail, Some(false)).as_deref(), Some("needs who it's from again"));
+        mail.extra.insert(X_FROM.into(), "kubedog@example.com".into());
+        mail.extra.insert(X_TO.into(), "ops@example.com".into());
         assert_eq!(row_state(&mail, false, Some(false)), RowState::Fine);
         mail.extra.insert(X_USER.into(), "kubedog".into());
         assert!(needs_secret(&mail));
-        assert_eq!(row_state(&mail, false, Some(false)), RowState::NoSecret);
-        assert_eq!(again_word(ChannelKind::Email), "needs its password again");
-        assert_eq!(again_word(ChannelKind::Slack), "needs its address again");
+        assert_eq!(row_state(&mail, false, Some(false)), RowState::Needs);
+        assert_eq!(needs_text(&mail, Some(false)).as_deref(), Some("needs its password again"));
+        // Telegram and WhatsApp from a file: their chat or numbers.
+        let tg = Channel { kind: ChannelKind::Telegram, host: report::TELEGRAM_HOST.into(), ..slack() };
+        assert_eq!(needs_text(&tg, Some(true)).as_deref(), Some("needs the chat's id again"));
     }
 
     #[test]
@@ -1271,12 +1315,23 @@ mod tests {
         let s = |a: &str, t: &str, p: &str| Secret { address: a.into(), token: t.into(), password: p.into() };
         assert!(secret_ok(&slack(), &s("https://hooks.slack.com/services/T/B/x", "", "")));
         assert!(!secret_ok(&slack(), &s("", "t", "")));
-        let tg = Channel { kind: ChannelKind::Telegram, ..slack() };
-        assert!(secret_ok(&tg, &s("", "t", "")) && !secret_ok(&tg, &s("a", "", "")));
-        let mut wh = Channel { kind: ChannelKind::Webhook, ..slack() };
+        // Kept for another host: not enough, as for a send.
+        assert!(!secret_ok(&slack(), &s("https://example.com/services/T/B/x", "", "")));
+        let tg = Channel { kind: ChannelKind::Telegram, host: report::TELEGRAM_HOST.into(), ..slack() };
+        assert!(secret_ok(&tg, &s("", "123:abc", "")) && !secret_ok(&tg, &s("a", "", "")));
+        // Telegram's token has its shape, as a send wants it.
+        assert!(!secret_ok(&tg, &s("", "not a token", "")));
+        let mut wh = Channel { kind: ChannelKind::Webhook, host: "example.com".into(), ..slack() };
         assert!(secret_ok(&wh, &s("https://example.com/x", "", "")));
         wh.extra.insert(X_HEADER.into(), "Authorization".into());
-        assert!(!secret_ok(&wh, &s("https://example.com/x", "", "")) && secret_ok(&wh, &s("https://example.com/x", "t", "")));
+        assert!(!secret_ok(&wh, &s("https://example.com/x", "", "")) && secret_ok(&wh, &s("https://example.com/x", "Bearer t", "")));
+        // The same answer as a send's own check, for every kind.
+        for k in ChannelKind::ALL {
+            let c = Channel { kind: k, ..slack() };
+            for x in [s("", "", ""), s("https://hooks.slack.com/services/T/B/x", "123:abc", "pw")] {
+                assert_eq!(secret_ok(&c, &x), channels::secret_missing(&c, &x).is_none(), "{k:?}");
+            }
+        }
     }
 
     #[test]
@@ -1288,9 +1343,8 @@ mod tests {
         assert!(cloud_of(&ch));
         let mm = Channel { kind: ChannelKind::Mattermost, host: "chat.example.com".into(), ..slack() };
         assert!(!cloud_of(&mm));
-        let mut own = mm.clone();
-        own.extra.insert(X_CLOUD.into(), "yes".into());
-        assert!(cloud_of(&own));
+        // The road is the host's: a Webhook to a cloud's host goes as a cloud.
+        assert!(cloud_of(&Channel { kind: ChannelKind::Webhook, host: "discord.com".into(), ..slack() }));
         let mut mail = Channel { kind: ChannelKind::Email, host: "mail.example.com".into(), ..slack() };
         assert_eq!(goes_to(&mail), "mail.example.com");
         mail.extra.insert(X_PORT.into(), "587".into());
@@ -1348,9 +1402,9 @@ mod tests {
 
     #[test]
     fn changing_a_channel() {
-        let old = Channel { extra: [(X_CLOUD.to_string(), "yes".to_string())].into(), ..slack() };
+        let old = slack();
         let mut d = Draft::of(&old);
-        assert!(d.address.is_empty() && !d.extra.contains_key(X_CLOUD));
+        assert!(d.address.is_empty());
         // Nothing typed, the keychain has it: kept as it is, nothing to the keychain.
         let s = check(&d, "c1", Some(&old), true, None).unwrap();
         assert!(!s.typed && s.merge && s.forget.is_none());
@@ -1368,7 +1422,13 @@ mod tests {
         let s = check(&d, "c1", Some(&mm), true, Some(Ok(("chat2.example.com".into(), false)))).unwrap();
         assert_eq!(s.forget.as_deref(), Some("chat.example.com"));
         assert!(!s.merge);
-        assert_eq!(s.ch.extra.get(X_CLOUD).map(|s| s.as_str()), Some("no"));
+        // The shared authorities only when ticked, and only for a kind that goes to a server of your own.
+        d.extra.insert(X_SHARED_CA.into(), "yes".into());
+        let s = check(&d, "c1", Some(&mm), true, Some(Ok(("chat2.example.com".into(), false)))).unwrap();
+        assert_eq!(s.ch.extra.get(X_SHARED_CA).map(|s| s.as_str()), Some("yes"));
+        let mut d = Draft::of(&old);
+        d.extra.insert(X_SHARED_CA.into(), "yes".into());
+        assert!(!check(&d, "c1", Some(&old), true, None).unwrap().ch.extra.contains_key(X_SHARED_CA));
     }
 
     #[test]
@@ -1386,7 +1446,6 @@ mod tests {
         let s = check(&d, "c2", None, false, None).unwrap();
         assert_eq!((s.ch.host.as_str(), s.typed), ("mail.example.com", false));
         assert_eq!(s.ch.extra.get(X_TLS).map(|s| s.as_str()), Some("starttls"));
-        assert!(!s.ch.extra.contains_key(X_CLOUD));
         // A login wants its password.
         d.extra.insert(X_USER.into(), "kubedog".into());
         assert_eq!(check(&d, "c2", None, false, None).unwrap_err(), vec![(Slot::Password, "Needed with a user.".to_string())]);
@@ -1406,8 +1465,16 @@ mod tests {
         let mut d = Draft::of(&old);
         d.extra.insert(X_PORT.into(), "99999".into());
         assert!(check(&d, "c2", Some(&old), true, None).unwrap_err().iter().any(|x| x.0 == Slot::Extra(X_PORT)));
-        assert_eq!(server_ok("127.0.0.1"), Ok("127.0.0.1".into()));
-        assert!(server_ok("ops@mail.example.com").is_err() && server_ok("mail.example.com:25").is_err() && server_ok("").is_err());
+        // The server's name is checked by report::check_address, as for every kind.
+        for bad in ["ops@mail.example.com", "mail.example.com:25", ""] {
+            let mut d = Draft::of(&old);
+            d.server = bad.into();
+            assert!(check(&d, "c2", Some(&old), true, None).unwrap_err().iter().any(|x| x.0 == Slot::Server), "{bad}");
+        }
+        let mut d = Draft::of(&old);
+        d.server = "127.0.0.1".into();
+        d.password = "pw".into();
+        assert_eq!(check(&d, "c2", Some(&old), true, None).unwrap().ch.host, "127.0.0.1");
     }
 
     #[test]
@@ -1416,9 +1483,11 @@ mod tests {
         d.name = "ops".into();
         d.extra.insert(X_CHAT.into(), "-100123".into());
         assert_eq!(check(&d, "c3", None, false, None).unwrap_err(), vec![(Slot::Token, "Needed.".to_string())]);
+        d.token = "abc".into();
+        assert_eq!(check(&d, "c3", None, false, None).unwrap_err()[0].0, Slot::Token);
         d.token = "123:abc".into();
         let s = check(&d, "c3", None, false, None).unwrap();
-        assert_eq!((s.ch.host.as_str(), s.secret.token.as_str()), (TELEGRAM_HOST, "123:abc"));
+        assert_eq!((s.ch.host.as_str(), s.secret.token.as_str()), (report::TELEGRAM_HOST, "123:abc"));
         assert!(!s.ch.json().to_string().contains("123:abc"));
         let mut d = Draft::new(ChannelKind::WhatsApp);
         d.name = "ops".into();

@@ -158,9 +158,9 @@ The short version is in the [README](../README.md). This is the whole list.
     workloads, nodes and volumes with Kubedog's own rules, from lists that are read anyway, and opens a case for
     what stays broken. If you let it, AI investigates new cases by itself, at most a few an hour; then facts go
     out without asking each time.
-  - At the top: what is ("2 open cases"), which clusters are watched and how many messages went out today. Then a
-    row per open cluster: the switch, the last look, its open cases, the channels it reports to, and its **name in
-    reports** (see below).
+  - At the top: what is ("2 open cases"), which clusters are watched and how many messages went out in the last
+    24 hours. Then a row per open cluster: the switch, the last look, its open cases, the channels it reports to,
+    and its **name in reports** (see below).
   - *Cases:* a card per case, with where it was reported and when, or why it wasn't, and **Send again**.
   - *What it did:* every step, newest first: began watching, opened a case, AI investigated, sent, not sent (and
     why), held back, solved. Chips to show only some of them, the last 500 lines, and **Copy as text**.
@@ -181,17 +181,25 @@ The short version is in the [README](../README.md). This is the whole list.
     - The address (whoever has a Slack webhook's address can post), tokens and mail passwords go in the system's
       keychain, bound to the host they were typed for, and are forgotten when it changes. They're never shown
       again. Addresses are checked per kind (Slack's must be on hooks.slack.com, Discord's on discord.com) and may
-      hold no user name or password. HTTPS only, certificates always checked (your own authorities can be added),
-      no redirects; plain `http://` only to 127.0.0.1 (a Signal bridge on this computer). A known cloud is
-      reached the way this computer reaches the internet (a proxy from the environment); a server of your own is
-      asked directly.
+      hold no user name or password. HTTPS only, certificates always checked, no redirects; plain `http://` only to
+      127.0.0.1 (a Signal bridge on this computer). A server of your own (Mattermost, Webhook, Signal's bridge,
+      Email) can be checked against the shared certificate authorities of Settings, when its form says so: for a
+      web address only those are then trusted (as for Grafana), for mail they're added to this computer's own. A
+      known cloud is reached the way this computer reaches the internet (a proxy from the environment); a server of
+      your own is asked directly. Each try waits at most 15 seconds, a Signal bridge 60 (it can start Java for every
+      message).
+    - A webhook's token is the whole value of its header, as typed (nothing like "Bearer " is added). A Telegram
+      token looks like `123456:ABC-DEF…`. The WhatsApp form shows the template's text to have Meta approve.
+    - A channel from a settings file comes without its secret and without who gets the messages; its row says
+      what it needs again ("needs its address and who gets its messages again") and it sends nothing until then.
   - *When a message goes:* when Kubedog has named a likely cause, or a minute after the case opened, whichever is
     first ("no clear cause yet"). Not for what was broken already when watching began. "Solved" only for a case
     that was reported. Nothing is sent in a screenshot or with demo data.
   - *What a message holds*, the same few lines in every channel's own shape:
     `Kubedog · shop-prod · problem` / `Deployment web in shop: 0/3 pods ready` / `Likely cause: it runs out of
-    memory` / `Since 10:31 · seen by Kubedog's own rules`, and later `… · solved`, "is fine again, after 34
-    minutes". The cluster goes by the short name you type for it on the page, never by its context's name (which
+    memory` / `Since 10:31 UTC · seen by Kubedog's own rules`, and later `… · solved`, "is fine again, after 34
+    minutes", or `… · 4 more problems`, "More than 10 messages this hour". Times are in UTC, as everywhere in
+    Kubedog, and say so. The cluster goes by the short name you type for it on the page, never by its context's name (which
     can hold its address and your account); until a cluster has one, nothing is sent for it and the page says so.
     The kind, namespace and name of what's broken go as they are, to whoever reads that channel: the stand-ins for
     names from Settings > AI don't apply. The cause is one of Kubedog's own fixed sentences; one that would carry
@@ -287,7 +295,8 @@ The short version is in the [README](../README.md). This is the whole list.
   so it isn't asked again. It is never in the settings, and a settings file doesn't carry it or say that it's kept.
 - **Shared certificate authorities** (Settings > Special monitoring): an authority of your own that signs several
   servers is added once and kept for all of Kubedog. Each Grafana and each Proxmox uses it when "Also trust the
-  shared certificate authorities" is ticked in its settings; nothing else does. When adding a certificate for one
+  shared certificate authorities" is ticked in its settings, and an Ai Agent channel to a server of your own when its
+  form picks them; nothing else does. When adding a certificate for one
   server, "Trust for all of Kubedog (shared)" puts it there straight away. They travel in a settings file (they are
   certificates, not secrets). A login is asked for again when what its server trusts changes.
 - **Postgres (CloudNativePG):**

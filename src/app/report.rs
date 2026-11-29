@@ -1,9 +1,6 @@
 //! Reporting: turns a case of the Ai-health-agent into a short message and is the only thing that sends one
 //! (`report_send`). What a channel is, when a case is reported, and the keychain entries of channels.
 //! No drawing here.
-// The Channels tab (chanform.rs) and the case cards (agentpage.rs) use the rest (check_address, report_try,
-// report_again, keep_secret, the X_* keys...); take this out once they do.
-#![allow(dead_code)]
 
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
@@ -35,8 +32,20 @@ pub(super) const X_TEMPLATE: &str = "template";
 pub(super) const X_LANG: &str = "lang";
 /// Webhook: the name of a header that carries a token (the token itself is in the keychain), e.g. "Authorization".
 pub(super) const X_HEADER: &str = "header";
+/// Mattermost, Webhook, Signal's bridge, Email: "yes" when the server's certificate is also checked against the shared
+/// certificate authorities of Settings (as Grafana's "Also trust the shared certificate authorities"). Off unless ticked.
+pub(super) const X_SHARED_CA: &str = "shared_ca";
 /// What is about people, not settings: left out of the settings file.
 pub(super) const PERSONAL: [&str; 6] = [X_FROM, X_TO, X_USER, X_NUMBER, X_RECIPIENTS, X_CHAT];
+/// What is a setting, not about people: the only keys that travel in the settings file (backup.rs).
+pub(super) const NOT_PERSONAL: [&str; 7] = [X_PORT, X_TLS, X_PHONE_ID, X_TEMPLATE, X_LANG, X_HEADER, X_SHARED_CA];
+
+/// The fixed hosts of the kinds that take a token, not an address: their secret is kept for this host.
+pub(super) const TELEGRAM_HOST: &str = "api.telegram.org";
+pub(super) const WHATSAPP_HOST: &str = "graph.facebook.com";
+
+/// The longest name for reports.
+pub(super) const NAME_MAX: usize = 32;
 
 /// The kinds of channels, in the order they are offered.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -202,6 +211,8 @@ pub(super) struct Message {
     /// When the problem began (seconds), and now.
     pub(super) since: i64,
     pub(super) now: i64,
+    /// The channel's limit an hour, for the line of an `Event::More` ("More than 10 messages this hour"); 0 otherwise.
+    pub(super) cap: u32,
 }
 
 /// A step of the agent, for the page's log ("What it did").
@@ -267,6 +278,13 @@ pub(super) struct Reports {
     pub(super) asked: HashSet<(u64, String, bool)>,
     /// Per channel id: what a message without a case was about (a try, "4 more problems"), for the log line of its answer.
     pub(super) about: HashMap<String, (String, String)>,
+    /// Tests only: what `report_send` would have sent (channel, message, authorities), in place of the thread. A test
+    /// without it panics there, so no test can reach the keychain or the network.
+    #[cfg(test)]
+    pub(super) fake: Option<std::sync::Arc<std::sync::Mutex<Vec<(Channel, Message, String)>>>>,
+    /// Tests only: the answer the fake gives (Ok when None).
+    #[cfg(test)]
+    pub(super) answer: Option<(Result<(), String>, Option<u64>)>,
 }
 
 /// The longest a send waits for a `Retry-After` by itself before trying again; a longer wait is kept for later.
@@ -323,12 +341,31 @@ pub(super) fn due(first: i64, cause: &str, now: i64, reported: bool) -> bool {
     !reported && (named(cause) || now - first >= DEADLINE)
 }
 
-/// The short name typed for a cluster for reports, when there is one that can be used: a few words, without
-/// what an address or an account has in it (`@`, `:`, `/`). Never the context's own name in its place.
+/// A name for reports, as typed (on the Ai Agent page) or as kept (prefs.json, a settings file): the name to keep,
+/// or why it can't be one. Short, only ASCII letters, digits, `-`, `_` and `.`, so no address or account name (`@`,
+/// `:`, `/`) can be in it. Empty means: no name. The one check, for typing and for sending.
+pub(super) fn name_ok(t: &str) -> Result<String, String> {
+    let t = t.trim();
+    if t.is_empty() {
+        return Ok(String::new());
+    }
+    if t.chars().count() > NAME_MAX {
+        return Err(format!("At most {NAME_MAX} letters."));
+    }
+    if t.contains('@') || t.contains(':') {
+        return Err("No @ or : in it: it must not be an address or an account.".into());
+    }
+    if !t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+        return Err("Only letters, digits, - _ and . please.".into());
+    }
+    Ok(t.to_string())
+}
+
+/// The short name typed for a cluster for reports, when there is one that can be used (`name_ok`, then `scrub`).
+/// Never the context's own name in its place.
 pub(super) fn short_name(names: &HashMap<String, String>, ctx: &str) -> Option<String> {
-    let n = names.get(ctx)?.trim();
-    let ok = !n.is_empty() && n.chars().count() <= 40 && !n.chars().any(|c| matches!(c, '@' | ':' | '/' | '\\') || c.is_control());
-    ok.then(|| aifacts::scrub(n)).filter(|s| !s.trim().is_empty())
+    let n = name_ok(names.get(ctx)?).ok().filter(|n| !n.is_empty())?;
+    Some(aifacts::scrub(&n)).filter(|s| !s.trim().is_empty())
 }
 
 /// The message about a case, or None when the cluster has no short name for reports in `names` (context -> name).
@@ -338,13 +375,13 @@ pub(super) fn short_name(names: &HashMap<String, String>, ctx: &str) -> Option<S
 pub(super) fn message(names: &HashMap<String, String>, ctx: &str, event: Event, kind: Kind, ns: &str, name: &str, state: &str, cause: &str, since: i64, now: i64) -> Option<Message> {
     let ctx_label = short_name(names, ctx)?;
     let cause = if named(cause) { detect::safe_cause(cause.trim()) } else { companion::NO_CAUSE.to_string() };
-    Some(Message { ctx_label, event, kind: kind.singular().to_string(), ns: aifacts::scrub(ns), name: aifacts::scrub(name), state: aifacts::scrub(state), cause: aifacts::scrub(&cause), since, now })
+    Some(Message { ctx_label, event, kind: kind.singular().to_string(), ns: aifacts::scrub(ns), name: aifacts::scrub(name), state: aifacts::scrub(state), cause: aifacts::scrub(&cause), since, now, cap: 0 })
 }
 
 /// The one line for problems held back over the hour's limit: "Kubedog · shop-prod · 4 more problems".
 /// `ctx_label` is a short name already (from a message that was held).
-pub(super) fn more(ctx_label: &str, n: usize, since: i64, now: i64) -> Message {
-    Message { ctx_label: ctx_label.into(), event: Event::More(n), kind: String::new(), ns: String::new(), name: String::new(), state: String::new(), cause: String::new(), since, now }
+pub(super) fn more(ctx_label: &str, n: usize, since: i64, now: i64, cap: u32) -> Message {
+    Message { ctx_label: ctx_label.into(), event: Event::More(n), kind: String::new(), ns: String::new(), name: String::new(), state: String::new(), cause: String::new(), since, now, cap }
 }
 
 /// The state line of a "solved" message: "is fine again, after 34 minutes".
@@ -355,7 +392,7 @@ pub(super) fn fine_again(first: i64, gone: i64) -> String {
 /// The made-up problem of "Try it" and of the look at the message before the first save: deployment web in shop,
 /// 0/3 pods ready, it runs out of memory, since 7 minutes. `ctx_label` is what the person sees as the cluster's name.
 pub(super) fn made_up(ctx_label: &str, now: i64) -> Message {
-    Message { ctx_label: ctx_label.into(), event: Event::Problem, kind: "deployment".into(), ns: "shop".into(), name: "web".into(), state: "0/3 pods ready".into(), cause: "It runs out of memory".into(), since: now - 420, now }
+    Message { ctx_label: ctx_label.into(), event: Event::Problem, kind: "deployment".into(), ns: "shop".into(), name: "web".into(), state: "0/3 pods ready".into(), cause: "It runs out of memory".into(), since: now - 420, now, cap: 0 }
 }
 
 /// Teams' Workflows addresses (Power Automate): hosts under logic.azure.com or api.powerplatform.com.
@@ -366,7 +403,25 @@ fn teams_host(h: &str) -> bool {
 /// A host of a cloud service (reached through the proxy of the environment), not a server of your own.
 pub(super) fn cloud_host(h: &str) -> bool {
     let h = h.to_lowercase();
-    matches!(h.as_str(), "hooks.slack.com" | "discord.com" | "discordapp.com" | "api.telegram.org" | "graph.facebook.com") || teams_host(&h)
+    matches!(h.as_str(), "hooks.slack.com" | "discord.com" | "discordapp.com" | TELEGRAM_HOST | WHATSAPP_HOST) || teams_host(&h)
+}
+
+/// The road of a channel, decided once from what it keeps (`host`): a cloud (the environment's proxy, this computer's
+/// own certificate authorities) or a server of your own (directly). The list, `dest` and `report_send` all ask this.
+pub(super) fn cloud_of(ch: &Channel) -> bool {
+    matches!(ch.kind, ChannelKind::Telegram | ChannelKind::WhatsApp) || cloud_host(&ch.host)
+}
+
+/// The certificate authorities a channel's server is checked against besides (mail) or instead of (web) this
+/// computer's own: the shared ones of Settings, only for a server of your own whose channel ticks `X_SHARED_CA`.
+pub(super) fn authorities_for(ch: &Channel, shared: &str) -> String {
+    let ticked = ch.extra.get(X_SHARED_CA).map(|v| v == "yes").unwrap_or(false);
+    if ticked && !cloud_of(ch) { shared.to_string() } else { String::new() }
+}
+
+/// The kinds that may tick `X_SHARED_CA`: those that go to a server of your own.
+pub(super) fn takes_shared_ca(kind: ChannelKind) -> bool {
+    matches!(kind, ChannelKind::Mattermost | ChannelKind::Webhook | ChannelKind::Signal | ChannelKind::Email)
 }
 
 /// A typed address checked for its kind: the host it goes to, and whether that is a cloud (reached through the
@@ -378,11 +433,11 @@ pub(super) fn check_address(kind: ChannelKind, text: &str) -> Result<(String, bo
     let t = text.trim();
     match kind {
         ChannelKind::Telegram | ChannelKind::WhatsApp => {
-            let host = if kind == ChannelKind::Telegram { "api.telegram.org" } else { "graph.facebook.com" };
+            let host = if kind == ChannelKind::Telegram { TELEGRAM_HOST } else { WHATSAPP_HOST };
             return if t.is_empty() { Ok((host.into(), true)) } else { Err(format!("{} takes no address: its token goes in the keychain.", kind.label())) };
         }
         ChannelKind::Email => {
-            let ok = !t.is_empty() && t.len() <= 253 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && !t.starts_with(['.', '-']) && !t.ends_with(['.', '-']);
+            let ok = !t.is_empty() && t.len() <= 253 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && !t.starts_with(['.', '-']) && !t.ends_with(['.', '-']) && !t.contains("..");
             if !ok {
                 return Err("Type the mail server's name alone, without https://, a port or a user.".into());
             }
@@ -544,7 +599,7 @@ pub(super) fn decide_solved(f: &Facts, chans: &[Channel], names: &HashMap<String
         } else if waiting(rep, &ch.id, now) {
             out.push(Do::Skip(Some(ch.id.clone()), "The channel asked to wait a while.".into()));
         } else if !under_cap(rep.sent.entry(ch.id.clone()).or_default(), now, ch.cap) {
-            out.push(Do::Skip(Some(ch.id.clone()), format!("Held back: more than {} this hour.", face::many(ch.cap as i64, "message"))));
+            out.push(Do::Skip(Some(ch.id.clone()), format!("Over the hour's limit of {}.", face::many(ch.cap as i64, "message"))));
         } else {
             out.push(Do::Send(ch.clone(), msg.clone()));
         }
@@ -577,7 +632,7 @@ pub(super) fn mores(rep: &mut Reports, chans: &[Channel], now: i64, air: bool) -
         if let Some(t) = rep.held.get_mut(&ch.id) {
             *t = t.saturating_sub(n);
         }
-        out.push((ch.clone(), more(&key.1, n, since, now)));
+        out.push((ch.clone(), more(&key.1, n, since, now, ch.cap)));
     }
     out
 }
@@ -643,7 +698,7 @@ fn deliver(ch: &Channel, msg: &Message, read: impl FnOnce() -> Result<Option<Sec
 /// first that doesn't go.
 fn post_all(bodies: &[Value], post: impl Fn(&Value) -> Result<(), channels::Fail>, mut sleep: impl FnMut(u64), secret: &Secret) -> (Result<(), String>, Option<u64>) {
     if bodies.is_empty() {
-        return (Err("This kind of channel can't send yet.".into()), None);
+        return (Err("There's nothing to send to: it needs who gets its messages.".into()), None);
     }
     for b in bodies {
         let r = retrying(|| post(b), &mut sleep, secret);
@@ -663,17 +718,26 @@ pub(super) fn secret_name(id: &str, host: &str) -> String {
 
 /// Puts a channel's secret in the keychain.
 pub(super) fn keep_secret(id: &str, host: &str, s: &Secret) -> Result<(), String> {
+    if cfg!(test) {
+        return Err("Tests don't use the keychain.".into());
+    }
     let e = keyring::Entry::new("kubedog", &secret_name(id, host)).map_err(|e| format!("The system's keychain: {e}"))?;
     ai::keep_in(&e, &s.to_text())
 }
 
 /// A channel's secret, when there is one for that host.
 pub(super) fn read_secret(id: &str, host: &str) -> Result<Option<Secret>, String> {
+    if cfg!(test) {
+        return Err("Tests don't use the keychain.".into());
+    }
     Ok(ai::read_entry(&secret_name(id, host), "It")?.map(|t| Secret::from_text(&t)))
 }
 
 /// Takes a channel's secret out of the keychain; true when there was one. Only that name: there is no older one.
 pub(super) fn forget_secret(id: &str, host: &str) -> bool {
+    if cfg!(test) {
+        return false;
+    }
     ai::forget_entry(&secret_name(id, host))
 }
 
@@ -706,17 +770,19 @@ impl KubedogApp {
     }
 
     /// Carries out what was decided for a case: sends, holds (counted, and in the log), and says what wasn't sent.
-    fn report_do(&mut self, f: &Facts, dos: Vec<Do>) {
+    /// `solved`: about its "solved" message (the log line's note says so).
+    fn report_do(&mut self, f: &Facts, dos: Vec<Do>, solved: bool) {
         let now = kube::now_secs();
+        let tag = if solved { "solved" } else { "" };
         for d in dos {
             match d {
                 Do::Send(ch, msg) => self.report_send(&ch, msg, Some(f.id)),
                 Do::Hold(ch, label) => {
                     hold(&mut self.reports, &ch.id, &label, now);
-                    let note = if waiting(&self.reports, &ch.id, now) { "The channel asked to wait a while.".to_string() } else { format!("Held back: more than {} this hour.", face::many(ch.cap as i64, "message")) };
+                    let note = if waiting(&self.reports, &ch.id, now) { "the channel asked to wait a while".to_string() } else { format!("more than {} this hour", face::many(ch.cap as i64, "message")) };
                     self.agent_log(Line { at: now, ctx: f.ctx.clone(), step: Step::Held, about: about_of(f), note, channel: Some(ch.id), case: Some(f.id) });
                 }
-                Do::Skip(ch, why) => self.agent_log(Line { at: now, ctx: f.ctx.clone(), step: Step::NotSent(why), about: about_of(f), note: String::new(), channel: ch, case: Some(f.id) }),
+                Do::Skip(ch, why) => self.agent_log(Line { at: now, ctx: f.ctx.clone(), step: Step::NotSent(why), about: about_of(f), note: tag.into(), channel: ch, case: Some(f.id) }),
             }
         }
     }
@@ -730,7 +796,7 @@ impl KubedogApp {
         let Some(f) = self.companion.cases.iter().find(|c| c.id == case).map(facts) else { return };
         let (now, air) = (kube::now_secs(), self.airgapped());
         let dos = decide_problem(&f, &self.prefs.channels, &self.prefs.report_names, &mut self.reports, now, air, false);
-        self.report_do(&f, dos);
+        self.report_do(&f, dos, false);
     }
 
     /// Every frame (from `companion_tick`, before anything else there): cases whose `DEADLINE` passed, held
@@ -765,7 +831,7 @@ impl KubedogApp {
         }
         let (now, air) = (kube::now_secs(), self.airgapped());
         let dos = decide_solved(&f, &self.prefs.channels, &self.prefs.report_names, &mut self.reports, &got, now, air);
-        self.report_do(&f, dos);
+        self.report_do(&f, dos, true);
     }
 
     /// The answer of a send (`Msg::Reported`): put on the case (`Case::sent` / `Case::solved_sent`), in the log
@@ -790,13 +856,15 @@ impl KubedogApp {
         let (ctx, about) = what.or_else(|| self.reports.about.remove(&channel)).unwrap_or_default();
         // A problem the channel asked to wait long for is held, to go with the next "more problems" line.
         let label = short_name(&self.prefs.report_names, &ctx);
+        // One line per channel per message. The note says "solved" for a "solved" message, nothing for a problem.
+        let tag = if solved { "solved" } else { "" }.to_string();
         let (step, note) = match (&result, retry_after, label) {
-            (Ok(()), _, _) => (Step::Sent, if solved { "solved" } else if case.is_some() { "problem" } else { "" }.to_string()),
+            (Ok(()), _, _) => (Step::Sent, tag),
             (Err(_), Some(w), Some(l)) if w > MAX_WAIT && case.is_some() && !solved => {
                 hold(&mut self.reports, &channel, &l, now);
-                (Step::Held, "The channel asked to wait a while.".to_string())
+                (Step::Held, "the channel asked to wait a while".to_string())
             }
-            (Err(why), _, _) => (Step::NotSent(why.clone()), if solved { "solved" } else if case.is_some() { "problem" } else { "" }.to_string()),
+            (Err(why), _, _) => (Step::NotSent(why.clone()), tag),
         };
         self.agent_log(Line { at: now, ctx, step, about, note, channel: Some(channel), case });
         // Solved while its problem was on its way: now it can be told.
@@ -816,7 +884,7 @@ impl KubedogApp {
         let Some(f) = self.companion.cases.iter().find(|c| c.id == case).map(facts) else { return };
         let (now, air) = (kube::now_secs(), self.airgapped());
         let dos = decide_problem(&f, &self.prefs.channels, &self.prefs.report_names, &mut self.reports, now, air, true);
-        self.report_do(&f, dos);
+        self.report_do(&f, dos, false);
     }
 
     /// The only way out: nothing with the Incident Room off (`power_off("incident")`), in a picture or the demo;
@@ -842,8 +910,17 @@ impl KubedogApp {
         }
         self.reports.sent.entry(ch.id.clone()).or_default().push_back(now);
         self.reports.busy.insert(ch.id.clone());
-        let ca = if cloud_host(&ch.host) { String::new() } else { self.prefs.authorities.clone() };
+        let ca = authorities_for(ch, &self.prefs.authorities);
         let ch = ch.clone();
+        // Tests never reach the keychain or the network: they hand in what the thread would answer.
+        #[cfg(test)]
+        {
+            let fake = self.reports.fake.clone().expect("a test reached report_send without Reports::fake: it would read the keychain and post");
+            fake.lock().unwrap().push((ch.clone(), msg.clone(), ca));
+            let (result, retry_after) = self.reports.answer.clone().unwrap_or((Ok(()), None));
+            return self.on_reported(ch.id.clone(), case, solved, result, retry_after);
+        }
+        #[cfg(not(test))]
         self.spawn(move |_| {
             let (result, retry_after) = deliver(&ch, &msg, || read_secret(&ch.id, &ch.host), &ca, channels::post, channels::send_mail, |s| std::thread::sleep(Duration::from_secs(s)));
             Msg::Reported { channel: ch.id.clone(), case, solved, result, retry_after }
@@ -993,7 +1070,7 @@ mod tests {
         // An hour later: one line for all four.
         let m = mores(&mut rep, &chans, now + 3600, false);
         assert_eq!(m.len(), 1);
-        assert_eq!(m[0].1, more("shop-prod", 4, now, now + 3600));
+        assert_eq!(m[0].1, more("shop-prod", 4, now, now + 3600, 10));
         assert_eq!(m[0].1.event, Event::More(4));
         assert!(rep.held_by.is_empty() && rep.held.get("a").copied().unwrap_or(0) == 0);
         assert!(mores(&mut rep, &chans, now + 3700, false).is_empty());
@@ -1018,7 +1095,7 @@ mod tests {
         let ctx = "admin@shop-prod.192.0.2.10:6443";
         let m = message(&n, ctx, Event::Problem, Kind::Deployments, "shop", "web", "0/3 pods ready", "It runs out of memory", 100, 200).unwrap();
         // Nothing but the fixed fields, as they are.
-        assert_eq!(m, Message { ctx_label: "shop-prod".into(), event: Event::Problem, kind: "deployment".into(), ns: "shop".into(), name: "web".into(), state: "0/3 pods ready".into(), cause: "It runs out of memory".into(), since: 100, now: 200 });
+        assert_eq!(m, Message { ctx_label: "shop-prod".into(), event: Event::Problem, kind: "deployment".into(), ns: "shop".into(), name: "web".into(), state: "0/3 pods ready".into(), cause: "It runs out of memory".into(), since: 100, now: 200, cap: 0 });
         // The cluster is its short name, never the context's name or a part of it.
         let all = format!("{m:?}");
         assert!(!all.contains('@') && !all.contains("192.0.2.10") && !all.contains("admin"));
@@ -1298,6 +1375,155 @@ mod tests {
             // Try says why.
             assert!(a.reports.last.get("a").map(|l| l.1.is_err()).unwrap_or(false));
         }
+    }
+
+    /// A test app that may "send" (no picture, no demo, the Incident Room on), with a fake in place of the keychain
+    /// and the network: what would have gone is in the list it gives back.
+    fn sending_app() -> (KubedogApp, std::sync::Arc<std::sync::Mutex<Vec<(Channel, Message, String)>>>) {
+        let mut a = app();
+        a.screenshot = None;
+        a.demo = false;
+        a.prefs.airgapped = false;
+        let fake = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        a.reports.fake = Some(fake.clone());
+        assert!(!a.reports_quiet());
+        (a, fake)
+    }
+
+    const CTX: &str = "admin@shop-prod.192.0.2.10:6443";
+
+    fn real_case(id: u64, name: &str, cause: &str, ago: i64) -> companion::Case {
+        let sel = Selected { ctx: CTX.into(), kind: Kind::Deployments, ns: "shop".into(), name: name.into() };
+        companion::Case::for_test(id, sel, Tone::Danger, "0/3 pods ready", cause, kube::now_secs() - ago, false)
+    }
+
+    fn whats(a: &KubedogApp) -> Vec<String> {
+        a.companion.log.iter().map(|l| agentpage::what(l, &|id| agentpage::chan_label(&a.prefs.channels, id))).collect()
+    }
+
+    #[test]
+    fn a_real_case_is_reported_once_and_solved() {
+        let (mut a, fake) = sending_app();
+        // Its cause isn't named and the minute isn't over: nothing yet.
+        a.companion.cases.push(real_case(7, "web", "", 10));
+        a.report_case(7);
+        a.report_tick();
+        assert!(fake.lock().unwrap().is_empty());
+        // The minute is over: sent once, with "no clear cause yet", the short name and never the context's name.
+        a.companion.cases[0].first = kube::now_secs() - DEADLINE - 1;
+        a.report_tick();
+        a.report_tick();
+        a.report_case(7);
+        {
+            let f = fake.lock().unwrap();
+            assert_eq!(f.len(), 1);
+            let (ch, m, ca) = &f[0];
+            assert_eq!((ch.id.as_str(), m.ctx_label.as_str(), m.cause.as_str(), m.event, ca.as_str()), ("a", "shop-prod", companion::NO_CAUSE, Event::Problem, ""));
+            assert!(!format!("{m:?}").contains("192.0.2.10") && !format!("{m:?}").contains("admin"));
+        }
+        assert_eq!(a.companion.cases[0].sent.len(), 1);
+        let l = a.companion.log.back().unwrap();
+        assert_eq!((&l.step, l.channel.as_deref(), l.case, l.note.as_str()), (&Step::Sent, Some("a"), Some(7), ""));
+        assert_eq!(whats(&a).last().unwrap(), "Sent to #ops (Slack)");
+        // Solved: "solved" to where the problem went, once.
+        a.companion.cases[0].gone = Some(kube::now_secs());
+        a.report_solved(7);
+        a.report_solved(7);
+        {
+            let f = fake.lock().unwrap();
+            assert_eq!(f.len(), 2);
+            assert_eq!(f[1].1.event, Event::Solved);
+        }
+        assert_eq!(a.companion.cases[0].solved_sent.len(), 1);
+        assert_eq!(whats(&a).last().unwrap(), "Sent \"solved\" to #ops (Slack)");
+        // The card says both, per channel.
+        let c = &a.companion.cases[0];
+        let f = agentpage::CaseFacts { old: false, first: c.first, cause: &c.cause, gone: true, sent: &c.sent, solved_sent: &c.solved_sent, named: true, wanted: 1, held: false };
+        assert!(agentpage::case_lines(&f, kube::now_secs(), &|id| format!("#{id}"), &|_| "now".into())[0].1.starts_with("Sent to #a: problem now, solved now"));
+    }
+
+    #[test]
+    fn a_named_cause_goes_at_once_and_old_ones_never() {
+        let (mut a, fake) = sending_app();
+        a.companion.cases.push(real_case(1, "web", "It runs out of memory", 5));
+        let mut old = real_case(2, "db", "It runs out of memory", 500);
+        old.old = true;
+        a.companion.cases.push(old);
+        a.report_case(1);
+        a.report_case(2);
+        a.report_tick();
+        let f = fake.lock().unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].1.name.as_str(), f[0].1.cause.as_str()), ("web", "It runs out of memory"));
+    }
+
+    #[test]
+    fn nothing_leaves_without_a_name_or_when_paused() {
+        let (mut a, fake) = sending_app();
+        // A name from prefs.json or a file that can't be one counts as none.
+        a.prefs.report_names.insert(CTX.into(), "admin@shop-prod".into());
+        a.companion.cases.push(real_case(1, "web", "It runs out of memory", 5));
+        a.report_case(1);
+        assert!(fake.lock().unwrap().is_empty());
+        assert_eq!(a.companion.log.back().map(|l| l.step.clone()), Some(Step::NotSent("Give this cluster a name for reports.".into())));
+        // Air-gapped pauses a Signal channel: the gate refuses before anything leaves.
+        let (mut a, fake) = sending_app();
+        a.prefs.channels = vec![Channel { kind: ChannelKind::Signal, host: "127.0.0.1".into(), ..chan("s") }];
+        a.prefs.airgapped = true;
+        a.companion.cases.push(real_case(1, "web", "It runs out of memory", 5));
+        a.report_case(1);
+        let ch = a.prefs.channels[0].clone();
+        a.report_send(&ch, made_up("shop-prod", kube::now_secs()), None);
+        assert!(fake.lock().unwrap().is_empty());
+        assert!(whats(&a).iter().all(|w| w.starts_with("Not sent to #ops (Signal)")), "{:?}", whats(&a));
+        assert!(whats(&a).iter().any(|w| w.ends_with("Paused: Air-gapped is on")));
+    }
+
+    #[test]
+    fn over_the_limit_held_then_one_line() {
+        let (mut a, fake) = sending_app();
+        a.prefs.channels[0].cap = 1;
+        a.companion.cases.push(real_case(1, "web", "It runs out of memory", 5));
+        a.companion.cases.push(real_case(2, "api", "It runs out of memory", 5));
+        a.report_case(1);
+        a.report_case(2);
+        assert_eq!(fake.lock().unwrap().len(), 1);
+        let l = a.companion.log.back().unwrap();
+        assert_eq!((&l.step, l.case, l.channel.as_deref()), (&Step::Held, Some(2), Some("a")));
+        assert_eq!(whats(&a).last().unwrap(), "Held back for #ops (Slack): more than 1 message this hour");
+        // An hour later: one line, which names the limit.
+        for t in a.reports.sent.values_mut().flat_map(|q| q.iter_mut()) {
+            *t -= 3600;
+        }
+        a.report_tick();
+        let f = fake.lock().unwrap();
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[1].1.event, f[1].1.cap), (Event::More(1), 1));
+        assert_eq!(channels::lines(&f[1].1)[1], "More than 1 message this hour, so the rest are in Kubedog > Ai Agent");
+    }
+
+    #[test]
+    fn a_failed_send_is_one_line_per_channel() {
+        let (mut a, fake) = sending_app();
+        a.prefs.channels.push(chan("b"));
+        a.reports.answer = Some((Err("Nothing answers at that address.".into()), None));
+        a.companion.cases.push(real_case(1, "web", "It runs out of memory", 5));
+        a.report_case(1);
+        assert_eq!(fake.lock().unwrap().len(), 2);
+        let notsent: Vec<&Line> = a.companion.log.iter().filter(|l| matches!(l.step, Step::NotSent(_))).collect();
+        assert_eq!(notsent.iter().map(|l| l.channel.as_deref()).collect::<Vec<_>>(), vec![Some("a"), Some("b")]);
+        assert_eq!(whats(&a).last().unwrap(), "Not sent to #ops (Slack): Nothing answers at that address");
+        // Shared authorities only for a server of your own that ticks them.
+        let (mut a, fake) = sending_app();
+        a.prefs.authorities = "PEM".into();
+        let mut mm = Channel { kind: ChannelKind::Mattermost, host: "chat.example.com".into(), ..chan("m") };
+        a.report_send(&mm, made_up("shop-prod", 1), None);
+        mm.extra.insert(X_SHARED_CA.into(), "yes".into());
+        a.report_send(&mm, made_up("shop-prod", 1), None);
+        let mut sl = chan("a");
+        sl.extra.insert(X_SHARED_CA.into(), "yes".into());
+        a.report_send(&sl, made_up("shop-prod", 1), None);
+        assert_eq!(fake.lock().unwrap().iter().map(|x| x.2.clone()).collect::<Vec<_>>(), vec!["", "PEM", ""]);
     }
 
     #[test]

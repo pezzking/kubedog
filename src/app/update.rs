@@ -197,14 +197,14 @@ impl KubedogApp {
         })
     }
 
-    /// Kubedog itself asks the internet for nothing.
+    /// Kubedog itself asks the internet for nothing. In a picture, as KUBEDOG_SHOT_AIRGAPPED makes it up (`airgap_state`).
     pub(super) fn airgapped(&mut self) -> bool {
-        self.airgap_forced() || self.prefs.airgapped
+        self.airgap_state().1
     }
 
     /// For Settings (and the Ai Agent's Channels tab: use `.1` to show what's paused): by the installation, switched
-    /// on, and switched on by itself. A screenshot can make it up (KUBEDOG_SHOT_AIRGAPPED=on|auto|forced); `airgapped()`
-    /// is what decides sending, and nothing is sent in a screenshot anyway.
+    /// on, and switched on by itself. A screenshot can make it up (KUBEDOG_SHOT_AIRGAPPED=on|auto|forced), and
+    /// `airgapped()` follows it there; nothing is sent in a screenshot anyway.
     pub(super) fn airgap_state(&mut self) -> (bool, bool, bool) {
         let forced = self.airgap_forced();
         if self.screenshot.is_some() {

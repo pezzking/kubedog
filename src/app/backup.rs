@@ -111,7 +111,7 @@ pub(super) fn import_into(now: &Prefs, file: &Value, exists: &dyn Fn(&str) -> bo
 
 /// The keys of a channel's `extra` that travel in the file: settings, not people. A list of what may go rather than
 /// of what may not, so a key added later stays on this computer until it's put here.
-const EXTRA_OUT: [&str; 6] = [report::X_PORT, report::X_TLS, report::X_PHONE_ID, report::X_TEMPLATE, report::X_LANG, report::X_HEADER];
+const EXTRA_OUT: [&str; 7] = report::NOT_PERSONAL;
 
 /// Only the host (and port) of what may have been typed as a whole address: no scheme, login, path or query.
 fn bare_host(h: &str) -> String {

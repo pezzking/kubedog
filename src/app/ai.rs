@@ -530,11 +530,12 @@ fn agent(url: &str, cloud: bool) -> ureq::Agent {
     b.build().new_agent()
 }
 
-/// For reports (`report.rs`, `channels.rs`): an agent with a short time (15 seconds), https only (plain http only to
-/// 127.0.0.1), no redirects, certificates always checked against this computer's list or,
-/// with `ca` (PEM), against those; the proxy of the environment only for a cloud. With `http_status_as_error(false)`
-/// a 3xx comes back as a normal answer: only a 2xx counts as sent.
-pub(super) fn report_agent(url: &str, cloud: bool, ca: &str) -> Result<ureq::Agent, String> {
+/// For reports (`report.rs`, `channels.rs`): an agent with a short time (`secs`, 15 for most, longer for a slow bridge),
+/// https only (plain http only to 127.0.0.1), no redirects, certificates always checked against this computer's list
+/// or, with `ca` (PEM), against those only, as for Grafana: ureq 3.5 takes either the platform's verifier or a list of
+/// its own, not both; the proxy of the environment only for a cloud. With `http_status_as_error(false)` a 3xx comes
+/// back as a normal answer: only a 2xx counts as sent.
+pub(super) fn report_agent(url: &str, cloud: bool, ca: &str, secs: u64) -> Result<ureq::Agent, String> {
     let h = host_of(url);
     // Plain http only to 127.0.0.1 itself: not other loopback addresses, not ::1, not "localhost".
     let local = h == "127.0.0.1";
@@ -553,7 +554,7 @@ pub(super) fn report_agent(url: &str, cloud: bool, ca: &str) -> Result<ureq::Age
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(8)))
-        .timeout_global(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(secs.clamp(5, 120))))
         .user_agent("Kubedog")
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots).build());
     if !cloud {
@@ -1974,10 +1975,10 @@ mod tests {
     fn report_addresses() {
         // Building an agent reaches nothing: only the address is checked.
         for ok in ["https://hooks.example.com/x", "http://127.0.0.1:8080/hook", "https://127.0.0.1/x", "https://[::1]/x"] {
-            assert!(report_agent(ok, false, "").is_ok(), "{ok}");
+            assert!(report_agent(ok, false, "", 15).is_ok(), "{ok}");
         }
         for bad in ["http://hooks.example.com/x", "http://127.0.0.2:8080/x", "http://[::1]:8080/x", "http://localhost:8080/x", "http://192.0.2.7/x", "ftp://127.0.0.1/x", ""] {
-            assert!(report_agent(bad, false, "").is_err(), "{bad}");
+            assert!(report_agent(bad, false, "", 15).is_err(), "{bad}");
         }
     }
 
