@@ -58,7 +58,7 @@ pub static DARK: Palette = Palette {
     text_placeholder: c(0x697281),
     success: c(0x4cb782),
     fresh: c(0xfff200),
-    young: c(0xf5d94a),
+    young: c(0xdfc04a),
     warning: c(0xe9b306),
     danger: c(0xeb5757), // estimated
     info: c(0xa78bfa),   // violet, estimated

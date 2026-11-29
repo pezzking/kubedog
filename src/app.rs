@@ -4905,6 +4905,11 @@ impl KubedogApp {
                                 let dim = c.text == "-" || (col == "Ready" && c.tone == Tone::Muted);
                                 let color = if dim { TEXT_SUBTLE() } else { tone_color(c.tone) };
                                 let l = ui.add(egui::Label::new(RichText::new(&c.text).color(color).size(z(14.0))).truncate().selectable(false));
+                                // An age still in seconds is what's happening right now: bold. The fonts have no bold
+                                // of their own, so the same text is drawn once more, a hair to the right.
+                                if c.tone == Tone::Fresh && !dim {
+                                    ui.painter().text(l.rect.left_top() + egui::vec2(u(0.7), 0.0), egui::Align2::LEFT_TOP, &c.text, FontId::proportional(z(14.0)), color);
+                                }
                                 // Why a pod failed, or restarted, in full.
                                 if kind == Kind::Pods && l.hovered() && ((col == "Status" && c.tone == Tone::Danger) || (col == "Last Restart Reason" && c.text != "-")) {
                                     let o = self.lists.get(&Self::list_key(ctx, kind)).and_then(|x| x.items.iter().find(|o| o["metadata"]["name"].as_str() == Some(&r.name) && o["metadata"]["namespace"].as_str() == Some(&r.ns)));
