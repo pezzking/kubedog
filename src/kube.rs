@@ -264,13 +264,6 @@ impl Kubectl {
         }
     }
 
-    pub fn kubeconfig_label(&self) -> String {
-        match &self.kubeconfig {
-            Some(k) => k.clone(),
-            None => "~/.kube/config".to_string(),
-        }
-    }
-
     pub fn command(&self, args: &[String]) -> Option<Command> {
         if let Some(w) = &self.wsl {
             return Some(Self::in_wsl(w, &w.kubectl, args));
@@ -492,6 +485,7 @@ pub enum Msg {
     /// problems" line or a try), what it was (the "solved" message, a try, or "more problems": the cluster's short
     /// name, how many, since when), the seconds the channel asked to wait, and whether it went to only some of its
     /// recipients (`partly`).
+    #[cfg_attr(test, allow(dead_code))]
     Reported {
         channel: String,
         case: Option<u64>,

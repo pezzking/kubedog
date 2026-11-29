@@ -282,7 +282,7 @@ impl KubedogApp {
                 continue;
             }
             let items = |n: usize| r[n]["items"].as_array().cloned().unwrap_or_default();
-            let mut events = |f: &mut Facts, mut v: Vec<Value>| {
+            let events = |f: &mut Facts, mut v: Vec<Value>| {
                 v.sort_by_key(|e| std::cmp::Reverse(text(&e["lastTimestamp"]).max(text(&e["eventTime"]))));
                 for e in v.iter().take(25) {
                     f.add(Class::State, format!("Event {} {} on {} {} ({} times, last {}): {}", text(&e["type"]), text(&e["reason"]), text(&e["involvedObject"]["kind"]), text(&e["involvedObject"]["name"]), e["count"].as_i64().unwrap_or(1), text(&e["lastTimestamp"]), truncate(e["message"].as_str().unwrap_or(""), 300)), None);

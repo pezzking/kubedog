@@ -63,7 +63,6 @@ pub(super) struct Room {
     pub hunt: loghunt::Hunt,
     pub conn: connect::Conn,
     pub cmp: compare::Cmp,
-    pub find: String,
 }
 
 /// What matters in an object, as short texts. Never a secret's value.

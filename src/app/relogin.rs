@@ -91,7 +91,7 @@ fn why(stderr: &str) -> String {
     if stderr.contains("unknown flag: --web") {
         return "This oc is too old for the sign-in in a browser. A newer oc knows it; or log in the way you usually do and press Refresh.".into();
     }
-    let line = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("oc gave no reason");
+    let line = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("oc gave no reason");
     truncate(line.trim_start_matches("error: "), 220)
 }
 
@@ -286,7 +286,7 @@ impl KubedogApp {
             }
             ui.add_space(2.0);
             let has = |f: fn(&Offer) -> bool| offers.iter().any(|(_, o)| f(o));
-            let mut say = |ui: &mut Ui, t: &str| {
+            let say = |ui: &mut Ui, t: &str| {
                 ui.add(egui::Label::new(RichText::new(t).color(TEXT_MUTED()).size(z(12.5))).wrap());
             };
             if has(|o| matches!(o, Offer::Web(_))) {

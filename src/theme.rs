@@ -153,7 +153,6 @@ pub static ACCENTS: [Accent; 7] = [
 #[derive(Clone, Copy)]
 pub struct Tint {
     pub primary: Color32,
-    pub primary_disabled: Color32,
     pub primary_text: Color32,
     /// Selected text.
     pub selection: Color32,
@@ -178,7 +177,6 @@ impl Accent {
         Tint {
             primary,
             primary_text,
-            primary_disabled: mix(pal.bg_default, primary, 0.34),
             selection: mix(pal.bg_default, primary, 0.40),
             picked_bg: mix(pal.bg_card, primary, if pal.dark { 0.16 } else { 0.11 }),
         }
@@ -265,7 +263,7 @@ macro_rules! tints {
 }
 
 tints! {
-    PRIMARY => primary, PRIMARY_DISABLED => primary_disabled, PRIMARY_TEXT => primary_text, PICKED_BG => picked_bg,
+    PRIMARY => primary, PRIMARY_TEXT => primary_text, PICKED_BG => picked_bg,
 }
 
 pub fn tone_color(t: crate::resources::Tone) -> Color32 {

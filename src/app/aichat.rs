@@ -1233,7 +1233,7 @@ mod tests {
     fn enter_sends() {
         let ctx = egui::Context::default();
         let mut text = String::from("why");
-        let mut frame = |events: Vec<egui::Event>, text: &mut String| {
+        let frame = |events: Vec<egui::Event>, text: &mut String| {
             let mut sent = false;
             let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))), ..Default::default() }, |ui| {
                 sent = question_box(ui, text, "");

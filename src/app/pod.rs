@@ -16,7 +16,7 @@ pub(super) enum Ask {
     List(String),
     Open(String),
     Df(String),
-    Changed(Vec<String>),
+    Changed,
     /// Routes of the namespace (for a context).
     Routes(String),
 }
@@ -275,7 +275,7 @@ impl KubedogApp {
                     }
                 }
             }
-            Ask::Changed(_) => {
+            Ask::Changed => {
                 if let Ok(t) = result {
                     for (k, t) in podplace::parse_changed(t) {
                         self.pod.changed.insert(k, t);

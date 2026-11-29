@@ -162,7 +162,6 @@ struct ListState {
     items: Vec<Value>,
     rows: Vec<Row>,
     fetched: Option<Instant>,
-    note: Option<String>,
 }
 
 #[derive(Clone)]
@@ -266,7 +265,6 @@ struct LogState {
 #[derive(Clone)]
 struct LogLine {
     text: String,
-    err: bool,
     level: Level,
 }
 
@@ -274,7 +272,7 @@ impl LogLine {
     fn new(raw: String, err: bool) -> Self {
         let text = logparse::strip_ansi(&raw);
         let level = if err { Level::Error } else { logparse::level_of(logparse::split_prefixes(&text).1) };
-        LogLine { text, err, level }
+        LogLine { text, level }
     }
 }
 
@@ -1925,31 +1923,6 @@ impl KubedogApp {
         }
     }
 
-    fn toggle_context(&mut self, name: &str) {
-        if let Some(i) = self.active.iter().position(|n| n == name) {
-            if self.active.len() > 1 {
-                self.active.remove(i);
-            }
-        } else {
-            self.active.push(name.to_string());
-            // A cluster added to the open ones starts as Settings says, as when connecting.
-            if !self.demo && starts_unlocked(&self.prefs, name) {
-                self.unlocked.insert(name.to_string());
-            }
-        }
-        if let Some(s) = &self.selected {
-            if !self.active.contains(&s.ctx) {
-                self.close_detail();
-            }
-        }
-        self.split_keep_clusters();
-        if self.screenshot.is_none() {
-            self.prefs.contexts = self.active.clone();
-            self.save();
-        }
-        self.refresh_current(false);
-    }
-
     // ---------------- demo data (no kubectl on this computer) ----------------
 
     /// Show the sample cluster (asked for on the start page when kubectl is missing).
@@ -2014,7 +1987,7 @@ impl KubedogApp {
             let rows = items.iter().map(|o| make_row(kind, o)).collect();
             self.lists.insert(
                 Self::list_key("demo-cluster", kind),
-                ListState { gen: 1, loading: false, error: None, items, rows, fetched: Some(Instant::now()), note: None },
+                ListState { gen: 1, loading: false, error: None, items, rows, fetched: Some(Instant::now()) },
             );
         }
         self.namespaces.insert("demo-cluster".into(), vec!["default".into(), "kube-system".into(), "shop".into()]);
@@ -2040,7 +2013,7 @@ fn padlock(p: &egui::Painter, c: egui::Pos2, h: f32, locked: bool, colour: Color
     p.add(egui::Shape::line(l, Stroke::new((h * 0.13).max(1.2), colour)));
 }
 
-/// A small round icon button: a soft disc on hover, the glyph in the accent colour.
+// A small round icon button: a soft disc on hover, the glyph in the accent colour.
 thread_local! {
     /// Icon buttons drawn as buttons, with a frame (the Controls column of a list).
     static FRAMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3437,14 +3410,7 @@ fn empty_box(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
     add(&mut child);
 }
 
-/// Open Terminal.app with kubectl pointed at a context (the overview's ">_" button).
 // ---------------- UI ----------------
-
-fn section_label(ui: &mut Ui, text: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(text).size(z(11.0)).color(TEXT_PLACEHOLDER()).strong());
-    ui.add_space(2.0);
-}
 
 /// A list row's name: the one place a click opens it (the rest of the row is for ticking and its menu).
 pub(crate) fn name_link(ui: &mut Ui, name: &str) -> egui::Response {
@@ -4059,24 +4025,6 @@ impl KubedogApp {
         }
     }
 
-    fn count_for(&self, k: Kind) -> Option<usize> {
-        let mut total = 0;
-        let mut any = false;
-        for c in &self.active {
-            if let Some(l) = self.lists.get(&Self::list_key(c, k)) {
-                if l.fetched.is_some() && l.error.is_none() {
-                    any = true;
-                    total += l
-                        .rows
-                        .iter()
-                        .filter(|r| !k.namespaced() || self.ns_ok(&r.ns))
-                        .count();
-                }
-            }
-        }
-        any.then_some(total)
-    }
-
     /// The bar above a list: namespace chip, filter box, "● N kind" and refresh.
     /// The namespace menu with several clusters open: each cluster as a heading (pick it to see
     /// only that cluster), its namespaces under it. Returns whether to close.
@@ -4655,7 +4603,7 @@ impl KubedogApp {
         }
         // As wide as its buttons (or its name, if that's wider).
         let controls_w = (n_controls as f32 * 30.0 + 6.0).max(z(72.0));
-        for (i, h) in headers.iter().enumerate().filter(|(_, h)| **h == "Controls") {
+        for (i, _) in headers.iter().enumerate().filter(|(_, h)| **h == "Controls") {
             base[i] = controls_w;
             want[i] = controls_w;
         }

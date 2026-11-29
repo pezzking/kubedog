@@ -568,7 +568,7 @@ impl KubedogApp {
         let mut args: Vec<String> = ["--context", &sel.ctx, "-n", &sel.ns, "get", kind].iter().map(|x| x.to_string()).collect();
         args.extend(names.clone());
         args.extend(["--show-managed-fields", "--ignore-not-found", "--no-headers", "-o", "custom-columns=K:.kind,N:.metadata.name,T:.metadata.managedFields[*].time"].map(String::from));
-        self.pod_ask(pod::Ask::Changed(names), move |k| k.run(&args));
+        self.pod_ask(pod::Ask::Changed, move |k| k.run(&args));
     }
 
     pub(super) fn pod_what_if(&mut self, ui: &mut Ui, sel: &Selected, o: &Value) {

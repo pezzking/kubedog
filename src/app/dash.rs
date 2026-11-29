@@ -293,7 +293,7 @@ impl KubedogApp {
         let n_nodes = if refused { self.pod_nodes(&gone).len().min(24) } else { sorted.len() };
         let rows = n_nodes.div_ceil(columns_for(room, u(190.0), gap, n_nodes)).max(1);
         let h = (rows as f32 * (node_h + gap) - gap).max(u(152.0));
-        let mut draw_ring = |ui: &mut Ui| {
+        let draw_ring = |ui: &mut Ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(if side { ring_w } else { ui.available_width() }, if side { h } else { u(152.0) }), Sense::hover());
             ui.painter().rect_filled(r, CornerRadius::same(8), BG_CARD());
             ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, BORDER_SUBTLE()), egui::StrokeKind::Inside);

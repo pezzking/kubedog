@@ -94,7 +94,6 @@ pub(super) struct Powers {
     pub bad_only: bool,
     /// Slow kinds were asked for.
     pub slow: bool,
-    pub tab: usize,
     /// OpenShift: the tab, and the platform's own namespaces too.
     pub os_tab: usize,
     pub os_system: bool,

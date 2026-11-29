@@ -3,9 +3,9 @@
 use super::*;
 
 enum Hit {
-    Page(View, String),
+    Page(View),
     Object(Selected),
-    Custom(crds::CustomSel, String),
+    Custom(crds::CustomSel),
 }
 
 impl KubedogApp {
@@ -56,7 +56,7 @@ impl KubedogApp {
         pages.extend(self.crds.iter().enumerate().map(|(i, k)| (View::Custom(i as u32), format!("{} ({})", k.kind, k.group))));
         for (v, label) in pages {
             if let Some(s) = score(&label) {
-                out.push((s, Hit::Page(v, label.clone()), label, "page".into()));
+                out.push((s, Hit::Page(v), label, "page".into()));
             }
         }
         // Objects.
@@ -75,7 +75,7 @@ impl KubedogApp {
                         if let Some(s) = score(name) {
                             let ns = o["metadata"]["namespace"].as_str().unwrap_or("").to_string();
                             let sub = format!("{kind}{}", if ns.is_empty() { String::new() } else { format!(" · {ns}") });
-                            out.push((s + 3, Hit::Custom(crds::CustomSel { ctx: c.clone(), idx: i, ns, name: name.to_string() }, kind.clone()), name.to_string(), sub));
+                            out.push((s + 3, Hit::Custom(crds::CustomSel { ctx: c.clone(), idx: i, ns, name: name.to_string() }), name.to_string(), sub));
                         }
                     }
                 } else if let Some(kind) = kind_from_key(key).filter(|k| *k != Kind::Events) {
@@ -95,7 +95,7 @@ impl KubedogApp {
             .map(|(_, h, name, sub)| {
                 let sub = match (&h, multi) {
                     (Hit::Object(s), true) => format!("{sub} · {}", ctx_label(&s.ctx)),
-                    (Hit::Custom(s, _), true) => format!("{sub} · {}", ctx_label(&s.ctx)),
+                    (Hit::Custom(s), true) => format!("{sub} · {}", ctx_label(&s.ctx)),
                     _ => sub,
                 };
                 (h, name, sub)
@@ -159,10 +159,10 @@ impl KubedogApp {
         if let Some(i) = chosen {
             keep = false;
             match hits.into_iter().nth(i).map(|h| h.0) {
-                Some(Hit::Page(View::Custom(c), _)) => self.open_custom(c),
-                Some(Hit::Page(v, _)) => self.navigate(v, None),
+                Some(Hit::Page(View::Custom(c))) => self.open_custom(c),
+                Some(Hit::Page(v)) => self.navigate(v, None),
                 Some(Hit::Object(s)) => self.navigate(View::Resource(s.kind), Some(s)),
-                Some(Hit::Custom(s, _)) => {
+                Some(Hit::Custom(s)) => {
                     let i = s.idx;
                     self.open_custom(i);
                     self.custom_tab = 0;

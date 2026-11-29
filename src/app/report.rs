@@ -312,6 +312,7 @@ pub(super) enum Sending {
 
 impl Sending {
     /// As `Msg::Reported` carries it (kube.rs can't name this type): solved, try, more.
+    #[cfg_attr(test, allow(dead_code))]
     pub(super) fn parts(&self) -> (bool, bool, Option<(String, usize, i64)>) {
         match self {
             Sending::Problem => (false, false, None),
