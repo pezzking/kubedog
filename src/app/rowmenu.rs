@@ -21,6 +21,8 @@ pub(super) enum RowDo {
     Copy(String, &'static str),
     /// Everything that's ticked.
     Many(Verb),
+    /// The ticked pods' logs or shells on one page.
+    Split(split::SplitKind),
 }
 
 /// The workload a pod belongs to, for restarting it: a deployment through its replica set, a stateful set or a daemon set.
@@ -93,6 +95,14 @@ impl KubedogApp {
                 };
                 if item(ui, &t, *v == Verb::Delete) {
                     put(RowDo::Many(*v));
+                }
+            }
+            if sel.kind == Kind::Pods {
+                if item(ui, &format!("Logs of all {picked}"), false) {
+                    put(RowDo::Split(split::SplitKind::Logs));
+                }
+                if item(ui, &format!("Shells in all {picked}…{lock}"), false) {
+                    put(RowDo::Split(split::SplitKind::Shells));
                 }
             }
             ui.separator();
@@ -215,6 +225,7 @@ impl KubedogApp {
                 self.select(s);
             }
             RowDo::Shell(s, c) => self.open_shell(&s, &c),
+            RowDo::Split(k) => self.open_split(k),
             RowDo::PortForward(s) => {
                 let ports = self.object_of(&s).map(|o| ports_of(s.kind, &o)).unwrap_or_default();
                 let remote = ports.first().map(|p| p.to_string()).unwrap_or_default();

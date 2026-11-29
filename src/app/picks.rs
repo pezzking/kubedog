@@ -433,7 +433,7 @@ impl KubedogApp {
     /// What the list that's open is of, when its rows can be ticked.
     pub(super) fn pick_what(&self) -> Option<What> {
         match self.view {
-            View::Resource(k) if self.selected.is_none() && !verbs(k).is_empty() => Some(What::Kind(k)),
+            View::Resource(k) if self.selected.is_none() && !verbs(k).is_empty() && !(k == Kind::Pods && self.split.is_some()) => Some(What::Kind(k)),
             View::Custom(i) if self.custom_sel.is_none() => self.crds.get(i as usize).map(|k| What::Custom(k.key.clone())),
             _ => None,
         }
@@ -571,6 +571,7 @@ impl KubedogApp {
         let mut act: Option<(Verb, String)> = None;
         let (mut copy, mut clear) = (false, false);
         let mut want: Option<&str> = None;
+        let mut split: Option<split::SplitKind> = None;
         egui::Panel::bottom("picks").exact_size(u(46.0)).frame(Frame::new().fill(BG_CARD()).inner_margin(Margin::symmetric(22, 8)).stroke(Stroke::new(1.0, BORDER_DEFAULT()))).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(RichText::new(format!("{} selected", plural(n, &noun))).size(z(14.0)).strong().color(TEXT_DEFAULT()));
@@ -592,6 +593,18 @@ impl KubedogApp {
                         if button(ui, &t, verb == Verb::Restart, verb == Verb::Delete) {
                             act = Some((verb, c.clone()));
                         }
+                    }
+                }
+                // Logs and shells of 2 to 4 pods on one page.
+                if what == What::Kind(Kind::Pods) && n > 1 {
+                    let locked = ctxs.iter().any(|c| !self.unlocked.contains(c));
+                    let far = if n > split::MOST { format!("At most {} pods side by side", split::MOST) } else { String::new() };
+                    if ui.add(egui::Button::new(RichText::new("Logs").size(z(13.0)))).on_hover_text(if far.is_empty() { format!("The logs of these {n} pods side by side") } else { far.clone() }).clicked() {
+                        split = Some(split::SplitKind::Logs);
+                    }
+                    let t = if locked { "Shells…  🔒" } else { "Shells…" };
+                    if ui.add(egui::Button::new(RichText::new(t).size(z(13.0)))).on_hover_text(if far.is_empty() { format!("A shell in each of these {n} pods, each with its own input") } else { far }).clicked() {
+                        split = Some(split::SplitKind::Shells);
                     }
                 }
                 ui.menu_button(RichText::new("Select…").size(z(13.0)), |ui| {
@@ -622,6 +635,9 @@ impl KubedogApp {
         }
         if let Some(w) = want {
             self.pick_like(&what, w);
+        }
+        if let Some(k) = split {
+            self.open_split(k);
         }
         if let Some((verb, c)) = act {
             self.ask_many(&what, verb, &c);

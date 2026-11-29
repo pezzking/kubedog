@@ -57,6 +57,8 @@ mod packets;
 mod nethelp;
 mod picks;
 mod shells;
+mod split;
+mod splitshell;
 mod backup;
 mod update;
 mod relogin;
@@ -330,6 +332,8 @@ enum Action {
     Cnpg { ctx: String, args: Vec<String>, what: String },
     /// Delete any object by resource name (custom resources).
     DeleteRaw { ctx: String, resource: String, ns: Option<String>, name: String },
+    /// Shells in several pods (an exec in each), on one page.
+    Shells { ctx: String, pods: Vec<split::SplitPod> },
 }
 
 impl Action {
@@ -348,7 +352,7 @@ impl Action {
             Action::Grab { grab } => &grab.ctx,
             Action::NetTry { tries } => tries.first().map(|t| t.ctx.as_str()).unwrap_or(""),
             Action::Run { sel, .. } | Action::Create { sel, .. } => &sel.ctx,
-            Action::DeleteRaw { ctx, .. } | Action::Cnpg { ctx, .. } => ctx,
+            Action::DeleteRaw { ctx, .. } | Action::Cnpg { ctx, .. } | Action::Shells { ctx, .. } => ctx,
         }
     }
 }
@@ -554,6 +558,8 @@ pub struct KubedogApp {
 
     log: Option<LogState>,
     log_prefs: LogPrefs,
+    /// Logs or shells of 2 to 4 pods on one page.
+    split: Option<split::Split>,
     next_id: u64,
     port_forwards: Vec<PortForward>,
 
@@ -680,6 +686,7 @@ impl KubedogApp {
             revealed: HashSet::new(),
             data_edit: None,
             log: None,
+            split: None,
             log_prefs: LogPrefs {
                 container: String::new(),
                 follow: true,
@@ -1408,7 +1415,8 @@ impl KubedogApp {
                     }
                 }
                 Msg::StreamLine { id, line, err } => {
-                    if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {
+                    if self.split_line(id, &line, err) {
+                    } else if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {
                         l.lines.push(LogLine::new(line, err));
                         if l.lines.len() > MAX_LOG_LINES {
                             let cut = MAX_LOG_LINES / 10;
@@ -1432,7 +1440,8 @@ impl KubedogApp {
                 }
                 Msg::Reported { channel, case, solved, result, retry_after } => self.on_reported(channel, case, solved, result, retry_after),
                 Msg::StreamEnded { id } => {
-                    if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {
+                    if self.split_ended(id) {
+                    } else if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {
                         l.running = false;
                     } else if let Some(pf) = self.port_forwards.iter_mut().find(|p| p.id == id) {
                         if pf.status != "Error" {
@@ -1547,6 +1556,10 @@ impl KubedogApp {
             self.start_many(ctx, what, *verb, items);
             return;
         }
+        if let Action::Shells { pods, .. } = action {
+            self.start_shells(pods);
+            return;
+        }
         if let Action::Grab { grab } = action {
             self.start_grab(*grab);
             return;
@@ -1557,7 +1570,7 @@ impl KubedogApp {
         }
         self.busy += 1;
         match action {
-            Action::DeleteRaw { .. } | Action::NetTry { .. } | Action::OvnTrace { .. } | Action::Grab { .. } | Action::Many { .. } => {}
+            Action::DeleteRaw { .. } | Action::NetTry { .. } | Action::OvnTrace { .. } | Action::Grab { .. } | Action::Many { .. } | Action::Shells { .. } => {}
             Action::Create { sel, manifest, what } => {
                 let args: Vec<String> = ["--context", &sel.ctx, "create", "-f", "-"].iter().map(|x| x.to_string()).collect();
                 self.spawn(move |k| Msg::ActionDone { what, result: k.run_with_input(&args, &manifest) })
@@ -1646,13 +1659,7 @@ impl KubedogApp {
             .selected_object()
             .map(|o| o["spec"]["nodeSelector"]["kubernetes.io/os"] == "windows")
             .unwrap_or(false);
-        let mut args: Vec<String> = vec!["--context".into(), sel.ctx.clone(), "exec".into(), "-n".into(), sel.ns.clone(), sel.name.clone()];
-        if !container.is_empty() {
-            args.push("-c".into());
-            args.push(container.to_string());
-        }
-        args.extend(["--stdin".to_string(), "--tty".to_string(), "--".to_string()]);
-        args.extend(shell_program(windows).iter().map(|x| x.to_string()));
+        let args = splitshell::exec_args(sel, container, windows);
         let _ = cmd;
         let mut title = format!("{}/{}", sel.ns, if container.is_empty() { sel.name.clone() } else { format!("{} ({container})", sel.name) });
         if self.active.len() > 1 {
@@ -1670,10 +1677,7 @@ impl KubedogApp {
         }
         let app = self.prefs.terminal.clone();
         if app == "builtin" {
-            let path = std::env::var("PATH").unwrap_or_default();
-            let extra = self.kubectl.bin.as_ref().and_then(|b| b.parent()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
-            let cnpg = self.kubectl.cnpg.as_ref().and_then(|b| b.parent()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
-            env.push(("PATH".into(), format!("{extra}:{cnpg}:/opt/homebrew/bin:/usr/local/bin:{path}")));
+            let env = self.builtin_env();
             let ctx = self.egui_ctx.clone();
             match self.term.spawn(title.clone(), program, &args, &env, input, &ctx) {
                 Ok(()) => {}
@@ -1702,6 +1706,19 @@ impl KubedogApp {
             Ok(()) => self.toast(format!("Opened {title} in {app}"), false),
             Err(e) => self.toast(e, true),
         }
+    }
+
+    /// What a program in the built-in terminal gets: the kubeconfig, and a PATH with kubectl and its plugins.
+    fn builtin_env(&self) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = vec![];
+        if let Some(kc) = &self.kubectl.kubeconfig {
+            env.push(("KUBECONFIG".into(), kc.clone()));
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        let extra = self.kubectl.bin.as_ref().and_then(|b| b.parent()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+        let cnpg = self.kubectl.cnpg.as_ref().and_then(|b| b.parent()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+        env.push(("PATH".into(), format!("{extra}:{cnpg}:/opt/homebrew/bin:/usr/local/bin:{path}")));
+        env
     }
 
     /// A local shell with kubectl pointed at one context (the overview's ">_" button).
@@ -3890,6 +3907,10 @@ impl KubedogApp {
                 self.node_filter.clear();
             }
         }
+        // Logs side by side stop when the pod list is left; shells stay until their page is closed.
+        if (nav.view != View::Resource(Kind::Pods) || nav.selected.is_some()) && self.split.as_ref().map(|s| s.kind == split::SplitKind::Logs).unwrap_or(false) {
+            self.split = None;
+        }
         self.view = nav.view;
         match nav.selected {
             Some(s) => self.open_object(s),
@@ -3910,6 +3931,7 @@ impl KubedogApp {
             View::NetLab => self.netlab_sub(),
             View::Op(i) => self.powers.sel.as_ref().map(|s| format!("{s:?}")).or_else(|| self.catalog.pick.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("openshift") && self.powers.os_tab == 5).map(|p| format!("{p:?}"))),
             View::Incident => self.incident.sel.as_ref().map(|s| format!("{s:?}")),
+            View::Resource(Kind::Pods) => self.split.as_ref().map(|s| s.key()),
             _ => None,
         }
     }
@@ -3932,6 +3954,7 @@ impl KubedogApp {
                 }
             }
             View::Incident => self.incident.sel = None,
+            View::Resource(Kind::Pods) => self.split = None,
             _ => self.custom_sel = None,
         }
     }
@@ -6698,7 +6721,7 @@ impl KubedogApp {
             keep = false;
         }
         if let Some(a) = run {
-            if matches!(a, Action::Scale(..) | Action::Drain(..) | Action::Delete(..) | Action::Patch(..) | Action::Many { .. }) {
+            if matches!(a, Action::Scale(..) | Action::Drain(..) | Action::Delete(..) | Action::Patch(..) | Action::Many { .. } | Action::Shells { .. }) {
                 // Scale/drain dialogs already passed the protection check.
                 if self.unlocked.contains(a.ctx()) {
                     self.run_action(a);
@@ -6770,7 +6793,7 @@ impl KubedogApp {
             self.term.focused = self.term.open;
         }
         // While the built-in terminal has focus, keys belong to the shell, not to Kubedog.
-        if (self.term.focused && self.term.open) || self.shell_typing() {
+        if (self.term.focused && self.term.open) || self.shell_typing() || self.split_typing() {
             return;
         }
         if self.connected && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) {
@@ -7278,6 +7301,7 @@ impl KubedogApp {
                 }
             }
         }
+        self.split_shot();
         let data_ready = if !self.connected {
             !self.contexts_loading && page.is_none()
         } else {
@@ -7302,6 +7326,7 @@ impl KubedogApp {
             })
             && !(page.as_deref() == Some("crdobj") && (!self.shot_opened || self.custom_text.values().any(|t| t.0)))
             && !(matches!(page.as_deref(), Some("crd") | Some("crdobj")) && !matches!(self.view, View::Custom(_)));
+        let data_ready = data_ready && self.split_ready() && !(std::env::var("KUBEDOG_SHOT_SPLIT").is_ok() && self.split.is_none() && self.dialog.is_none() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !self.shot_mouse.as_ref().map(|q| !q.is_empty()).unwrap_or(false);
         // The namespace menu test waits for the namespaces.
         let data_ready = data_ready && !(std::env::var("KUBEDOG_SHOT_NSMENU").is_ok() && self.active.iter().any(|c| self.namespaces.get(c).map(|v| v.is_empty()).unwrap_or(true)));
@@ -7521,6 +7546,8 @@ impl eframe::App for KubedogApp {
                     self.relogin_cards(ui);
                     if self.selected.is_some() {
                         self.detail(ui);
+                    } else if self.split_shown() {
+                        self.split_view(ui);
                     } else {
                         match self.view {
                             View::Resource(k) => {
@@ -7571,6 +7598,7 @@ impl eframe::App for KubedogApp {
         self.companion.chat = None;
         aiharness::end_all();
         self.stop_logs();
+        self.split = None;
         for pf in &mut self.port_forwards {
             if let Some(mut c) = pf.child.take() {
                 let _ = c.kill();
