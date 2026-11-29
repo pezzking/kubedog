@@ -1619,10 +1619,9 @@ impl KubedogApp {
             }
             Action::Patch(s, patch) => {
                 let what = format!("Saved {}", s.name);
-                let mut args = vec!["--context".into(), s.ctx.clone(), "patch".into(), s.kind.resource().into(), s.name.clone(), "--type".into(), "merge".into(), "-p".into(), patch];
-                args.extend(s.ns_args());
+                let (args, input) = secrets::patch_args(&s.ctx, s.kind.resource(), &s.name, s.ns_args(), &patch, cfg!(windows));
                 self.data_edit = None;
-                self.spawn(move |k| Msg::ActionDone { what, result: k.run(&args) });
+                self.spawn(move |k| Msg::ActionDone { what, result: match &input { Some(i) => k.run_with_input(&args, i), None => k.run(&args) } });
             }
             Action::Apply(s, yaml) => {
                 let what = format!("Applied changes to {}", s.name);

@@ -6,7 +6,7 @@ use work::name_of;
 
 /// What kubectl prints for the list of secrets: one line each, tabs between the parts. A key gives its name and how
 /// long its (base64) value is, never the value.
-const LIST: &str = "go-template={{range .items}}{{.metadata.namespace}}{{\"\\t\"}}{{.metadata.name}}{{\"\\t\"}}{{.type}}{{\"\\t\"}}{{.metadata.creationTimestamp}}{{\"\\t\"}}{{.metadata.resourceVersion}}{{\"\\t\"}}{{if .metadata.ownerReferences}}owned{{end}}{{\"\\t\"}}{{if .immutable}}immutable{{end}}{{\"\\t\"}}{{range $k, $v := .data}}{{$k}}={{len $v}},{{end}}{{\"\\t\"}}{{range $k, $v := .metadata.labels}}{{$k}}={{$v}},{{end}}{{\"\\n\"}}{{end}}";
+const LIST: &str = "go-template={{range .items}}{{.metadata.namespace}}{{\"\\t\"}}{{.metadata.name}}{{\"\\t\"}}{{.type}}{{\"\\t\"}}{{.metadata.creationTimestamp}}{{\"\\t\"}}{{.metadata.resourceVersion}}{{\"\\t\"}}{{if .metadata.ownerReferences}}owned{{end}}{{\"\\t\"}}{{if .immutable}}immutable{{end}}{{\"\\t\"}}{{range $k, $v := .data}}{{$k}}={{if $v}}{{len $v}}{{else}}0{{end}},{{end}}{{\"\\t\"}}{{range $k, $v := .metadata.labels}}{{$k}}={{$v}},{{end}}{{\"\\n\"}}{{end}}";
 
 /// How kubectl is asked to print a list of this kind.
 pub(super) fn output(kind: Kind) -> [String; 2] {
@@ -16,7 +16,12 @@ pub(super) fn output(kind: Kind) -> [String; 2] {
 /// The objects in kubectl's answer to a list asked with `output`.
 pub(super) fn items(kind: Kind, text: &str) -> Result<Vec<Value>, String> {
     if kind == Kind::Secrets {
-        Ok(listed(text))
+        let l = listed(text);
+        // Something came, and none of it is a line of the list: say so, rather than show no secrets.
+        if l.is_empty() && !text.trim().is_empty() {
+            return Err("kubectl's list of secrets can't be read".into());
+        }
+        Ok(l)
     } else {
         kube::parse_items(text)
     }
@@ -44,6 +49,22 @@ fn listed(text: &str) -> Vec<Value> {
             Some(serde_json::json!({"metadata": md, "type": f[2], "immutable": f[6] == "immutable", "keys": keys}))
         })
         .collect()
+}
+
+/// How kubectl is told to save changed keys. The patch can hold a secret's values, so it goes on kubectl's input, not
+/// on its command line where other programs can read it. Windows has no name for "the input" that kubectl can open:
+/// there the patch is still an argument.
+pub(super) fn patch_args(ctx: &str, resource: &str, name: &str, ns: Vec<String>, patch: &str, windows: bool) -> (Vec<String>, Option<String>) {
+    let mut a: Vec<String> = ["--context", ctx, "patch", resource, name, "--type", "merge"].iter().map(|s| s.to_string()).collect();
+    let input = if windows {
+        a.extend(["-p".to_string(), patch.to_string()]);
+        None
+    } else {
+        a.extend(["--patch-file".to_string(), "/dev/stdin".to_string()]);
+        Some(patch.to_string())
+    };
+    a.extend(ns);
+    (a, input)
 }
 
 /// The rows the editor starts with: every key with its value in plain text. None for a secret that's only listed:
@@ -101,6 +122,11 @@ impl KubedogApp {
     /// Away from a secret's page: its values leave memory.
     pub(super) fn secret_forget(&mut self) {
         if !self.secret_open.key.is_empty() && self.selected.as_ref().map(|s| s.key()) != Some(self.secret_open.key.clone()) {
+            // Its YAML and what was being edited hold the values too.
+            self.yaml.remove(&format!("yaml|{}", self.secret_open.key));
+            if self.data_edit.as_ref().is_some_and(|e| e.0 == self.secret_open.key) {
+                self.data_edit = None;
+            }
             self.secret_open = Open::default();
         }
     }
@@ -157,7 +183,7 @@ mod tests {
         assert!(row.cells.iter().any(|c| c.text == "password, user"), "{:?}", row.cells.iter().map(|c| c.text.clone()).collect::<Vec<_>>());
         // Nothing, and lines that aren't whole.
         assert!(items(Kind::Secrets, "").unwrap().is_empty());
-        assert!(items(Kind::Secrets, "shop\tx\n\n").unwrap().is_empty());
+        assert!(items(Kind::Secrets, "shop\tx\n\n").is_err());
         // Other kinds are read as before.
         assert_eq!(items(Kind::ConfigMaps, r#"{"items": [{"metadata": {"name": "c"}}]}"#).unwrap().len(), 1);
     }
@@ -168,8 +194,20 @@ mod tests {
         let o = output(Kind::Secrets);
         assert!(o[1].starts_with("go-template="));
         // Of the data only the names and lengths are printed.
-        assert!(o[1].contains("{{$k}}={{len $v}}") && !o[1].contains("{{$v}},{{end}}{{\"\\t\"}}{{range $k, $v := .metadata"));
+        assert!(o[1].contains("{{$k}}={{if $v}}{{len $v}}{{else}}0{{end}},") && !o[1].contains("{{$v}},{{end}}{{\"\\t\"}}{{range $k, $v := .metadata"));
         assert!(!o[1].contains("annotations"), "an annotation can hold the whole secret as it was last applied");
+    }
+
+    #[test]
+    fn a_saved_value_isnt_on_the_command_line() {
+        let patch = r#"{"data":{"password":"bWFkZS11cA=="}}"#;
+        let (a, input) = patch_args("shop", "secrets", "api-login", vec!["-n".into(), "shop".into()], patch, false);
+        assert!(!a.iter().any(|x| x.contains("bWFkZS11cA")), "{a:?}");
+        assert_eq!(input.as_deref(), Some(patch));
+        assert!(a.windows(2).any(|w| w[0] == "--patch-file" && w[1] == "/dev/stdin") && a.ends_with(&["-n".to_string(), "shop".to_string()]));
+        // Windows: as before.
+        let (a, input) = patch_args("shop", "secrets", "api-login", vec![], patch, true);
+        assert!(input.is_none() && a.windows(2).any(|w| w[0] == "-p" && w[1] == patch));
     }
 
     #[test]

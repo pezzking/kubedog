@@ -37,7 +37,8 @@ The short version is in the [README](../README.md). This is the whole list.
   - **Secrets:** the list holds names, types and key names only; Kubedog never gets the values for it. The
     values of one secret are read when you open its page, and leave memory when you leave it. Certificates are
     decoded in full; other values are blurred until clicked. Config maps and secrets can be edited as key/value
-    pairs.
+    pairs; what's saved goes to kubectl on its input, not on its command line (on Windows it is still on the
+    command line).
 - **Logs:** for pods and whole workloads, with level detection and filtering, live follow and how much to read:
   the last 100, 300, 500 or 1000 lines, a time back (1 minute to 1 week), new lines only, or everything. The last
   100 lines is the start until you choose another one (Settings > Logs > Start with keeps it). A "10m" saved
