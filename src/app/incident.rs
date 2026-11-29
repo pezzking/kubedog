@@ -453,12 +453,12 @@ impl KubedogApp {
                 label_at(ui, ui.painter(), egui::pos2(r.left(), y), t, 12.0, if hide[i] { TEXT_PLACEHOLDER() } else { TEXT_MUTED() }, u(86.0));
                 ui.painter().hline(left..=r.right(), y, Stroke::new(1.0, BORDER_SUBTLE()));
             }
-            for i in 0..=6 {
-                let t = now - range + range * i / 6;
-                let px = x(t);
+            let ticks = axis(range);
+            let last = ticks.len() - 1;
+            for (i, (back, w)) in ticks.into_iter().enumerate() {
+                let px = x(now - back);
                 ui.painter().vline(px, r.top()..=(r.top() + h * 4.0), Stroke::new(1.0, BORDER_SUBTLE().gamma_multiply(0.5)));
-                let w = if i == 6 { "now".to_string() } else { format!("{} ago", kube::human_duration(now - t)) };
-                ui.painter().text(egui::pos2(px, r.bottom()), if i == 0 { egui::Align2::LEFT_BOTTOM } else if i == 6 { egui::Align2::RIGHT_BOTTOM } else { egui::Align2::CENTER_BOTTOM }, w, FontId::proportional(z(10.5)), TEXT_PLACEHOLDER());
+                ui.painter().text(egui::pos2(px, r.bottom()), if i == 0 { egui::Align2::LEFT_BOTTOM } else if i == last { egui::Align2::RIGHT_BOTTOM } else { egui::Align2::CENTER_BOTTOM }, w, FontId::proportional(z(10.5)), TEXT_PLACEHOLDER());
             }
             // Dots that fall together make a bigger one.
             let mut heap: HashMap<(usize, i32), (usize, Tone)> = HashMap::new();
@@ -561,9 +561,41 @@ pub(super) fn chip_button(ui: &mut Ui, t: &str, on: bool) -> bool {
     ui.add(egui::Button::new(RichText::new(t).size(z(12.5)).color(if on { PRIMARY_TEXT() } else { TEXT_SUBTLE() })).fill(if on { PRIMARY_TEXT().gamma_multiply(0.14) } else { BG_MUTED() }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(6))).clicked()
 }
 
+/// The time line's marks, the oldest first: how long ago, and its words in one unit ("6h ago" ... "1h ago",
+/// "now"). A day each over a week, else six steps.
+fn axis(range: i64) -> Vec<(i64, String)> {
+    let n = if range > 0 && range % 86_400 == 0 && range / 86_400 > 6 { range / 86_400 } else { 6 };
+    let step = (range / n).max(1);
+    let word = |s: i64| {
+        if step % 86_400 == 0 {
+            format!("{}d ago", s / 86_400)
+        } else if step % 3600 == 0 {
+            format!("{}h ago", s / 3600)
+        } else if step % 60 == 0 {
+            format!("{}m ago", s / 60)
+        } else {
+            format!("{s}s ago")
+        }
+    };
+    (0..=n).map(|i| {
+        let back = range - step * i;
+        (back, if i == n { "now".to_string() } else { word(back) })
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_lines_marks() {
+        let w = |r| axis(r).into_iter().map(|x| x.1).collect::<Vec<_>>().join(", ");
+        assert_eq!(w(6 * 3600), "6h ago, 5h ago, 4h ago, 3h ago, 2h ago, 1h ago, now");
+        assert_eq!(w(3600), "60m ago, 50m ago, 40m ago, 30m ago, 20m ago, 10m ago, now");
+        assert_eq!(w(86_400), "24h ago, 20h ago, 16h ago, 12h ago, 8h ago, 4h ago, now");
+        assert_eq!(w(7 * 86_400), "7d ago, 6d ago, 5d ago, 4d ago, 3d ago, 2d ago, 1d ago, now");
+        assert_eq!(axis(3600)[0].0, 3600);
+    }
     use serde_json::json;
 
     #[test]

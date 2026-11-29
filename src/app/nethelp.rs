@@ -428,7 +428,8 @@ pub(super) mod tests {
 
     /// The throwaway cluster, and nothing else.
     pub(in crate::app) fn kind() -> Kubectl {
-        let k = Kubectl { kubeconfig: Some(std::env::var("KUBEDOG_KIND").unwrap()), ..Kubectl::detect() };
+        // The computer's own kubectl (tests don't find it by themselves), with the throwaway cluster's own file.
+        let k = Kubectl { bin: kube::find_program("kubectl"), kubeconfig: Some(std::env::var("KUBEDOG_KIND").unwrap()), ..Kubectl::detect() };
         let server = k.run(&strs(&["--context", "kind-kubedog-netlab", "config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}"])).unwrap();
         assert!(server.starts_with("https://127.0.0.1:"), "{server}");
         k

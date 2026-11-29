@@ -43,6 +43,9 @@ pub(super) enum Fail {
     Again(Option<u64>, String),
     /// Trying again won't help (refused, not found, a redirect, a 4xx, a bad address).
     Stop(String),
+    /// No answer after it was sent (a timeout, a broken line): it may have arrived, so it isn't sent again, and
+    /// nothing it counted is counted again.
+    Maybe(String),
 }
 
 /// Email's settings for one message, from the channel's `extra` and its secret.
@@ -106,7 +109,7 @@ fn upper_first(s: &str) -> String {
 }
 
 /// "It runs out of memory" reads "it runs out of memory" after "Likely cause:"; a word in capitals stays ("OOM...").
-fn lower_first(s: &str) -> String {
+pub(super) fn lower_first(s: &str) -> String {
     let mut c = s.chars();
     match (c.next(), c.next()) {
         (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase() => a.to_lowercase().chain(s.chars().skip(1)).collect(),
@@ -598,7 +601,7 @@ fn post_trouble(e: &ureq::Error) -> Fail {
         return Fail::Again(None, why);
     }
     if matches!(e, ureq::Error::Timeout(_) | ureq::Error::Io(_)) {
-        return Fail::Stop(format!("{} It may have arrived, so it isn't sent again.", why.trim_end()));
+        return Fail::Maybe(format!("{} It may have arrived, so it isn't sent again.", why.trim_end()));
     }
     Fail::Stop(why)
 }
@@ -712,9 +715,9 @@ fn mail_lost(text: &str, timeout: bool) -> Fail {
         return Fail::Again(None, "The mail server couldn't be reached.".into());
     }
     if timeout {
-        return Fail::Stop("The mail server didn't answer in time. The mail may have gone, so it isn't sent again.".into());
+        return Fail::Maybe("The mail server didn't answer in time. The mail may have gone, so it isn't sent again.".into());
     }
-    Fail::Stop("The connection to the mail server broke off. The mail may have gone, so it isn't sent again.".into())
+    Fail::Maybe("The connection to the mail server broke off. The mail may have gone, so it isn't sent again.".into())
 }
 
 /// Sends one mail with `lettre` (SMTP, STARTTLS or TLS from the start, certificates checked, about 15 seconds).
@@ -1137,7 +1140,7 @@ mod tests {
             }
         });
         let r = post(&to(&a, &format!("/{SECRET}")), &serde_json::json!({}));
-        assert!(matches!(&r, Err(Fail::Stop(w)) if w.contains("isn't sent again")), "{r:?}");
+        assert!(matches!(&r, Err(Fail::Maybe(w)) if w.contains("isn't sent again")), "{r:?}");
         no_secret(&r);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(*n.lock().unwrap(), 1);
@@ -1147,12 +1150,12 @@ mod tests {
         assert!(!again_ok(&ureq::Error::Timeout(ureq::Timeout::Global)) && !again_ok(&ureq::Error::Timeout(ureq::Timeout::RecvResponse)));
         assert!(again_ok(&ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))));
         assert!(!again_ok(&ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset))));
-        assert!(matches!(post_trouble(&ureq::Error::Timeout(ureq::Timeout::Global)), Fail::Stop(w) if w.starts_with("It didn't answer in time. It may have arrived")));
+        assert!(matches!(post_trouble(&ureq::Error::Timeout(ureq::Timeout::Global)), Fail::Maybe(w) if w.starts_with("It didn't answer in time. It may have arrived")));
         // Mail: only a connection that wasn't made is tried again.
         assert!(matches!(mail_lost("Connection error: refused", false), Fail::Again(None, _)));
         assert!(matches!(mail_lost("Connection error: timed out", true), Fail::Again(None, _)));
-        assert!(matches!(mail_lost("network error: timed out", true), Fail::Stop(_)));
-        assert!(matches!(mail_lost("network error: reset", false), Fail::Stop(_)));
+        assert!(matches!(mail_lost("network error: timed out", true), Fail::Maybe(_)));
+        assert!(matches!(mail_lost("network error: reset", false), Fail::Maybe(_)));
     }
 
     #[test]
@@ -1217,32 +1220,7 @@ mod tests {
         assert!(!format!("{r:?}").contains("secret-thing"));
     }
 
-    /// Whether a failed post may be tried again: only when nothing can have reached the other side (its name wasn't
-/// found, nothing answered, the connection wasn't made in time). A timeout or a broken line after that may come
-/// after the message arrived: then it isn't sent again, so nobody gets it twice.
-fn again_ok(e: &ureq::Error) -> bool {
-    match e {
-        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
-        ureq::Error::Timeout(t) => matches!(t, ureq::Timeout::Resolve | ureq::Timeout::Connect),
-        ureq::Error::Io(x) => x.kind() == std::io::ErrorKind::ConnectionRefused,
-        _ => false,
-    }
-}
-
-/// A post that didn't get an answer, in fixed words: `Again` only when `again_ok`; otherwise it stops, and says
-/// when it may have arrived.
-fn post_trouble(e: &ureq::Error) -> Fail {
-    let why = ai::report_trouble(e);
-    if again_ok(e) && !why.contains("certificate") {
-        return Fail::Again(None, why);
-    }
-    if matches!(e, ureq::Error::Timeout(_) | ureq::Error::Io(_)) {
-        return Fail::Stop(format!("{} It may have arrived, so it isn't sent again.", why.trim_end()));
-    }
-    Fail::Stop(why)
-}
-
-// ---------- Email ----------
+    // ---------- Email ----------
 
     fn mail_chan() -> Channel {
         chan(ChannelKind::Email, "Mail.Example.com", &[(X_PORT, "465"), (X_FROM, "Kubedog <alerts@example.com>"), (X_TO, "ops@example.com, oncall@example.com"), (X_USER, "alerts@example.com")])

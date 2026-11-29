@@ -238,14 +238,17 @@ pub fn child_path() -> String {
 
 impl Kubectl {
     pub fn detect() -> Self {
+        // Tests never start the computer's own kubectl, helm or plugin (it would read the real kubeconfig, and a
+        // context there with a test's name would be a real cluster): only a stand-in named by KUBEDOG_KUBECTL.
+        let real = !cfg!(test);
         let bin = std::env::var_os("KUBEDOG_KUBECTL")
             .map(PathBuf::from)
             .filter(|p| p.is_file())
-            .or_else(|| find_program("kubectl"))
+            .or_else(|| find_program("kubectl").filter(|_| real))
             // OpenShift's own program takes the same commands; closed-off networks often have only that one.
-            .or_else(|| find_program("oc"))
+            .or_else(|| find_program("oc").filter(|_| real))
             // The one that came with Kubedog (the Windows installer can bring it), when the computer has none.
-            .or_else(|| beside_kubedog("kubectl"))
+            .or_else(|| beside_kubedog("kubectl").filter(|_| real))
             // For trying what a computer without kubectl sees.
             .filter(|_| std::env::var_os("KUBEDOG_NO_KUBECTL").is_none());
         let kubeconfig = std::env::var("KUBEDOGCONFIG")
@@ -255,8 +258,8 @@ impl Kubectl {
         Kubectl {
             bin,
             kubeconfig,
-            helm: find_program("helm"),
-            cnpg: find_program("kubectl-cnpg").or_else(|| beside_kubedog("kubectl-cnpg")),
+            helm: find_program("helm").filter(|_| real),
+            cnpg: find_program("kubectl-cnpg").or_else(|| beside_kubedog("kubectl-cnpg")).filter(|_| real),
             wsl: None,
         }
     }
@@ -498,6 +501,8 @@ pub enum Msg {
         result: Result<(), String>,
         retry_after: Option<u64>,
         partly: bool,
+        /// It didn't go, but may have arrived: a "more problems" count isn't put back.
+        maybe_arrived: bool,
     },
 }
 

@@ -29,6 +29,9 @@ pub(super) struct Case {
     pub gone: Option<i64>,
     /// It was there when watching began.
     pub old: bool,
+    /// Put aside for reports only (`companion_pause`): open but not reported when the Incident Room was switched
+    /// off or the demo shown, so it isn't sent by itself later. The AI still looks at it, and it stays new.
+    pub report_old: bool,
     pub seen: bool,
     /// The AI's investigation, when there is one.
     pub chat: Option<Chat>,
@@ -46,7 +49,7 @@ pub(super) struct Case {
 impl Case {
     /// A case for tests elsewhere (report.rs): open, not seen, never investigated.
     pub(super) fn for_test(id: u64, sel: Selected, tone: Tone, head: &str, cause: &str, first: i64, old: bool) -> Case {
-        Case { id, sel, tone, head: head.into(), cause: cause.into(), first, last: first, gone: None, old, seen: false, chat: None, ai_err: None, tried: false, looked: first, sent: vec![], solved_sent: vec![] }
+        Case { id, sel, tone, head: head.into(), cause: cause.into(), first, last: first, gone: None, old, report_old: false, seen: false, chat: None, ai_err: None, tried: false, looked: first, sent: vec![], solved_sent: vec![] }
     }
 }
 
@@ -150,7 +153,9 @@ impl KubedogApp {
         let seen: Vec<(Key, Tone)> = l.iter().map(|x| (key(&x.0), x.1)).collect();
         let due = sort_out(&mut self.companion.sights, ctx, now, &first_kinds, &read, &seen);
         let mut solved = vec![];
-        for c in self.companion.cases.iter_mut().filter(|c| c.sel.ctx == ctx && c.gone.is_none() && read.contains(&c.sel.kind)) {
+        // The made-up cases of a picture stay as they were made up, whatever the stand-in lists.
+        let made_up = self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_CASES").is_ok();
+        for c in self.companion.cases.iter_mut().filter(|c| c.sel.ctx == ctx && c.gone.is_none() && read.contains(&c.sel.kind) && !made_up) {
             match l.iter().find(|x| x.0 == c.sel) {
                 Some((_, t, head)) => {
                     c.last = now;
@@ -175,7 +180,7 @@ impl KubedogApp {
             }
             self.companion.n += 1;
             let id = self.companion.n;
-            self.companion.cases.push(Case { id, sel: sel.clone(), tone: *t, head: head.clone(), cause: String::new(), first: now, last: now, gone: None, old, seen: false, chat: None, ai_err: None, tried: false, looked: now, sent: vec![], solved_sent: vec![] });
+            self.companion.cases.push(Case { id, sel: sel.clone(), tone: *t, head: head.clone(), cause: String::new(), first: now, last: now, gone: None, old, report_old: false, seen: false, chat: None, ai_err: None, tried: false, looked: now, sent: vec![], solved_sent: vec![] });
             news.push((sel.clone(), old));
             self.agent_log(report::Line { at: now, ctx: ctx.into(), step: report::Step::Opened, about: about(sel), note: format!("{}{}", head, if old { " (there since watching began)" } else { "" }), channel: None, case: Some(id) });
             self.report_case(id);
@@ -204,15 +209,16 @@ impl KubedogApp {
 
     /// The Incident Room was switched off, or the demo shown (`report_tick`, once while it lasts; never for a
     /// picture): nothing is looked at meanwhile, so when it's back what is there is a first look again (old, not
-    /// reported), and the open cases that weren't reported become old too. Those that were reported stay, so their
-    /// "solved" still goes. Held "more problems" counts stay: they were real messages.
+    /// reported), and the open cases that weren't reported are put aside for reports (`report_old`; the AI, the
+    /// "new" pill and the words don't change). Those that were reported stay, so their "solved" still goes. Held
+    /// "more problems" counts stay: they were real messages.
     pub(super) fn companion_pause(&mut self) {
         self.companion.started.clear();
         self.companion.started_kinds.clear();
         self.companion.sights.clear();
         for c in self.companion.cases.iter_mut().filter(|c| c.gone.is_none() && !c.old) {
             if !report::decided(&self.reports, c.id, c.tone) {
-                c.old = true;
+                c.report_old = true;
             }
         }
     }
@@ -298,10 +304,11 @@ impl KubedogApp {
     pub(super) fn companion_shot_cases(&mut self) {
         if self.screenshot.is_some() && self.companion.cases.is_empty() && std::env::var("KUBEDOG_SHOT_CASES").is_ok() {
             let (ctx, now) = (self.active.first().cloned().unwrap_or_default(), kube::now_secs());
-            for (i, (kind, name, head, cause)) in [(Kind::Deployments, "web", "0/3 pods ready", "It runs out of memory"), (Kind::StatefulSets, "db", "2/3 pods ready", "It can't be placed on a node"), (Kind::Nodes, "worker-9", "Not ready", "no clear cause yet"), (Kind::PersistentVolumeClaims, "data-db-2", "Pending", "No storage class has room")].into_iter().enumerate() {
+            // Opened when the made-up log lines say (agentpage::shot_lines): 7m, 6m40s, 39m50s and 35m ago.
+            for (i, (kind, name, head, cause, ago)) in [(Kind::Deployments, "web", "0/3 pods ready", "It runs out of memory", 420), (Kind::StatefulSets, "db", "2/3 pods ready", "It can't be placed on a node", 400), (Kind::Nodes, "worker-9", "Not ready", "no clear cause yet", 2390), (Kind::PersistentVolumeClaims, "data-db-2", "Pending", "No storage class has room", 2100)].into_iter().enumerate() {
                 let sel = Selected { ctx: ctx.clone(), kind, ns: if kind.namespaced() { "shop".into() } else { String::new() }, name: name.into() };
                 let chat = (i == 0).then(|| Chat::made_up(&sel));
-                self.companion.cases.push(Case { id: i as u64, sel, tone: if i == 1 { Tone::Warning } else { Tone::Danger }, head: head.into(), cause: cause.into(), first: now - 420, last: now, gone: (i == 3).then_some(now - 60), old: i == 2, seen: i > 0, chat, ai_err: (i == 1).then(|| "Its usage limit is reached. Try later.".to_string()), tried: false, looked: now, sent: vec![], solved_sent: vec![] });
+                self.companion.cases.push(Case { id: i as u64, sel, tone: if i == 1 { Tone::Warning } else { Tone::Danger }, head: head.into(), cause: cause.into(), first: now - ago, last: now, gone: (i == 3).then_some(now - 60), old: i == 2, report_old: false, seen: i > 0, chat, ai_err: (i == 1).then(|| "Its usage limit is reached. Try later.".to_string()), tried: false, looked: now, sent: vec![], solved_sent: vec![] });
             }
         }
     }
@@ -345,13 +352,13 @@ impl KubedogApp {
                         pg::pill(ui, "new", PRIMARY_TEXT());
                     }
                     let t = match c.gone {
-                        Some(g) => format!("solved {}", ops::ago(now, Some(g))),
+                        Some(g) => format!("solved {} ago", short_while(now - g)),
                         None if c.old => "there since watching began".into(),
-                        None => format!("since {}", ops::ago(now, Some(c.first))),
+                        None => format!("opened {} ago", short_while(now - c.first)),
                     };
                     ui.label(RichText::new(t).size(z(12.5)).color(TEXT_PLACEHOLDER()));
                 });
-                said(ui, &format!("{}{}", c.head, if c.cause.is_empty() { String::new() } else { format!("; {}", c.cause.to_lowercase()) }), if c.gone.is_some() { TEXT_SUBTLE() } else { TEXT_MUTED() });
+                said(ui, &format!("{}{}", c.head, if c.cause.is_empty() { String::new() } else { format!("; {}", channels::lower_first(&c.cause)) }), if c.gone.is_some() { TEXT_SUBTLE() } else { TEXT_MUTED() });
                 if let Some(x) = &c.chat {
                     if let Some(t) = x.last_answer() {
                         ui.add_space(6.0);
@@ -362,7 +369,7 @@ impl KubedogApp {
                     }
                 }
                 if let Some(e) = &c.ai_err {
-                    said(ui, &format!("The AI couldn't investigate it: {e}"), WARNING());
+                    said(ui, &format!("The AI couldn't investigate it: {}", channels::lower_first(e)), WARNING());
                 }
                 // Where it was reported, and what can be done about that (agentpage.rs).
                 if let Some(g) = self.case_extra(ui, id) {
@@ -441,9 +448,30 @@ impl KubedogApp {
     }
 }
 
+/// A while in one unit, for a case card: "40s", "7m", "3h", "2d".
+fn short_while(s: i64) -> String {
+    let s = s.max(0);
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 2 * 3600 {
+        format!("{}m", s / 60)
+    } else if s < 2 * 86_400 {
+        format!("{}h", s / 3600)
+    } else {
+        format!("{}d", s / 86_400)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_while_in_one_unit() {
+        let w: Vec<String> = [-5, 40, 420, 421, 7199, 7200, 86_400 * 2 - 1, 86_400 * 3].into_iter().map(short_while).collect();
+        assert_eq!(w, ["0s", "40s", "7m", "7m", "119m", "2h", "47h", "3d"]);
+        assert_eq!(channels::lower_first("Its usage limit is reached. Try later."), "its usage limit is reached. Try later.");
+    }
 
     #[test]
     fn only_what_stays() {

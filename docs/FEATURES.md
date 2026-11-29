@@ -176,7 +176,8 @@ The short version is in the [README](../README.md). This is the whole list.
       words are fixed, only the names are filled in), and Meta may charge per message. The form says so.
     - Per channel: a name, the address or key, which clusters (all watched, or chosen), what to tell (Broken, Not
       quite right, Solved), and at most how many messages an hour (10 to start with; the rest become one line,
-      "4 more problems"; a "more problems" line that couldn't go keeps its count for the next one). **Try it with a
+      "4 more problems"; a "more problems" line that couldn't go keeps its count for the next one, but one that may
+      have arrived doesn't, so no problem is counted twice). **Try it with a
       made-up problem** sends one message about deployment web in shop; it's offered only for a saved channel that
       is on, and a try isn't counted in the hour's limit or among the messages sent. The first time a channel is
       saved, the exact message is shown before anything goes out. Removing a channel takes its address or key out of
@@ -206,7 +207,8 @@ The short version is in the [README](../README.md). This is the whole list.
   - *When a message goes:* when Kubedog has named a likely cause, or a minute after the case opened, whichever is
     first ("no clear cause yet"). Not for what was broken already when watching began, also for a kind of list that
     couldn't be read at first. After the Incident Room was off, or the demo shown, what is open is a first look
-    again: not sent. "Solved" only for a case that was reported. Nothing is sent in a screenshot or with demo data.
+    again: not sent by itself (its card says why, and "Send again" sends it). The AI still investigates such a case,
+    and it stays new on the page. "Solved" only for a case that was reported. Nothing is sent in a screenshot or with demo data.
     The state line is Kubedog's own words; anything else in it (text someone wrote into a status) goes as "see
     Kubedog". A volume claim in a phase Kubedog doesn't know says so, with its phase underneath.
   - *What a message holds*, the same few lines in every channel's own shape:
@@ -217,6 +219,8 @@ The short version is in the [README](../README.md). This is the whole list.
     than the message has its date in front. The cluster goes by the short name you type for it on the page, never by
     its context's name (which
     can hold its address and your account); until a cluster has one, nothing is sent for it and the page says so.
+    The page refuses a name that is the context's own name, or that looks like a host or an IP address
+    (`shop.example.com`, `192.0.2.10`), and says why.
     The kind, namespace and name of what's broken go as they are, to whoever reads that channel: the stand-ins for
     names from Settings > AI don't apply. The cause is one of Kubedog's own fixed sentences; one that would carry
     text from an event or a log is sent as "see Kubedog". Everything goes through the filter for secrets.

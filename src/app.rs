@@ -1439,7 +1439,7 @@ impl KubedogApp {
                         }
                     }
                 }
-                Msg::Reported { channel, case, solved, try_it, more, result, retry_after, partly } => self.on_reported(channel, case, report::Sending::from_parts(solved, try_it, more), report::Outcome { result, retry_after, partly }),
+                Msg::Reported { channel, case, solved, try_it, more, result, retry_after, partly, maybe_arrived } => self.on_reported(channel, case, report::Sending::from_parts(solved, try_it, more), report::Outcome { result, retry_after, partly, maybe_arrived }),
                 Msg::StreamEnded { id } => {
                     if self.split_ended(id) {
                     } else if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {
@@ -3522,11 +3522,15 @@ fn left_cell(ui: &mut Ui, size: [f32; 2], label: egui::Label) -> egui::Response 
     .inner
 }
 
+/// A label and its value, in two columns: a long value wraps inside its own column, never under the label.
 fn kv(ui: &mut Ui, k: &str, v: impl Into<String>) {
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal_top(|ui| {
         left_cell(ui, [z(130.0), z(18.0)], egui::Label::new(RichText::new(k).color(TEXT_SUBTLE())));
         let v: String = v.into();
-        ui.label(RichText::new(if v.is_empty() { "-".to_string() } else { v }).color(TEXT_DEFAULT()));
+        ui.vertical(|ui| {
+            ui.set_max_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(if v.is_empty() { "-".to_string() } else { v }).color(TEXT_DEFAULT())).wrap());
+        });
     });
 }
 
@@ -3544,7 +3548,13 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn button(ui: &mut Ui, text: &str, primary: bool, danger: bool) -> bool {
-    let (fill, fg) = if danger {
+    // Switched off (`add_enabled_ui`): plainly grey, also a main or a danger one, so it never looks like it can be
+    // clicked.
+    let off = !ui.is_enabled();
+    let (primary, danger) = (primary && !off, danger && !off);
+    let (fill, fg) = if off {
+        (BG_MUTED(), TEXT_PLACEHOLDER())
+    } else if danger {
         (DANGER_BG(), Color32::WHITE)
     } else if primary {
         (PRIMARY(), Color32::WHITE)
@@ -4281,12 +4291,6 @@ impl KubedogApp {
                     self.save();
                 }
             }
-            if let Some(c) = count {
-                ui.add_space(8.0);
-                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 3.0, if self.is_loading() { WARNING() } else { SUCCESS() });
-                ui.label(RichText::new(c).size(z(14.0)).color(TEXT_SUBTLE()));
-            }
             if self.busy > 0 {
                 ui.spinner();
             }
@@ -4335,8 +4339,33 @@ impl KubedogApp {
                         self.apply_column_action(kind, a);
                     }
                 }
+                // The page's name or count, in the room the icons left: cut, with the whole in a tip, when the bar is
+                // narrow (it never runs under the icons).
+                let mut cut = None;
+                if let Some(c) = &count {
+                    let room = ui.available_rect_before_wrap();
+                    let max = room.width() - 30.0;
+                    if max > 24.0 {
+                        let y = room.center().y;
+                        ui.painter().circle_filled(egui::pos2(room.left() + 12.0, y), 3.0, if self.is_loading() { WARNING() } else { SUCCESS() });
+                        let shown = fit(ui, c, max, z(14.0));
+                        pg::label_at(ui, ui.painter(), egui::pos2(room.left() + 20.0, y), c, 14.0, TEXT_SUBTLE(), max);
+                        if shown != *c {
+                            cut = Some(c.clone());
+                        }
+                    }
+                }
                 // The empty part of this bar sits under the hidden title bar: let it move the window.
-                drag_area(ui, ui.available_width(), 30.0);
+                let w = ui.available_width();
+                if w > 4.0 {
+                    let (_, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), Sense::drag());
+                    if resp.drag_started() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if let Some(c) = cut {
+                        resp.on_hover_text(c);
+                    }
+                }
             });
         });
         ui.add_space(4.0);

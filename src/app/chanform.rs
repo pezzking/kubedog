@@ -1239,6 +1239,8 @@ impl KubedogApp {
             mk("shot-2", ChannelKind::Mattermost, "Platform team", "chat.example.com", true, vec![], true, true, &[]),
             mk("shot-3", ChannelKind::Email, "ops@example.com", "mail.example.com", true, vec![ctx.clone()], false, false, &[(X_PORT, "587"), (X_TLS, "starttls"), (X_FROM, "kubedog@example.com"), (X_TO, "ops@example.com")]),
             mk("shot-4", ChannelKind::Signal, "On call", "signal.example.com", false, vec![ctx.clone()], false, false, &[(X_NUMBER, "+15550100"), (X_RECIPIENTS, "+15550101")]),
+            // On, and of a kind Air-gapped pauses: so a picture can show a paused channel.
+            mk("shot-5", ChannelKind::Teams, "Ops team", "teams.example.com", true, vec![], true, false, &[]),
         ]);
         self.reports.last.insert("shot-1".into(), (now - 300, Ok(())));
         self.reports.last.insert("shot-2".into(), (now - 26 * 3600, Ok(())));
@@ -1246,7 +1248,7 @@ impl KubedogApp {
         let form = std::env::var("KUBEDOG_SHOT_CHANFORM").unwrap_or_default();
         let new = |kind| {
             let mut d = Draft::new(kind);
-            d.name = if kind == ChannelKind::Email { "ops@example.com".into() } else { "#ops-alerts".into() };
+            d.name = shot_name(kind).into();
             d.all = false;
             d.ctxs = vec![ctx.clone()];
             d
@@ -1294,6 +1296,19 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
         add(ui)
     });
     ui.add_space(2.0);
+}
+
+/// A made-up name that fits the kind, for a new channel's form in a picture.
+fn shot_name(kind: ChannelKind) -> &'static str {
+    match kind {
+        ChannelKind::Slack => "#ops-alerts",
+        ChannelKind::Mattermost => "Platform team",
+        ChannelKind::Email => "ops@example.com",
+        ChannelKind::Teams => "Ops team",
+        ChannelKind::Telegram | ChannelKind::Signal | ChannelKind::WhatsApp => "On call",
+        ChannelKind::Discord => "Ops server",
+        ChannelKind::Webhook => "Our alert tool",
+    }
 }
 
 #[cfg(test)]

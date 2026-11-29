@@ -103,6 +103,8 @@ pub(super) fn sent_since(log: &[&Line], since: i64) -> usize {
 /// What a case's card says about reporting it.
 pub(super) struct CaseFacts<'a> {
     pub(super) old: bool,
+    /// Open but not reported when the Incident Room was switched off or the demo shown (`Case::report_old`).
+    pub(super) put_aside: bool,
     pub(super) first: i64,
     pub(super) cause: &'a str,
     pub(super) gone: bool,
@@ -150,6 +152,8 @@ pub(super) fn case_lines(c: &CaseFacts, now: i64, chan: &dyn Fn(&str) -> String,
     }
     let why = if c.old {
         "Not reported: it was there when watching began."
+    } else if c.put_aside && !c.gone {
+        "Not reported: the Incident Room was switched off, or the demo shown, before it was sent. Send again sends it now."
     } else if !c.named {
         "Not reported: give this cluster a name for reports above; nothing is sent for it until then."
     } else if c.wanted == 0 {
@@ -363,7 +367,7 @@ impl KubedogApp {
                 self.agent.bad.remove(c);
             }
             if r.lost_focus() && self.screenshot.is_none() {
-                match report::name_ok(&t) {
+                match report::name_ok(&t, c) {
                     Ok(n) => {
                         self.agent.typing.remove(c);
                         if n != kept {
@@ -381,7 +385,7 @@ impl KubedogApp {
                 }
             }
             // A name kept from before (prefs.json, a settings file) is checked the same way as one typed.
-            let unusable = report::name_ok(&kept).err();
+            let unusable = report::name_ok(&kept, c).err();
             if let Some(e) = self.agent.bad.get(c).or(unusable.as_ref()) {
                 ui.label(RichText::new(e).size(z(12.5)).color(WARNING()));
             } else if kept.is_empty() {
@@ -412,7 +416,7 @@ impl KubedogApp {
         let Some(c) = self.companion.cases.iter().find(|c| c.id == case_id) else { return None };
         let ctx = c.sel.ctx.clone();
         let held = c.sent.is_empty() && self.companion.log.iter().any(|l| l.case == Some(case_id) && l.step == Step::Held);
-        let f = CaseFacts { old: c.old, first: c.first, cause: &c.cause, gone: c.gone.is_some(), sent: &c.sent, solved_sent: &c.solved_sent, named: report::short_name(&self.prefs.report_names, &ctx).is_some(), wanted: wanting(&self.prefs.channels, &ctx, c.tone, airgapped), held };
+        let f = CaseFacts { old: c.old, put_aside: c.report_old, first: c.first, cause: &c.cause, gone: c.gone.is_some(), sent: &c.sent, solved_sent: &c.solved_sent, named: report::short_name(&self.prefs.report_names, &ctx).is_some(), wanted: wanting(&self.prefs.channels, &ctx, c.tone, airgapped), held };
         let now = kube::now_secs();
         let names = self.chan_names();
         let lines = case_lines(&f, now, &names, &|t| ops::ago(now, Some(t)));
@@ -504,7 +508,7 @@ impl KubedogApp {
         self.agent.shot = true;
         let (ctx, now) = (self.companion.cases[0].sel.ctx.clone(), kube::now_secs());
         self.prefs.ai.watch.entry(ctx.clone()).or_insert_with(|| "watch".into());
-        self.prefs.report_names.entry(ctx.clone()).or_insert_with(|| "shop-prod".into());
+        self.prefs.report_names.entry(ctx.clone()).or_insert_with(|| "shop".into());
         self.companion.started.insert(ctx.clone());
         self.companion.last_look.insert(ctx.clone(), now - 40);
         if self.prefs.channels.is_empty() {
@@ -545,15 +549,26 @@ mod tests {
 
     #[test]
     fn names_for_reports() {
-        use report::name_ok;
+        let name_ok = |t: &str| report::name_ok(t, "admin@shop.192.0.2.10:6443");
         assert_eq!(name_ok(" shop-prod "), Ok("shop-prod".into()));
-        assert_eq!(name_ok("web_1.eu"), Ok("web_1.eu".into()));
+        assert_eq!(name_ok("web_1.v2"), Ok("web_1.v2".into()));
+        assert_eq!(name_ok("eu-1.prod"), Ok("eu-1.prod".into()));
+        assert_eq!(name_ok("2024"), Ok("2024".into()));
         assert_eq!(name_ok("  "), Ok(String::new()));
         // Never an address or an account.
         for bad in ["admin@shop-prod", "192.0.2.10:6443", "https://192.0.2.10", "shop prod", "shop/prod", "shöp", &"a".repeat(33)] {
             assert!(name_ok(bad).is_err(), "{bad}");
         }
         assert!(name_ok(&"a".repeat(32)).is_ok());
+        // Nor what looks like a host or an IP address, nor the context's own name.
+        for bad in ["192.0.2.10", "10.0.0", "shop.example.com", "web_1.eu", "API.Shop.IO", "kube.internal", "nas.local"] {
+            assert!(name_ok(bad).unwrap_err().contains("host"), "{bad}");
+        }
+        assert!(report::name_ok("shop-prod", "shop-prod").unwrap_err().contains("context"));
+        assert!(report::name_ok("Shop-Prod", "shop-prod").is_err());
+        let mut kept = HashMap::new();
+        kept.insert("shop-prod".to_string(), "shop-prod".to_string());
+        assert_eq!(report::short_name(&kept, "shop-prod"), None);
         // A name kept from before (prefs.json, an imported file) is checked the same way when it's used.
         let mut kept = HashMap::new();
         kept.insert("ctx".to_string(), "admin@shop-prod".to_string());
@@ -608,7 +623,7 @@ mod tests {
         let when = |t: i64| format!("at {t}");
         let ok: Vec<(String, i64, Result<(), String>)> = vec![("a".into(), 100, Ok(())), ("b".into(), 101, Ok(())), ("c".into(), 102, Err("nothing answers at that address.".into()))];
         let solved = vec![("a".to_string(), 200, Ok(()))];
-        let base = CaseFacts { old: false, first: 50, cause: "", gone: false, sent: &[], solved_sent: &[], named: true, wanted: 1, held: false };
+        let base = CaseFacts { old: false, put_aside: false, first: 50, cause: "", gone: false, sent: &[], solved_sent: &[], named: true, wanted: 1, held: false };
         let f = CaseFacts { sent: &ok, solved_sent: &solved, ..base };
         assert_eq!(case_lines(&f, 300, &chan, &when), vec![(Tone::Success, "Sent to #a: problem at 100, solved at 200, #b at 101".into()), (Tone::Warning, "Not sent to #c: nothing answers at that address".into())]);
         // Sent again: only the last try per channel counts.
@@ -617,7 +632,7 @@ mod tests {
         let worse: Vec<(String, i64, Result<(), String>)> = vec![("a".into(), 100, Ok(())), ("a".into(), 150, Err("it answered 404.".into()))];
         assert_eq!(case_lines(&CaseFacts { sent: &worse, ..base }, 300, &chan, &when), vec![(Tone::Warning, "Not sent to #a: it answered 404".into())]);
         let why = |f: CaseFacts, now: i64| case_lines(&f, now, &chan, &when)[0].1.clone();
-        let base = || CaseFacts { old: false, first: 50, cause: "", gone: false, sent: &[], solved_sent: &[], named: true, wanted: 1, held: false };
+        let base = || CaseFacts { old: false, put_aside: false, first: 50, cause: "", gone: false, sent: &[], solved_sent: &[], named: true, wanted: 1, held: false };
         assert!(why(CaseFacts { old: true, named: false, ..base() }, 60).contains("there when watching began"));
         assert!(why(CaseFacts { named: false, ..base() }, 60).contains("give this cluster a name for reports"));
         assert!(why(CaseFacts { wanted: 0, ..base() }, 60).contains("no channel wants it"));

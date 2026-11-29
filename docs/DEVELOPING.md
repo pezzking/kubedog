@@ -12,6 +12,11 @@ cargo test                # unit tests
 target/release/kubedog --version
 ```
 
+Tests never start the computer's own kubectl, oc, helm or kubectl-cnpg (`Kubectl::detect` finds none in a test), so
+they never read your kubeconfig or reach a cluster; a test that needs one names a stand-in with `KUBEDOG_KUBECTL`.
+When several people or tools build at once, give each its own `CARGO_TARGET_DIR`, so they don't relink and run the
+same test program in one folder.
+
 ## Making a release
 
 ```sh
@@ -160,9 +165,10 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels` (or 0, 1, 2) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;
-  `KUBEDOG_SHOT_CHANNELS=1` makes up four channels (never saved, no keychain); with `KUBEDOG_SHOT_AIRGAPPED=on` only
+  `KUBEDOG_SHOT_CHANNELS=1` makes up five channels (never saved, no keychain); with `KUBEDOG_SHOT_AIRGAPPED=on` only
   Slack, Mattermost and Email can be added (in a picture `airgapped()` follows `KUBEDOG_SHOT_AIRGAPPED`). The made-up
-  Signal channel is off, and an off channel isn't counted as paused, so no row or top bar says "paused";
+  Signal channel is off; the made-up Teams channel is on, so with Air-gapped on (or `auto`) it shows as paused, in its
+  row, the heading and the top bar. The made-up cases are never solved by what the stand-in lists;
   `KUBEDOG_SHOT_CHANFORM=<kind>|edit|look` opens the form. Nothing is ever sent and no keychain is read in a screenshot. In unit tests `report_send` hands
   what it would send to `Reports::fake` (a test without one fails there), and the keychain helpers of report.rs
   refuse, so no test reaches the keychain or the network

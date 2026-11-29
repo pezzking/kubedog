@@ -276,7 +276,7 @@ impl KubedogApp {
                     Some(c) if k == Kind::PersistentVolumeClaims => {
                         let (t, head, notes) = face::verdict(k, c, now);
                         if t != Tone::Success {
-                            v.push(clue(92, t, format!("Claim {n}: {}", head.to_lowercase()), notes, "See the claim's events and its storage class.", go(k, &n)));
+                            v.push(clue(92, t, claim_title(&n, &head), notes, "See the claim's events and its storage class.", go(k, &n)));
                         } else if let Some(x) = self.claim_usage(&sel.ctx, &sel.ns, &n) {
                             let f = x.used / x.capacity.max(1.0);
                             if f >= 0.95 {
@@ -512,10 +512,22 @@ impl KubedogApp {
     }
 }
 
+/// "Claim data: in a phase Kubedog doesn't know": the claim's verdict after its name, only its first letter small.
+fn claim_title(n: &str, head: &str) -> String {
+    format!("Claim {n}: {}", channels::lower_first(head))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_claims_title() {
+        assert_eq!(claim_title("data", "In a phase Kubedog doesn't know"), "Claim data: in a phase Kubedog doesn't know");
+        assert_eq!(claim_title("data", "Lost: its volume is gone"), "Claim data: lost: its volume is gone");
+        assert_eq!(claim_title("data", "OOM"), "Claim data: OOM");
+    }
 
     #[test]
     fn pods_tell() {
