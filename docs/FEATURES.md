@@ -88,6 +88,13 @@ The short version is in the [README](../README.md). This is the whole list.
   (lists, overviews, objects, configuration, networking, superpowers); go to another page and ask on. Explain
   buttons are in lists next to logs and shell, on objects, in the Incident Room and on log errors.
   - Auto uses Claude Code, then Codex, Ollama or LM Studio if they're on this computer, and nothing else.
+  - Others are yours to choose: a server of your own that speaks the OpenAI way, a **LiteLLM** proxy (its address,
+    a key if it needs one, its models read from it), **OpenRouter** (a cloud; a key, its models read from it),
+    **Azure AI Foundry** (the address of your resource, a key, and the name of your deployment as the model; a
+    Microsoft login isn't supported), Anthropic with a key, or a command of your own. Keys are kept in the
+    system's keychain. A cloud is reached the way this computer reaches the internet (a proxy from the
+    environment); a server or proxy of your own is asked directly. Kubedog can't see what a LiteLLM proxy passes
+    questions on to: it counts as "your own server" unless its address is a known cloud.
     Your own server (OpenAI-compatible), Anthropic with a key, or your own command can be chosen.
   - It gets numbered facts Kubedog found, and answers point to them. It has no access to the cluster itself.
   - *Look-ups* (off, ask each time, or by itself): it names one of a few ways of reading (a list, an object,
