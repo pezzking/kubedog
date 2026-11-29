@@ -730,7 +730,7 @@ impl KubedogApp {
                 Err(e) => self.toast(e, true),
                 Ok(()) => {
                     if keep {
-                        if let Err(e) = keychain(&b).and_then(|k| k.set_password(&t).map_err(|e| e.to_string())) {
+                        if let Err(e) = keychain(&b).and_then(|k| super::ai::keep_in(&k, &t)) {
                             self.toast(format!("It isn't kept: {}", truncate(&e, 120)), true);
                         }
                     }
@@ -1149,7 +1149,7 @@ impl KubedogApp {
                         if let Some(t) = secret {
                             let b = ok.binding();
                             if before.keep && self.screenshot.is_none() {
-                                match keychain(&b).and_then(|k| k.set_password(&t).map_err(|e| e.to_string())) {
+                                match keychain(&b).and_then(|k| super::ai::keep_in(&k, &t)) {
                                     Ok(()) => ok.keep = true,
                                     Err(x) => self.toast(format!("It isn't kept: {}", truncate(&x, 120)), true),
                                 }

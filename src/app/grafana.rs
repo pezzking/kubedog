@@ -863,7 +863,7 @@ impl KubedogApp {
                             if let Some((b, s)) = self.grafana.secrets.get(ctx) {
                                 let (c, text, bad, egui) = (ctx.to_string(), kept_text(b, &s.0), self.grafana.not_kept.clone(), self.egui_ctx.clone());
                                 std::thread::spawn(move || {
-                                    if let Err(e) = keychain(&c).and_then(|e| e.set_password(&text).map_err(|e| format!("the keychain: {e}"))) {
+                                    if let Err(e) = keychain(&c).and_then(|e| super::ai::keep_in(&e, &text).map_err(|e| format!("the keychain: {e}"))) {
                                         if let Ok(mut l) = bad.lock() {
                                             l.push((c, e));
                                         }

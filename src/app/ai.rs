@@ -723,6 +723,18 @@ fn forget_key(name: &str) -> bool {
     gone(name) || old
 }
 
+/// Puts a key in the keychain. When the system says one is already there that this Kubedog may not change (kept
+/// by another copy of Kubedog, such as an older or self-built one), that one is taken out and the key put again.
+pub(super) fn keep_in(entry: &keyring::Entry, secret: &str) -> Result<(), String> {
+    match entry.set_password(secret) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            let _ = entry.delete_credential();
+            entry.set_password(secret).map_err(|_| format!("{first}. An older entry is in the way: remove the one named kubedog in the system's keychain (Keychain Access on a Mac), then try again"))
+        }
+    }
+}
+
 fn key_of(id: &str, address: &str) -> Result<Option<String>, String> {
     if key_name(id, address).is_none() {
         return Ok(None);
@@ -1533,7 +1545,7 @@ impl KubedogApp {
             let mut word = None;
             let tip = "Enter the address first: a key is kept for that address only.";
             if ui.add_enabled(!k.is_empty() && known, egui::Button::new(RichText::new("Keep it in the keychain").size(z(13.0)))).on_disabled_hover_text(if known { "Paste the key first." } else { tip }).clicked() {
-                word = Some(match self.ai_gate().and_then(|_| keychain(id, address)?.set_password(&k).map_err(|e| e.to_string())) {
+                word = Some(match self.ai_gate().and_then(|_| keep_in(&keychain(id, address)?, &k)) {
                     Ok(()) => {
                         // One from before keys went by address is gone with it.
                         if let Some((old, _)) = said.split_once('@') {
@@ -1541,7 +1553,7 @@ impl KubedogApp {
                         }
                         "kept".to_string()
                     }
-                    Err(e) => format!("not kept: {}", truncate(&e, 120)),
+                    Err(e) => format!("not kept: {}", truncate(&e, 260)),
                 });
             }
             if ui.add_enabled(known, egui::Button::new(RichText::new("Forget it").size(z(13.0)))).on_disabled_hover_text(tip).clicked() {
