@@ -722,6 +722,7 @@ impl KubedogApp {
             // Test aid: sample settings for a screenshot, kept in memory only (nothing is saved).
             if let Ok(v) = serde_json::from_str::<Value>(&j) {
                 app.prefs = prefs_from_json(&v);
+                app.scopes = std::sync::Arc::new(scope::load(&app.prefs.rights));
             }
         }
         set_ctx_look(&app.prefs);

@@ -316,7 +316,10 @@ impl KubedogApp {
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(38.0);
-                    ui.vertical(|ui| self.namespaces_field(ui, name, false));
+                    ui.vertical(|ui| {
+                        self.namespaces_field(ui, name, false);
+                        self.rights_status(ui, name);
+                    });
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(38.0);

@@ -707,6 +707,7 @@ impl KubedogApp {
                             kv(ui, "File", short_path(&c.source));
                             ui.add_space(4.0);
                             self.namespaces_field(ui, &c.name.clone(), true);
+                            self.rights_status(ui, &c.name.clone());
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 let picked = self.picker.contains(&c.name);

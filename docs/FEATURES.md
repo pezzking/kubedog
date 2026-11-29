@@ -19,6 +19,9 @@ The short version is in the [README](../README.md). This is the whole list.
   - The answers are kept on this computer, so the next start needn't ask. They're asked again when the kubeconfig
     says something else about the cluster (another address or another user), and on Refresh, a new login or a
     change of the cluster's namespaces. If your rights in a cluster change and nothing else does, press Refresh.
+  - When something is held back, the cluster's settings (start page and Settings > Clusters) show a line
+    **Restricted** with what your account may not read, and **Check again** to forget it and ask anew. Nothing
+    is shown for a cluster without restrictions.
 - **Several clusters at once:** each cluster has its own colour stripe in every list, the namespace
   menu is grouped by cluster, and every confirmation says which cluster it acts on.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,

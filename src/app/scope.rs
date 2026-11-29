@@ -156,6 +156,36 @@ fn scope_from(may: &HashMap<String, bool>) -> Option<Scope> {
     Some(if all { Scope { all, secrets: *may.get("secrets")?, namespaces: true } } else { Scope { all, secrets: false, namespaces: *may.get("namespaces")? } })
 }
 
+/// In words, what these answers say the account may not read; empty when nothing is held back. Only what Kubedog
+/// has pages for: a kind of some operator that the cluster doesn't even have would only confuse.
+pub(super) fn restricted(may: &HashMap<String, bool>) -> Vec<String> {
+    let no = |k: &str| may.get(k) == Some(&false);
+    let mut out = vec![];
+    if no("pods") {
+        out.push("all namespaces".to_string());
+    } else if no("secrets") {
+        out.push("secrets in all namespaces".to_string());
+    }
+    if no("namespaces") {
+        out.push("the list of namespaces".to_string());
+    }
+    let mut kinds: Vec<String> = GROUPS.iter().flat_map(|g| g.1.iter()).filter(|k| !k.namespaced() && **k != Kind::Namespaces && no(k.resource())).map(|k| match k.label().to_lowercase().as_str() {
+        "crds" => "custom resource definitions".to_string(),
+        "persistent volume" => "persistent volumes".to_string(),
+        l => l.to_string(),
+    }).collect();
+    kinds.sort();
+    kinds.dedup();
+    out.extend(kinds);
+    if no("nodes.metrics.k8s.io") {
+        out.push("node usage".to_string());
+    }
+    let mut spaces: Vec<&str> = may.iter().filter(|(k, b)| !**b && k.starts_with("secrets@")).filter_map(|(k, _)| k.split_once('@').map(|x| x.1)).collect();
+    spaces.sort();
+    out.extend(spaces.into_iter().map(|n| format!("secrets in {n}")));
+    out
+}
+
 /// The answers as they're written in the settings. None while a cluster is being asked: written the next time.
 pub(super) fn saved(known: &Known) -> Option<Value> {
     let clusters = known.clusters.try_lock().ok()?;
@@ -266,6 +296,33 @@ pub(super) fn limit_for(s: Scope, secrets: bool, own: &str) -> Option<Vec<String
 }
 
 impl KubedogApp {
+    /// In a cluster's settings: what the account may not read there, as the cluster answered, and a button to ask
+    /// again. Nothing at all when nothing is held back.
+    pub(super) fn rights_status(&mut self, ui: &mut Ui, ctx: &str) {
+        let Some(list) = self.scopes.clusters.try_lock().ok().and_then(|m| m.get(ctx).cloned()).and_then(|one| one.try_lock().ok().map(|a| restricted(&a.may))) else { return };
+        if list.is_empty() {
+            return;
+        }
+        let mut again = false;
+        ui.horizontal_top(|ui| {
+            left_cell(ui, [z(130.0), z(20.0)], egui::Label::new(RichText::new("Restricted").color(TEXT_SUBTLE())));
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new(format!("Your account may not read: {}.", list.join(", "))).color(WARNING())).wrap());
+                ui.add(egui::Label::new(RichText::new("The cluster said so when Kubedog asked, and Kubedog doesn't try these. It's remembered until the kubeconfig changes for this cluster.").size(z(11.5)).color(TEXT_PLACEHOLDER())).wrap());
+                again = ui.small_button("Check again").on_hover_text("Forget this and ask the cluster again what your account may read").clicked();
+            });
+        });
+        if again {
+            forget(&self.scopes, ctx);
+            if self.connected && self.active.iter().any(|c| c == ctx) {
+                self.refresh_current(true);
+                self.toast(format!("{}: asking again what your account may read", ctx_label(ctx)), false);
+            } else {
+                self.toast(format!("{}: asked again when it's opened", ctx_label(ctx)), false);
+            }
+        }
+    }
+
     /// A refresh by hand: what the account may read is asked again.
     pub(super) fn rights_again(&mut self) {
         for c in self.active.clone() {
@@ -429,6 +486,21 @@ mod tests {
         // A kind the cluster doesn't have counts as no.
         assert_eq!(said(&Err("Warning: the server doesn't have a resource type 'routes'".into())), Some(false));
         assert!(refusal("nodes").contains("orbidden"));
+    }
+
+    #[test]
+    fn what_is_held_back_in_words() {
+        let m = |l: &[(&str, bool)]| -> HashMap<String, bool> { l.iter().map(|(k, b)| (k.to_string(), *b)).collect() };
+        // Nothing held back: nothing to show.
+        assert!(restricted(&m(&[("pods", true), ("secrets", true), ("nodes", true)])).is_empty());
+        assert!(restricted(&m(&[])).is_empty());
+        // All but secrets.
+        assert_eq!(restricted(&m(&[("pods", true), ("secrets", false)])), ["secrets in all namespaces"]);
+        // A limited account. A kind of an operator the cluster doesn't have isn't named.
+        let l = restricted(&m(&[("pods", false), ("namespaces", false), ("nodes", false), ("persistentvolumes", false), ("routes.route.openshift.io@shop", false), ("secrets@db", false), ("secrets@shop", true)]));
+        assert_eq!(l[..2], ["all namespaces", "the list of namespaces"]);
+        assert!(l.contains(&"nodes".to_string()) && l.contains(&"persistent volumes".to_string()) && l.last().map(String::as_str) == Some("secrets in db"));
+        assert!(!l.iter().any(|x| x.contains("route") || x.contains("shop")), "{l:?}");
     }
 
     #[test]
