@@ -160,7 +160,8 @@ impl KubedogApp {
                 return;
             }
             if let Some(p) = app.split.as_mut().and_then(|s| s.shells.get_mut(i)) {
-                p.dock.screen(&mut child, 12.5);
+                let size = app.prefs.term_size;
+                p.dock.screen(&mut child, size);
                 after[i] = p.dock.focused;
             }
         });

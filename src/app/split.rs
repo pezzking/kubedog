@@ -592,6 +592,12 @@ impl KubedogApp {
             ui.label(RichText::new(what).size(z(17.0)).strong().color(TEXT_DEFAULT()));
             let cl = if ctxs.len() > 1 { format!("{} clusters", ctxs.len()) } else { ctxs.iter().next().map(|c| ctx_label(c)).unwrap_or_default() };
             ui.label(RichText::new(cl).size(z(12.0)).color(TEXT_SUBTLE()));
+            if kind == SplitKind::Shells {
+                ui.add_space(u(12.0));
+                if text_size_buttons(ui, &mut self.prefs.term_size, TERM_SIZES, false) {
+                    self.save();
+                }
+            }
             if kind == SplitKind::Logs {
                 ui.add_space(u(12.0));
                 if let Some(s) = self.split.as_mut() {
@@ -721,6 +727,7 @@ impl KubedogApp {
 
     fn split_logs(&mut self, ui: &mut Ui, clusters: bool) {
         let mut restart = false;
+        let mut resized = false;
         let mut copied: Option<(usize, usize)> = None;
         let mut clear = false;
         let merged = self.split.as_ref().map(|s| s.merged).unwrap_or(false);
@@ -743,12 +750,16 @@ impl KubedogApp {
             ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)");
             restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed containers").changed();
             ui.checkbox(&mut self.log_prefs.wrap, "Wrap");
+            resized = text_size_buttons(ui, &mut self.prefs.log_size, LOG_SIZES, false);
             if !merged {
                 if let Some(s) = self.split.as_mut() {
                     ui.checkbox(&mut s.together, "Scroll together").on_hover_text("Scrolling one part moves the others to the same moment");
                 }
             }
         });
+        if resized {
+            self.save();
+        }
         ui.horizontal(|ui| {
             filter_box(ui, &mut self.log_prefs.filter, "Filter lines of all pods…", 260.0);
             let (n, live) = self.split.as_ref().map(|s| (s.logs.iter().map(|p| p.lines.len()).sum::<usize>(), s.logs.iter().filter(|p| p.running).count())).unwrap_or((0, 0));

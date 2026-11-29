@@ -458,6 +458,14 @@ impl KubedogApp {
                 self.save();
             }
         });
+        card(ui, |ui| {
+            row(ui, "Text size", |ui| {
+                if ui.add(egui::Slider::new(&mut self.prefs.term_size, TERM_SIZES.0..=TERM_SIZES.1).step_by(1.0).fixed_decimals(0).suffix(" pt")).changed() {
+                    self.save();
+                }
+            });
+            hint(ui, "For the terminal at the bottom, the Shell page and shells side by side. A− and A+ on each of them change the same size.");
+        });
         self.settings_shell(ui);
     }
 
@@ -466,7 +474,7 @@ impl KubedogApp {
         let mut changed = false;
         card(ui, |ui| {
             row(ui, "Text size", |ui| {
-                changed |= ui.add(egui::Slider::new(&mut self.prefs.log_size, 9.0..=20.0).step_by(1.0).fixed_decimals(0).suffix(" pt")).changed();
+                changed |= ui.add(egui::Slider::new(&mut self.prefs.log_size, LOG_SIZES.0..=LOG_SIZES.1).step_by(1.0).fixed_decimals(0).suffix(" pt")).changed();
             });
             row(ui, "Start with", |ui| {
                 egui::ComboBox::from_id_salt("log-since").selected_text(since_label(&self.prefs.log_since)).width(160.0).show_ui(ui, |ui| {

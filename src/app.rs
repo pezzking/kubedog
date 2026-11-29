@@ -2612,6 +2612,8 @@ pub(crate) struct Prefs {
     metrics_secs: u64,
     /// Log viewer: text size, and the defaults a new log view starts with.
     log_size: f32,
+    /// The text size of every terminal in Kubedog (the dock, the Shell page, shells side by side).
+    term_size: f32,
     log_since: String,
     log_wrap: bool,
     log_timestamps: bool,
@@ -2725,6 +2727,7 @@ impl Default for Prefs {
             refresh_secs: REFRESH_EVERY.as_secs(),
             metrics_secs: METRICS_EVERY.as_secs(),
             log_size: 12.0,
+            term_size: 13.0,
             log_since: DEFAULT_SINCE.into(),
             log_wrap: true,
             kubectl_path: String::new(),
@@ -2833,7 +2836,8 @@ fn prefs_from_json(v: &Value) -> Prefs {
         first_page: v["first_page"].as_str().filter(|x| FIRST_PAGES.iter().any(|f| f.0 == *x)).map(String::from).unwrap_or(d.first_page.clone()),
         refresh_secs: v["refresh_secs"].as_u64().filter(|x| REFRESH_CHOICES.contains(x)).unwrap_or(d.refresh_secs),
         metrics_secs: v["metrics_secs"].as_u64().filter(|x| METRICS_CHOICES.contains(x)).unwrap_or(d.metrics_secs),
-        log_size: v["log_size"].as_f64().map(|x| (x as f32).clamp(9.0, 20.0)).unwrap_or(d.log_size),
+        log_size: v["log_size"].as_f64().map(|x| (x as f32).clamp(LOG_SIZES.0, LOG_SIZES.1)).unwrap_or(d.log_size),
+        term_size: v["term_size"].as_f64().map(|x| (x as f32).clamp(TERM_SIZES.0, TERM_SIZES.1)).unwrap_or(d.term_size),
         log_since: {
             let known = |s: &str| Some(since_choice(s)).filter(|x| SINCE_CHOICES.contains(x)).map(String::from);
             match (v["log_since2"].as_str(), v["log_since"].as_str()) {
@@ -2963,6 +2967,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "refresh_secs": p.refresh_secs,
         "metrics_secs": p.metrics_secs,
         "log_size": p.log_size,
+        "term_size": p.term_size,
         "log_since": p.log_since,
         // Written since the last lines became the start: what's here was seen (and maybe chosen) since then.
         "log_since2": p.log_since,
@@ -3546,6 +3551,29 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             add(ui)
         })
         .inner
+}
+
+/// The smallest and largest text of logs, and of terminals.
+const LOG_SIZES: (f32, f32) = (9.0, 20.0);
+const TERM_SIZES: (f32, f32) = (8.0, 24.0);
+
+/// One step smaller or larger, within the limits.
+fn stepped(size: f32, up: bool, limits: (f32, f32)) -> f32 {
+    (size.round() + if up { 1.0 } else { -1.0 }).clamp(limits.0, limits.1)
+}
+
+/// A− and A+ right where the text is read: the same size as in Settings. `reversed` where the row is filled from
+/// the right. Returns whether the size changed.
+fn text_size_buttons(ui: &mut Ui, size: &mut f32, limits: (f32, f32), reversed: bool) -> bool {
+    let was = *size;
+    for up in if reversed { [true, false] } else { [false, true] } {
+        let (label, tip, at_end) = if up { ("A+", "Larger text", was >= limits.1) } else { ("A−", "Smaller text", was <= limits.0) };
+        let r = ui.add_enabled(!at_end, egui::Button::new(RichText::new(label).size(z(12.5)).color(TEXT_MUTED())).fill(BG_MUTED()).corner_radius(CornerRadius::same(5)));
+        if r.on_hover_text(format!("{tip} ({was:.0} pt)")).clicked() {
+            *size = stepped(was, up, limits);
+        }
+    }
+    *size != was
 }
 
 fn button(ui: &mut Ui, text: &str, primary: bool, danger: bool) -> bool {
@@ -6417,6 +6445,7 @@ impl KubedogApp {
             .filter_map(|c| c["name"].as_str().map(String::from))
             .collect();
         let mut restart = false;
+        let mut resized = false;
         let mut copied: Option<usize> = None;
         ui.horizontal_wrapped(|ui| {
             if containers.len() > 1 {
@@ -6456,7 +6485,11 @@ impl KubedogApp {
             restart |= ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)").changed();
             restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed container").changed();
             ui.checkbox(&mut self.log_prefs.wrap, "Wrap");
+            resized = text_size_buttons(ui, &mut self.prefs.log_size, LOG_SIZES, false);
         });
+        if resized {
+            self.save();
+        }
         ui.horizontal(|ui| {
             filter_box(ui, &mut self.log_prefs.filter, "Filter lines…", 220.0);
             let (n, running) = self.log.as_ref().map(|l| (l.lines.len(), l.running)).unwrap_or((0, false));
@@ -7647,7 +7680,14 @@ impl eframe::App for KubedogApp {
                 .default_size(self.term.height())
                 .size_range(120.0..=900.0)
                 .frame(Frame::new().fill(BG_DEFAULT()).inner_margin(Margin::symmetric(8, 6)).stroke(Stroke::new(1.0, BORDER_SUBTLE())))
-                .show(ui, |ui| self.term.ui(ui));
+                .show(ui, |ui| {
+                    self.term.text_size = self.prefs.term_size;
+                    self.term.ui(ui)
+                });
+            if self.term.text_size != self.prefs.term_size {
+                self.prefs.term_size = self.term.text_size;
+                KubedogApp::save(self);
+            }
             self.term.set_height(r.response.rect.height());
         } else if self.term.has_sessions() {
             egui::Panel::bottom("terminal-tab")
@@ -8216,6 +8256,7 @@ mod tests {
         p.refresh_secs = 30;
         p.metrics_secs = 60;
         p.log_size = 15.0;
+        p.term_size = 17.0;
         p.log_since = "1h".into();
         p.log_wrap = false;
         p.log_timestamps = false;
@@ -8240,6 +8281,14 @@ mod tests {
         assert_eq!(back.first_page, "events");
         assert_eq!((back.refresh_secs, back.metrics_secs), (30, 60));
         assert_eq!(back.log_size, 15.0);
+        assert_eq!(back.term_size, 17.0);
+        // Out of range in the file: brought within the limits; missing: the usual size.
+        assert_eq!(prefs_from_json(&serde_json::json!({"term_size": 90, "log_size": 2})).term_size, TERM_SIZES.1);
+        assert_eq!(prefs_from_json(&serde_json::json!({})).term_size, 13.0);
+        // A− and A+: one step, never past the ends, and a size with a half in it lands on a whole one.
+        assert_eq!((stepped(12.0, true, LOG_SIZES), stepped(12.0, false, LOG_SIZES)), (13.0, 11.0));
+        assert_eq!((stepped(20.0, true, LOG_SIZES), stepped(9.0, false, LOG_SIZES)), (20.0, 9.0));
+        assert_eq!(stepped(12.5, true, TERM_SIZES), 14.0);
         assert_eq!(back.log_since, "1h");
         // The start for whoever chose nothing: the last 100 lines; also for an old file without it, or a value not known.
         assert_eq!(Prefs::default().log_since, "100 lines");

@@ -109,7 +109,6 @@ pub(super) struct Shells {
     hide_tools: bool,
     /// The person closed the last one: the next isn't opened by itself.
     closed: bool,
-    size: f32,
     /// What the shells were last told about protection.
     told: String,
     /// The Linuxes on this Windows computer (WSL), the default one first.
@@ -731,9 +730,6 @@ impl KubedogApp {
             said(ui, "The Shell is switched off in Settings > Superpowers.", TEXT_SUBTLE());
             return;
         }
-        if self.shells.size == 0.0 {
-            self.shells.size = 13.0;
-        }
         // For pictures: no shell is started.
         if self.screenshot.is_some() && !self.shells.dock.has_sessions() && std::env::var("KUBEDOG_SHOT_SHELL").is_ok() {
             let c = self.active.first().cloned().unwrap_or_default();
@@ -760,7 +756,7 @@ impl KubedogApp {
         if !self.shells.hide_tools {
             egui::Panel::right("shell-tools").resizable(true).default_size(u(300.0)).size_range(200.0..=520.0).frame(Frame::new().fill(BG_DEFAULT()).inner_margin(Margin { left: 12, right: 0, top: 0, bottom: 0 })).show(ui, |ui| self.shell_tools(ui));
         }
-        let size = self.shells.size;
+        let size = self.prefs.term_size;
         // One keyboard for the whole app: not this shell while the terminal at the bottom has it.
         if self.term.open && self.term.focused {
             self.shells.dock.focused = false;
@@ -841,11 +837,8 @@ impl KubedogApp {
                 if chip_button(ui, "Tools", !self.shells.hide_tools) {
                     self.shells.hide_tools = !self.shells.hide_tools;
                 }
-                if button(ui, "A+", false, false) {
-                    self.shells.size = (self.shells.size + 1.0).min(24.0);
-                }
-                if button(ui, "A−", false, false) {
-                    self.shells.size = (self.shells.size - 1.0).max(8.0);
+                if text_size_buttons(ui, &mut self.prefs.term_size, TERM_SIZES, true) {
+                    self.save();
                 }
                 if let Some((c, seen)) = self.shell_seen() {
                     let (c, ns) = seen.now.unwrap_or((c, String::new()));

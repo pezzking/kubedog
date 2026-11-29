@@ -179,11 +179,13 @@ pub(crate) struct Dock {
     height: f32,
     /// The screen size the dock had last time it was drawn (rows, cols).
     last_size: Option<(u16, u16)>,
+    /// The text size of the dock at the bottom; its A− and A+ change it, the app keeps it.
+    pub(crate) text_size: f32,
 }
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { sessions: vec![], active: 0, open: false, focused: false, height: 260.0, last_size: None }
+        Dock { sessions: vec![], active: 0, open: false, focused: false, height: 260.0, last_size: None, text_size: 13.0 }
     }
 }
 
@@ -390,13 +392,14 @@ impl Dock {
                     self.open = false;
                     self.focused = false;
                 }
+                super::text_size_buttons(ui, &mut self.text_size, super::TERM_SIZES, true);
                 ui.label(RichText::new(if self.focused { "typing goes to the shell · click outside to leave" } else { "click to type" }).size(z(11.5)).color(TEXT_PLACEHOLDER()));
             });
         });
         if let Some(i) = close {
             self.close_tab(i);
         }
-        self.screen(ui, 12.5);
+        self.screen(ui, self.text_size);
     }
 
     /// The active session's screen, filling what's there.
