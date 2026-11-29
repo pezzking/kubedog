@@ -215,8 +215,10 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Right click** on a row of a list: open it, logs, shell, port forward, YAML, events; for a pod also restart
   or open its deployment (stateful set, daemon set) and open its node; restart, scale, cordon or drain where that fits;
   copy its name; delete. With several ticked, also what can be done with all of them. Changes go through the lock.
-- **Protection:** every cluster starts protected; Settings > Clusters can let one, or all, start with changes allowed
-  (changes still ask before they're done).
+- **Protection:** a cluster starts with changes allowed, and every change still asks before it's done, saying what
+  will happen. Settings > Clusters can have one, or all, start protected, and the lock protects one for the session:
+  a protected cluster refuses changes until they're allowed with its lock. (Until 2026-11-29 every cluster started
+  protected; a cluster that was set to start with changes allowed still does, and the others now do too.)
 - **Favorites:** a star on every page of the sidebar (shown under the mouse) puts it in Favorites at the top; starred
   namespaces are first in the namespace menu and starred on the Namespaces page.
 - **A login that has ended is said, and OpenShift's can be renewed from Kubedog:** when a cluster answers that you
@@ -254,7 +256,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings as a file** (Settings > General): everything from Settings written to one file, the namespaces listed per
   cluster included, and read in again on another computer or after a reinstall. No password or key is in it. What a
   file never changes: your kubeconfig files (they go along by where they are, and are added when they're there),
-  your logins, which clusters start with changes allowed, and AI stays off unless it's on already. You're shown what
+  your logins, and AI stays off unless it's on already. Protection goes along, but a file only adds to it: a cluster
+  protected here stays protected. You're shown what
   the file holds and asked before anything changes.
   - The Ai Agent's channels go along without their secrets (addresses, tokens, passwords: those are in the
     keychain), without who gets the messages (mail addresses, phone numbers, chat ids) and with only the host they
@@ -325,7 +328,8 @@ The short version is in the [README](../README.md). This is the whole list.
     cluster's own volume bookkeeping): the boxes left of a row, ⌘-click, ⇧-click for a range, ⌘A for all that's shown.
     Delete, or restart for workloads. One confirmation says what happens: what's made again, what goes down, what
     still uses them, whether data is lost. Each row also has the icons.
-  - Every cluster starts **protected**; you unlock it for the session before changing anything.
+  - A cluster can be **protected** (its lock, or from the start in Settings > Clusters): then changes are refused
+    until they're allowed for the session.
   - Every change asks for confirmation first.
 - **Shells:** a built-in terminal docked at the bottom (⌘J), or your terminal app.
 - **Dashboards:** cluster and workloads overviews, a Service Map, and storage usage per volume claim.

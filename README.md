@@ -11,8 +11,9 @@ A fast desktop app for Kubernetes clusters, for macOS, Windows and Linux. It tal
 
 - **See what's wrong first.** Every page starts with what is, then why, then what to do: "2 workloads failing", "No
   node found for it yet".
-- **Every cluster starts protected.** Nothing is scaled, deleted or restarted until you unlock that cluster and
-  confirm, and the confirmation says which cluster it acts on.
+- **Every change asks first.** Nothing is scaled, deleted or restarted until you confirm, and the confirmation says
+  what will happen and which cluster it acts on. A cluster can be protected (its lock, or Settings > Clusters): then
+  it refuses changes until you allow them.
 - **Several clusters side by side**, each with its own colour in every list.
 - **Up to four pods side by side:** tick 2 to 4 pods for their logs on one page (one set of controls, scrolling
   together by time, or merged into one list), or a shell in each. Every shell has its own input: what you type goes
@@ -124,8 +125,8 @@ internet, take the `.dmg`.
 
 1. Open Kubedog. The start page lists every cluster from your kubeconfig files (`KUBEDOGCONFIG`, then `KUBECONFIG`,
    then `~/.kube/config`); more files can be added in the app.
-2. Click a cluster to open it. It's protected: you can look at everything, and nothing can be changed.
-3. To change something, click the lock next to the cluster's name and confirm.
+2. Click a cluster to open it. Every change asks before it's done; to protect a cluster for the session, click the
+   lock next to its name (or have it start protected in Settings > Clusters).
 
 No `kubectl` on the computer? The first page says so and how to install it, and offers a made-up sample cluster to
 look around in. Optional extras: `helm` for the Helm page, the `kubectl cnpg` plugin for live Postgres state, `curl`

@@ -5,6 +5,7 @@ use work::said;
 
 /// What stays with the computer it was made on: what was open, where its programs are, which logins its keychain
 /// holds, and which clusters start with changes allowed (a file never takes protection away).
+/// (Protection travels, but a file only adds to it: see `import_into`. The old "open_*" keys aren't read any more.)
 const LOCAL: [&str; 13] = ["kubeconfigs", "session", "contexts", "kubectl_path", "logins", "open_at_start", "open_all", "update_last", "update_latest", "update_skip", "update_tried", "update_fails", "airgapped_auto"];
 
 #[derive(Default)]
@@ -52,6 +53,15 @@ pub(super) fn import_into(now: &Prefs, file: &Value, exists: &dyn Fn(&str) -> bo
             m.remove("log_since2");
         }
     }
+    // A file never takes protection away: what's protected here stays so, and the file can add to it.
+    j["protect_all"] = (now.protect_all || file["settings"]["protect_all"].as_bool().unwrap_or(false)).into();
+    let mut protect: Vec<String> = now.protect_at_start.clone();
+    for c in file["settings"]["protect_at_start"].as_array().into_iter().flatten().filter_map(|c| c.as_str()) {
+        if !protect.iter().any(|x| x == c) {
+            protect.push(c.to_string());
+        }
+    }
+    j["protect_at_start"] = protect.into();
     // AI is only ever switched on by hand, on the computer it runs on.
     if !now.ai.on {
         j["ai"]["on"] = false.into();
@@ -323,13 +333,13 @@ mod tests {
         p.ctx_alias.insert("shop".into(), "Shop".into());
         p.powers.insert("shell".into(), "off".into());
         p.kubectl_path = "/opt/tools/kubectl".into();
-        p.open_all = true;
+        p.protect_at_start = vec!["shop".into()];
         p.ai.on = true;
         p.kubeconfigs = vec![KubeFile { path: "/files/one".into(), enabled: true, managed: false }, KubeFile { path: "/own/pasted".into(), enabled: true, managed: true }];
         let file = export_json(&p);
         let text = file.to_string();
         // Nothing of this computer, and no pasted kubeconfig.
-        assert!(!text.contains("/opt/tools/kubectl") && !text.contains("/own/pasted") && !text.contains("open_all") && file["settings"]["session"].is_null());
+        assert!(!text.contains("/opt/tools/kubectl") && !text.contains("/own/pasted") && file["settings"]["protect_at_start"] == serde_json::json!(["shop"]) && file["settings"]["session"].is_null());
         assert_eq!(file["kubeconfig_files"], serde_json::json!([{"path": "/files/one", "enabled": true}]));
 
         // On another computer: its own things stay, the rest follows the file.
@@ -343,7 +353,20 @@ mod tests {
         assert_eq!(got.powers["shell"], "off");
         assert_eq!(got.kubectl_path, "/usr/bin/kubectl");
         // A file takes no protection away and doesn't switch AI on.
-        assert!(!got.open_all && got.open_at_start.is_empty() && !got.ai.on);
+        assert!(!got.ai.on);
+        // Protection: a file adds to it ("shop" from the file) and never takes away what's protected here.
+        assert_eq!(got.protect_at_start, ["shop"]);
+        let mut guarded = here.clone();
+        guarded.protect_at_start = vec!["prod".into()];
+        guarded.protect_all = true;
+        let (g, _) = import_into(&guarded, &file, &|_| false).unwrap();
+        assert!(g.protect_all);
+        assert_eq!(g.protect_at_start, ["prod", "shop"]);
+        let mut none = file.clone();
+        none["settings"]["protect_at_start"] = serde_json::json!([]);
+        none["settings"]["protect_all"] = false.into();
+        let (g, _) = import_into(&guarded, &none, &|_| false).unwrap();
+        assert!(g.protect_all && g.protect_at_start == ["prod"]);
         assert_eq!(got.kubeconfigs.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/here/config", "/files/one"]);
         assert!(said.contains("1 clusters") && said.contains("1 kubeconfig files to add"), "{said}");
 

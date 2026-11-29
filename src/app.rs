@@ -1937,6 +1937,10 @@ impl KubedogApp {
             }
         } else {
             self.active.push(name.to_string());
+            // A cluster added to the open ones starts as Settings says, as when connecting.
+            if !self.demo && starts_unlocked(&self.prefs, name) {
+                self.unlocked.insert(name.to_string());
+            }
         }
         if let Some(s) = &self.selected {
             if !self.active.contains(&s.ctx) {
@@ -2631,11 +2635,13 @@ pub(crate) struct Prefs {
     ctx_order: Vec<String>,
     /// The order of the sidebar's parts, once the person has changed it.
     sidebar: Vec<String>,
-    /// Clusters that start with changes allowed; `open_all`: every one.
-    open_at_start: Vec<String>,
+    /// Clusters that start protected; `protect_all`: every one. Others start with changes allowed (which still
+    /// ask before they're done). Before 2026-11-29 it was the other way round, and saved as "open_at_start" and
+    /// "open_all": those aren't read any more.
+    protect_at_start: Vec<String>,
     /// Favorite pages: (page, what it's called), in the order they were starred.
     fav_pages: Vec<(String, String)>,
-    open_all: bool,
+    protect_all: bool,
     /// What the Shell superpower opens: empty for the usual shell, or "wsl:<name>".
     shell: String,
     /// On Windows, with a Linux chosen above: the whole app works through it (its kubectl, helm and kubeconfig).
@@ -2732,9 +2738,9 @@ impl Default for Prefs {
             ctx_color: HashMap::new(),
             ctx_order: vec![],
             sidebar: vec![],
-            open_at_start: vec![],
+            protect_at_start: vec![],
             fav_pages: vec![],
-            open_all: false,
+            protect_all: false,
             shell: String::new(),
             wsl_app: false,
             groups: vec![],
@@ -2805,9 +2811,9 @@ fn prefs_from_json(v: &Value) -> Prefs {
             .unwrap_or_default(),
         hidden_contexts: strs("hidden_contexts"),
         sidebar: strs("sidebar"),
-        open_at_start: strs("open_at_start"),
+        protect_at_start: strs("protect_at_start"),
         fav_pages: v["fav_pages"].as_array().map(|a| a.iter().filter_map(|f| Some((f["page"].as_str()?.to_string(), f["label"].as_str()?.to_string()))).collect()).unwrap_or_default(),
-        open_all: v["open_all"].as_bool().unwrap_or(false),
+        protect_all: v["protect_all"].as_bool().unwrap_or(false),
         shell: v["shell"].as_str().unwrap_or("").to_string(),
         wsl_app: v["wsl_app"].as_bool().unwrap_or(false),
         // "Continue where I left off" is the default; a file from before it existed (its "startup"
@@ -2937,9 +2943,9 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "kubeconfigs": p.kubeconfigs.iter().map(|f| serde_json::json!({"path": f.path, "enabled": f.enabled, "managed": f.managed})).collect::<Vec<_>>(),
         "hidden_contexts": p.hidden_contexts,
         "sidebar": p.sidebar,
-        "open_at_start": p.open_at_start,
+        "protect_at_start": p.protect_at_start,
         "fav_pages": p.fav_pages.iter().map(|f| serde_json::json!({"page": f.0, "label": f.1})).collect::<Vec<_>>(),
-        "open_all": p.open_all,
+        "protect_all": p.protect_all,
         "shell": p.shell,
         "wsl_app": p.wsl_app,
         "startup2": p.startup,
@@ -3682,11 +3688,14 @@ impl KubedogApp {
         self.split_keep_clusters();
         self.connected = true;
         self.start_settings = false;
-        // Changes allowed from the start where Settings says so (never in a picture, never with demo data).
-        if self.screenshot.is_none() && !self.demo {
+        // Changes allowed from the start, unless Settings protects the cluster. (Also in a picture, which never
+        // changes anything whatever the lock says; not with demo data, whose actions are off.)
+        if !self.demo {
             for c in &self.active {
-                if self.prefs.open_all || self.prefs.open_at_start.contains(c) {
+                if starts_unlocked(&self.prefs, c) {
                     self.unlocked.insert(c.clone());
+                } else {
+                    self.unlocked.remove(c);
                 }
             }
         }
@@ -6515,9 +6524,9 @@ impl KubedogApp {
                     Dialog::Protected { ctx } => {
                         ui.label(RichText::new("This context is protected").size(z(16.0)).strong().color(TEXT_DEFAULT()));
                         ui.add_space(6.0);
-                        ui.add(egui::Label::new(RichText::new(format!("Changes to “{}” are blocked so nothing is changed by accident: every cluster starts protected when Kubedog opens. Allow changes for this session (the lock at the top left does the same), then try again.", ctx_label(ctx))).color(TEXT_MUTED())).wrap());
+                        ui.add(egui::Label::new(RichText::new(format!("Changes to “{}” are blocked so nothing is changed by accident: it's protected, by its lock or in Settings > Clusters. Allow changes for this session (the lock at the top left does the same), then try again.", ctx_label(ctx))).color(TEXT_MUTED())).wrap());
                         ui.add_space(4.0);
-                        ui.add(egui::Label::new(RichText::new("In Settings > Clusters a cluster, or all of them, can start with changes allowed. Changes still ask before they're done.").size(z(12.5)).color(TEXT_SUBTLE())).wrap());
+                        ui.add(egui::Label::new(RichText::new("In Settings > Clusters a cluster, or all of them, can start protected. Changes always ask before they're done.").size(z(12.5)).color(TEXT_SUBTLE())).wrap());
                         ui.add_space(14.0);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if button(ui, "Allow changes", true, false) {
@@ -7416,7 +7425,13 @@ impl eframe::App for KubedogApp {
         }
         // Test aid, only with --screenshot: KUBEDOG_SHOT_MOUSE="click 900,20; right 900,300; hover 5,5; drag 910,300 910,120; hold 1,1 2,2; back 900,400; forward 900,400"
         // (points; back and forward are the mouse's side buttons; hold presses and moves without letting go). Runs once the page has its data.
-        // Test aid: KUBEDOG_SHOT_PROTECTED=1 shows what a change in a protected cluster says.
+        // Test aids: KUBEDOG_SHOT_LOCK=1 protects the open clusters (the lock's look); KUBEDOG_SHOT_PROTECTED=1 also
+        // shows what a change in a protected cluster says.
+        if self.screenshot.is_some() && self.connected && self.frames >= 70 && (std::env::var("KUBEDOG_SHOT_LOCK").is_ok() || std::env::var("KUBEDOG_SHOT_PROTECTED").is_ok()) {
+            for c in self.active.clone() {
+                self.unlocked.remove(&c);
+            }
+        }
         if self.screenshot.is_some() && self.connected && self.frames == 70 && std::env::var("KUBEDOG_SHOT_PROTECTED").is_ok() {
             if let Some(c) = self.active.first().cloned() {
                 self.dialog = Some(Dialog::Protected { ctx: c });
@@ -7673,6 +7688,11 @@ fn kubectl_since(choice: &str) -> String {
         (Ok(n), "w") => format!("{}h", n * 24 * 7),
         _ => choice.to_string(),
     }
+}
+
+/// Whether a cluster starts with changes allowed: yes, unless Settings > Clusters protects it (or all of them).
+fn starts_unlocked(p: &Prefs, ctx: &str) -> bool {
+    !(p.protect_all || p.protect_at_start.iter().any(|c| c == ctx))
 }
 
 /// A choice of the last lines: how many.
@@ -8081,6 +8101,29 @@ mod tests {
         assert_eq!(event_kind("Ingress"), Some(Kind::Ingresses));
         assert_eq!(event_kind("HorizontalPodAutoscaler"), Some(Kind::HorizontalPodAutoscalers));
         assert_eq!(event_kind("Application"), None);
+    }
+
+    #[test]
+    fn where_the_lock_starts() {
+        use super::*;
+        // Never set: changes allowed (they still ask).
+        let d = Prefs::default();
+        assert!(starts_unlocked(&d, "shop"));
+        // Set to protected: protected; the others not.
+        let mut p = Prefs::default();
+        p.protect_at_start = vec!["prod".into()];
+        assert!(!starts_unlocked(&p, "prod") && starts_unlocked(&p, "shop"));
+        // Protect all: every one.
+        p.protect_all = true;
+        assert!(!starts_unlocked(&p, "prod") && !starts_unlocked(&p, "shop"));
+        // Kept through saving.
+        let back = prefs_from_json(&prefs_to_json(&p));
+        assert!(back.protect_all && back.protect_at_start == ["prod"]);
+        // A file from before: "allowed" clusters stay allowed, the never-set ones follow the new start.
+        let old = prefs_from_json(&serde_json::json!({"open_all": false, "open_at_start": ["test"]}));
+        assert!(starts_unlocked(&old, "test") && starts_unlocked(&old, "prod") && !old.protect_all);
+        let old = prefs_from_json(&serde_json::json!({"open_all": true}));
+        assert!(starts_unlocked(&old, "prod"));
     }
 
     #[test]

@@ -246,17 +246,17 @@ impl KubedogApp {
         let mut swap: Option<(usize, usize)> = None;
         card(ui, |ui| {
             heading(ui, "Protection");
-            hint(ui, "Every cluster starts protected when Kubedog opens: nothing in it can be changed until changes are allowed with its lock, for that session. Here a cluster can start with changes allowed instead. Changes still ask before they're done.");
+            hint(ui, "Clusters start with changes allowed when Kubedog opens; every change still asks before it's done, saying what will happen. A protected cluster refuses changes until they're allowed with its lock, for that session. Here a cluster, or all of them, can start protected.");
             ui.add_space(8.0);
-            let was = self.prefs.open_all;
-            ui.radio_value(&mut self.prefs.open_all, false, "Start protected, except the clusters ticked below (recommended)");
-            ui.radio_value(&mut self.prefs.open_all, true, "Every cluster starts with changes allowed");
-            if was != self.prefs.open_all {
+            let was = self.prefs.protect_all;
+            ui.radio_value(&mut self.prefs.protect_all, false, "Changes allowed, except the clusters ticked below");
+            ui.radio_value(&mut self.prefs.protect_all, true, "Every cluster starts protected");
+            if was != self.prefs.protect_all {
                 changed = true;
-                if self.prefs.open_all {
+                if self.prefs.protect_all {
                     // Open clusters follow at once.
                     for c in self.active.clone() {
-                        self.unlocked.insert(c);
+                        self.unlocked.remove(&c);
                     }
                 }
             }
@@ -320,15 +320,14 @@ impl KubedogApp {
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(38.0);
-                    let mut open = self.prefs.open_all || self.prefs.open_at_start.contains(name);
-                    let r = ui.add_enabled(!self.prefs.open_all, egui::Checkbox::new(&mut open, RichText::new("Changes allowed from the start").size(z(13.0)).color(TEXT_MUTED())));
-                    if r.on_disabled_hover_text("Every cluster starts with changes allowed (above)").changed() {
-                        self.prefs.open_at_start.retain(|c| c != name);
-                        if open {
-                            self.prefs.open_at_start.push(name.clone());
-                            if self.active.contains(name) {
-                                self.unlocked.insert(name.clone());
-                            }
+                    let mut protect = self.prefs.protect_all || self.prefs.protect_at_start.contains(name);
+                    let r = ui.add_enabled(!self.prefs.protect_all, egui::Checkbox::new(&mut protect, RichText::new("Protected from the start").size(z(13.0)).color(TEXT_MUTED())));
+                    if r.on_disabled_hover_text("Every cluster starts protected (above)").changed() {
+                        self.prefs.protect_at_start.retain(|c| c != name);
+                        if protect {
+                            self.prefs.protect_at_start.push(name.clone());
+                            // Protected at once when it's open; unticking leaves the lock as it is now.
+                            self.unlocked.remove(name);
                         }
                         changed = true;
                     }
