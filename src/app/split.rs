@@ -131,6 +131,12 @@ pub(super) fn count_ok(n: usize) -> Result<(), String> {
     }
 }
 
+/// A click on a row's Logs or Shell button: does it open all ticked pods side by side? Only when that row is one of
+/// the ticked ones and 2 to 4 are ticked; with more, or on a row that isn't ticked, the button opens its own pod.
+pub(super) fn takes_all(pods: bool, row_ticked: bool, ticked: usize) -> Option<usize> {
+    (pods && row_ticked && (2..=MOST).contains(&ticked)).then_some(ticked)
+}
+
 /// Where each part goes, as (left, top, right, bottom) in parts of the room (0 to 1). Stacked: one below the
 /// other, in a page that scrolls.
 pub(super) fn places(n: usize, stacked: bool) -> Vec<[f32; 4]> {
@@ -383,6 +389,14 @@ impl KubedogApp {
                 SplitPod { sel, containers, shell_in, windows, phase }
             })
             .collect()
+    }
+
+    /// How many pods a row's Logs or Shell button opens side by side, when it opens all the ticked ones.
+    pub(super) fn row_takes_all(&self, ctx: &str, kind: Kind, ns: &str, name: &str) -> Option<usize> {
+        if kind != Kind::Pods || self.picks.set.len() < 2 {
+            return None;
+        }
+        takes_all(true, self.picks.on(&(ctx.to_string(), ns.to_string(), name.to_string())), self.picks.set.len())
     }
 
     /// "Logs" or "Shells" for what's ticked. More than four: nothing opens, and it says so.
@@ -1112,6 +1126,18 @@ fn shown_text(l: &SLine, ts: bool, containers: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rows_button_and_the_ticked_pods() {
+        // Its own pod: nothing ticked, one ticked, more than four, a row that isn't ticked, another kind.
+        for (pods, row, n) in [(true, false, 0), (true, true, 1), (true, true, 5), (true, true, 9), (true, false, 3), (false, true, 3)] {
+            assert_eq!(takes_all(pods, row, n), None, "{pods} {row} {n}");
+        }
+        // All the ticked ones: the row is ticked and 2 to 4 are.
+        for n in 2..=MOST {
+            assert_eq!(takes_all(true, true, n), Some(n));
+        }
+    }
 
     fn line(at: Option<&str>, body: &str) -> SLine {
         sline(&match at {

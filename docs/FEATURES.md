@@ -44,6 +44,9 @@ The short version is in the [README](../README.md). This is the whole list.
   lines per container (and per pod of a workload), so the page says "of each container" where there are several.
 - **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
   "Logs of all 3" in the right-click menu). With more than 4 ticked it says "at most 4 pods" and opens nothing.
+  - The Logs and Shell buttons in a ticked pod's Controls do the same: with 2 to 4 pods ticked, a click on one of
+    them opens all the ticked pods side by side (the button's tip says so). With more than 4 ticked, or on a pod
+    that isn't ticked, the button opens only its own pod.
   - The page is divided: 2 side by side; 3 as two on top and one below; 4 as quarters. In a small window the parts
     are one below the other and the page scrolls. A click on a part's title makes it full size, again brings the
     division back.
