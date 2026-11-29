@@ -190,9 +190,12 @@ The short version is in the [README](../README.md). This is the whole list.
       web address only those are then trusted (as for Grafana), for mail they're added to this computer's own. A
       known cloud is reached the way this computer reaches the internet (a proxy from the environment); a server of
       your own is asked directly. Each try waits at most 15 seconds, a Signal bridge 60 (it can start Java for every
-      message). A message is tried again (three times at most) only when it can't have arrived: the name wasn't
-      found or nothing answered. A message that was sent but got no answer in time isn't sent again, so nobody gets
-      it twice. A wait the service asks for (`Retry-After`) is obeyed, up to a day. Switching the Incident Room or the
+      message). A message is tried three times at most in all, and again only when it can't have arrived: the name
+      wasn't found, nothing answered, or the service said no for now (too many messages, or trouble on its side). A
+      message that was sent but got no answer in time isn't sent again, so nobody gets it twice. A wait the service
+      asks for (`Retry-After`) is obeyed: up to 30 seconds the message waits and is tried again; a longer one (up to
+      a day) is kept: until it's over, new problems for that channel are held for a later "more problems" line,
+      and a "solved" or a try isn't sent. Switching the Incident Room or the
       channel off, removing it, or Air-gapped coming on stops a message that is still waiting to be tried again.
       When a message reaches some of its recipients (WhatsApp's numbers) and not the rest, it counts as sent and the
       log says who didn't get it.
@@ -208,9 +211,11 @@ The short version is in the [README](../README.md). This is the whole list.
     Kubedog". A volume claim in a phase Kubedog doesn't know says so, with its phase underneath.
   - *What a message holds*, the same few lines in every channel's own shape:
     `Kubedog · shop-prod · problem` / `Deployment web in shop: 0/3 pods ready` / `Likely cause: it runs out of
-    memory` / `Since 10:31 UTC · seen by Kubedog's own rules`, and later `… · solved`, "is fine again, after 34
-    minutes", or `… · 4 more problems`, "More than 10 messages this hour". Times are in UTC, as everywhere in
-    Kubedog, and say so. The cluster goes by the short name you type for it on the page, never by its context's name (which
+    memory` / `Since 10:31 UTC · seen by Kubedog's own rules · open Kubedog > Ai Agent for more`, and later
+    `… · solved`, "is fine again, after 34 minutes", or `… · 4 more problems`, "More than 10 messages this hour, so
+    the rest are in Kubedog > Ai Agent". Times are in UTC, as everywhere in Kubedog, and say so; one from another day
+    than the message has its date in front. The cluster goes by the short name you type for it on the page, never by
+    its context's name (which
     can hold its address and your account); until a cluster has one, nothing is sent for it and the page says so.
     The kind, namespace and name of what's broken go as they are, to whoever reads that channel: the stand-ins for
     names from Settings > AI don't apply. The cause is one of Kubedog's own fixed sentences; one that would carry

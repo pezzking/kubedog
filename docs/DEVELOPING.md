@@ -155,16 +155,32 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_START=settings` shows Settings as opened from the start page
 - `KUBEDOG_SHOT_AI_OPEN=litellm` (or another provider) shows that provider's settings open in Settings > AI
 - `KUBEDOG_SHOT_AIRGAPPED=on|auto|forced` shows Settings > About as air-gapped: by hand, by itself, or by the installation;
-  with `auto` and channels of other kinds than Slack, Mattermost and Email, the top bar also says how many are paused
+  with `auto` and channels that are on, of other kinds than Slack, Mattermost and Email, the top bar also says how many
+  are paused
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels` (or 0, 1, 2) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;
-  `KUBEDOG_SHOT_CHANNELS=1` makes up channels (never saved, no keychain), with `KUBEDOG_SHOT_AIRGAPPED=on` for
-  the paused ones (in a picture `airgapped()` follows `KUBEDOG_SHOT_AIRGAPPED`); `KUBEDOG_SHOT_CHANFORM=<kind>|edit|look`
-  opens the form. Nothing is ever sent and no keychain is read in a screenshot. In unit tests `report_send` hands
+  `KUBEDOG_SHOT_CHANNELS=1` makes up four channels (never saved, no keychain); with `KUBEDOG_SHOT_AIRGAPPED=on` only
+  Slack, Mattermost and Email can be added (in a picture `airgapped()` follows `KUBEDOG_SHOT_AIRGAPPED`). The made-up
+  Signal channel is off, and an off channel isn't counted as paused, so no row or top bar says "paused";
+  `KUBEDOG_SHOT_CHANFORM=<kind>|edit|look` opens the form. Nothing is ever sent and no keychain is read in a screenshot. In unit tests `report_send` hands
   what it would send to `Reports::fake` (a test without one fails there), and the keychain helpers of report.rs
   refuse, so no test reaches the keychain or the network
-- `KUBEDOG_SHOT_ZOOM=0.6` (see more of a long page), `KUBEDOG_SHOT_SCROLL=600`, `KUBEDOG_SHOT_THRESHOLD=50`
+- `KUBEDOG_SHOT_ZOOM=0.6` (see more of a long page), `KUBEDOG_SHOT_SCROLL=600`, `KUBEDOG_SHOT_THRESHOLD=50`,
+  `KUBEDOG_SHOT_HSCROLL=<points>` (a list scrolled sideways)
+- `KUBEDOG_SHOT_SETTINGS=<section>` opens that section of Settings (its name, or how it starts: `ai`, `clusters`);
+  `KUBEDOG_SHOT_SETUP=1` (or `netlab`) opens the setup of Proxmox (or the Network Lab) in Settings > Superpowers
+- `KUBEDOG_SHOT_FILTER=text` types in a list's filter; `KUBEDOG_SHOT_PICKER=1` shows the column menu open;
+  `KUBEDOG_SHOT_HISTORY=1` makes up a node's readings for its chart; `KUBEDOG_SHOT_READINGS=<n>` waits for that many
+  Postgres readings before the picture
+- `KUBEDOG_SHOT_EDIT=1` opens a config map's data for editing (nothing is saved); `KUBEDOG_SHOT_REVEAL=1` shows the
+  first value of the opened object's data; `KUBEDOG_SHOT_SINCE=1h` (or another choice of the logs' menu) sets how
+  far back logs go
+- `KUBEDOG_SHOT_NAMES=1` asks for short names of long cluster names, as when they're opened; `KUBEDOG_SHOT_RESUME=1`
+  starts from the clusters chosen last time (a picture otherwise starts with none)
+- `KUBEDOG_SHOT_TYPED=text` puts text in the AI chat's box (with `KUBEDOG_SHOT_AI=chat`)
+- `KUBEDOG_SHOT_MENU=1` builds the macOS menu bar in a picture too, and prints what was built;
+  `KUBEDOG_SHOT_TIMING=1` prints how long a list page takes to lay out per frame
 
 - `KUBEDOG_SHOT_AI=1` (or `confirm`, `look`, or `chat` for the chat about a page) shows the AI panel with a made-up answer; nothing is ever asked in a screenshot
 
