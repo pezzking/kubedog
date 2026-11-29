@@ -142,6 +142,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_UPDATE=9.9.9` makes up a newer version for the top bar and Settings > About; GitHub is never asked in a screenshot
 - `KUBEDOG_SHOT_BREW=1|running|done|failed` (with `KUBEDOG_SHOT_UPDATE`) shows the Homebrew update in Settings > About; Homebrew is never started in a screenshot
 - `KUBEDOG_SHOT_START=settings` shows Settings as opened from the start page
+- `KUBEDOG_SHOT_AI_OPEN=litellm` (or another provider) shows that provider's settings open in Settings > AI
 - `KUBEDOG_SHOT_AIRGAPPED=on|auto|forced` shows Settings > About as air-gapped: by hand, by itself, or by the installation
 - `KUBEDOG_SHOT_ZOOM=0.6` (see more of a long page), `KUBEDOG_SHOT_SCROLL=600`, `KUBEDOG_SHOT_THRESHOLD=50`
 

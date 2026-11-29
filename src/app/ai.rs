@@ -425,7 +425,7 @@ fn used_at(l: &[(String, Result<Use, String>)], at: Place) -> Vec<&'static str> 
 
 pub(super) type Turns = Vec<(bool, String)>;
 
-fn agent(url: &str) -> ureq::Agent {
+fn agent(url: &str, cloud: bool) -> ureq::Agent {
     let mut b = ureq::Agent::config_builder()
         .https_only(url.starts_with("https://"))
         .max_redirects(0)
@@ -435,9 +435,8 @@ fn agent(url: &str) -> ureq::Agent {
         .user_agent("Kubedog")
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
     // A cloud is reached the way this computer reaches the internet (a company's proxy from the environment);
-    // a server of your own is asked directly.
-    let h = host_of(url);
-    if !["anthropic.com", "openrouter.ai", "azure.com"].iter().any(|c| h == *c || h.ends_with(&format!(".{c}"))) {
+    // a server of your own is asked directly. Who it is decides, not what its address looks like.
+    if !cloud {
         b = b.proxy(None);
     }
     b.build().new_agent()
@@ -484,9 +483,9 @@ fn body(anthropic: bool, model: &str, brief: &str, turns: &Turns) -> Value {
     serde_json::json!({"model": model, "stream": true, "messages": m})
 }
 
-fn post(url: &str, key: Option<&str>, how: Key, body: &Value, stop: &Arc<AtomicBool>, part: &Arc<Mutex<String>>) -> Result<String, String> {
+fn post(url: &str, key: Option<&str>, how: Key, cloud: bool, body: &Value, stop: &Arc<AtomicBool>, part: &Arc<Mutex<String>>) -> Result<String, String> {
     use std::io::BufRead;
-    let mut r = agent(url).post(url).header("Content-Type", "application/json").header("Accept", "text/event-stream, application/json");
+    let mut r = agent(url, cloud).post(url).header("Content-Type", "application/json").header("Accept", "text/event-stream, application/json");
     if how == Key::Anthropic {
         r = r.header("anthropic-version", "2023-06-01");
     }
@@ -558,8 +557,8 @@ fn get(url: &str, secs: u64) -> Option<Value> {
 }
 
 /// The models a server lists.
-fn list_models(url: &str, key: Option<&str>, how: Key) -> Result<Vec<String>, String> {
-    let mut r = agent(url).get(url).header("Accept", "application/json");
+fn list_models(url: &str, key: Option<&str>, how: Key, cloud: bool) -> Result<Vec<String>, String> {
+    let mut r = agent(url, cloud).get(url).header("Accept", "application/json");
     if how == Key::Anthropic {
         r = r.header("anthropic-version", "2023-06-01");
     }
@@ -612,14 +611,44 @@ pub(super) fn look() -> Seen {
     }
 }
 
-fn keychain(id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new("kubedog", &format!("ai-{id}")).map_err(|e| format!("The system's keychain: {e}"))
+/// The keychain's name for a provider's key. Where the provider has an address of your own, the name carries the
+/// host it was typed for: a key is never handed to another address, and a changed address simply has none.
+pub(super) fn key_name(id: &str, address: &str) -> Option<String> {
+    match id {
+        "server" | "litellm" | "azure" => {
+            let (u, _) = check_server(address).ok()?;
+            let host = u.parse::<ureq::http::Uri>().ok()?.authority()?.as_str().to_lowercase();
+            Some(format!("ai-{id}@{host}"))
+        }
+        _ => Some(format!("ai-{id}")),
+    }
 }
 
-fn key_of(id: &str) -> Result<Option<String>, String> {
-    match keychain(id)?.get_password() {
+fn keychain(id: &str, address: &str) -> Result<keyring::Entry, String> {
+    let name = key_name(id, address).ok_or("Enter its address first.")?;
+    keyring::Entry::new("kubedog", &name).map_err(|e| format!("The system's keychain: {e}"))
+}
+
+fn key_of(id: &str, address: &str) -> Result<Option<String>, String> {
+    if key_name(id, address).is_none() {
+        return Ok(None);
+    }
+    match keychain(id, address)?.get_password() {
         Ok(k) => Ok(Some(k)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring::Error::NoEntry) => {
+            // A key kept before keys went by address belongs to the address that's set now: moved there, once.
+            if key_name(id, address).is_some_and(|n| n.contains('@')) {
+                if let Ok(old) = keyring::Entry::new("kubedog", &format!("ai-{id}")) {
+                    if let Ok(k) = old.get_password() {
+                        if keychain(id, address)?.set_password(&k).is_ok() {
+                            let _ = old.delete_credential();
+                        }
+                        return Ok(Some(k));
+                    }
+                }
+            }
+            Ok(None)
+        }
         Err(e) => Err(format!("The key couldn't be read from the keychain: {e}")),
     }
 }
@@ -687,31 +716,31 @@ fn send(j: &Job, brief: &str, turns: &Turns, stop: &Arc<AtomicBool>, part: &Arc<
             if m.1 && j.to.place == Place::Here {
                 return Err("That model runs in a cloud, not on this computer, so nothing was sent.".into());
             }
-            post(&format!("{OLLAMA}/v1/chat/completions"), None, Key::Bearer, &body(false, &j.to.model, brief, turns), stop, part)
+            post(&format!("{OLLAMA}/v1/chat/completions"), None, Key::Bearer, false, &body(false, &j.to.model, brief, turns), stop, part)
         }
-        "lmstudio" => post(&format!("{LMSTUDIO}/v1/chat/completions"), None, Key::Bearer, &body(false, &j.to.model, brief, turns), stop, part),
+        "lmstudio" => post(&format!("{LMSTUDIO}/v1/chat/completions"), None, Key::Bearer, false, &body(false, &j.to.model, brief, turns), stop, part),
         "server" => {
             let (u, p) = check_server(&j.url)?;
             if p == Place::Cloud && j.to.place != Place::Cloud {
                 return Err("That address is a cloud service, so nothing was sent.".into());
             }
-            post(&format!("{u}/chat/completions"), key_of("server")?.as_deref(), Key::Bearer, &body(false, &j.to.model, brief, turns), stop, part)
+            post(&format!("{u}/chat/completions"), key_of("server", &j.url)?.as_deref(), Key::Bearer, p == Place::Cloud, &body(false, &j.to.model, brief, turns), stop, part)
         }
         id @ ("litellm" | "openrouter" | "azure") => {
             let h = home(id, j.urls.get(id).map(|s| s.as_str()).unwrap_or(""))?;
             if h.place == Place::Cloud && j.to.place != Place::Cloud {
                 return Err("That address is a cloud service, so nothing was sent.".into());
             }
-            let k = key_of(id)?;
+            let k = key_of(id, j.urls.get(id).map(|s| s.as_str()).unwrap_or(""))?;
             // A proxy of your own may do without a key; the two clouds never do.
             if k.is_none() && id != "litellm" {
                 return Err(format!("There's no key for {} yet (Settings > AI).", label(id)));
             }
-            post(&h.chat, k.as_deref(), h.key, &body(false, &j.to.model, brief, turns), stop, part)
+            post(&h.chat, k.as_deref(), h.key, h.place == Place::Cloud, &body(false, &j.to.model, brief, turns), stop, part)
         }
         "anthropic" => {
-            let k = key_of("anthropic")?.ok_or("There's no key for Anthropic yet (Settings > AI).")?;
-            post("https://api.anthropic.com/v1/messages", Some(&k), Key::Anthropic, &body(true, &j.to.model, brief, turns), stop, part)
+            let k = key_of("anthropic", "")?.ok_or("There's no key for Anthropic yet (Settings > AI).")?;
+            post("https://api.anthropic.com/v1/messages", Some(&k), Key::Anthropic, true, &body(true, &j.to.model, brief, turns), stop, part)
         }
         _ => Err("That choice isn't known.".into()),
     }
@@ -750,6 +779,8 @@ pub(super) struct AiState {
     pub key_word: HashMap<String, String>,
     pub test: Option<(Running, String)>,
     pub tested: Option<(String, Result<String, String>)>,
+    /// The provider whose settings were opened with a click on its row.
+    pub open: Option<String>,
     pub url_draft: Option<String>,
     /// The addresses of LiteLLM and Azure while they're typed.
     pub urls_draft: HashMap<String, String>,
@@ -875,9 +906,9 @@ impl KubedogApp {
         self.ai.served.insert(id.to_string(), None);
         self.spawn(move |_| {
             let r = match id {
-                "anthropic" => key_of(id).and_then(|k| list_models("https://api.anthropic.com/v1/models?limit=100", Some(&k.ok_or("there's no key yet")?), Key::Anthropic)),
-                "litellm" | "openrouter" | "azure" => home(id, &url).and_then(|h| list_models(&h.models.ok_or("it has no list; type the name instead")?, key_of(id)?.as_deref(), h.key)),
-                _ => check_server(&url).and_then(|(u, _)| list_models(&format!("{u}/models"), key_of(id)?.as_deref(), Key::Bearer)),
+                "anthropic" => key_of(id, "").and_then(|k| list_models("https://api.anthropic.com/v1/models?limit=100", Some(&k.ok_or("there's no key yet")?), Key::Anthropic, true)),
+                "litellm" | "openrouter" | "azure" => home(id, &url).and_then(|h| list_models(&h.models.ok_or("it has no list; type the name instead")?, key_of(id, &url)?.as_deref(), h.key, h.place == Place::Cloud)),
+                _ => check_server(&url).and_then(|(u, p)| list_models(&format!("{u}/models"), key_of(id, &url)?.as_deref(), Key::Bearer, p == Place::Cloud)),
             };
             Msg::Text { key: format!("ai|models|{id}|{url}"), result: r.map(|l| l.join("\n")) }
         });
@@ -1013,7 +1044,15 @@ impl KubedogApp {
             let mut fetch: Option<&'static str> = None;
             let used = route(p, &s, &[]).ok().filter(|_| seen.is_some()).map(|u| u.id);
             for (j, (id, name, what)) in BACKENDS.iter().enumerate() {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(38.0)), Sense::hover());
+                // One that needs an address, a key or a command opens its settings on a click, whichever is chosen.
+                let has_fields = matches!(*id, "server" | "litellm" | "openrouter" | "azure" | "anthropic" | "command");
+                let (r, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(38.0)), if has_fields { Sense::click() } else { Sense::hover() });
+                if has_fields && row.clicked() {
+                    self.ai.open = if self.ai.open.as_deref() == Some(*id) { None } else { Some(id.to_string()) };
+                }
+                if has_fields && row.hovered() && used != Some(*id) {
+                    ui.painter().rect_filled(r.expand2(egui::vec2(u(6.0), 0.0)), CornerRadius::same(6), BG_HOVER().gamma_multiply(0.5));
+                }
                 if used == Some(*id) {
                     ui.painter().rect_filled(r.expand2(egui::vec2(u(6.0), 0.0)), CornerRadius::same(6), BG_HOVER());
                     ui.painter().rect_filled(egui::Rect::from_min_size(r.min - egui::vec2(u(6.0), 0.0), egui::vec2(3.0, r.height())), CornerRadius::same(2), PRIMARY_TEXT());
@@ -1066,6 +1105,21 @@ impl KubedogApp {
                         }
                     });
                 }
+                let shot = self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_AI_OPEN").as_deref() == Ok(*id);
+                let shown = has_fields && (shot || p.choice == *id || self.ai.open.as_deref() == Some(*id) || p.clusters.values().any(|x| x == id));
+                if has_fields {
+                    let at = egui::pos2(r.right() - u(262.0), r.center().y);
+                    ui.painter().text(at, egui::Align2::CENTER_CENTER, if shown { "▾" } else { "▸" }, FontId::proportional(z(12.0)), TEXT_SUBTLE());
+                }
+                if shown {
+                    ui.horizontal(|ui| {
+                        ui.add_space(u(20.0));
+                        ui.vertical(|ui| {
+                            self.ai_setup(ui, id, p);
+                            ui.add_space(8.0);
+                        });
+                    });
+                }
             }
             if let Some(id) = fetch {
                 // With what's filled in now.
@@ -1080,65 +1134,6 @@ impl KubedogApp {
             }
             p.models.retain(|_, m| !m.is_empty());
             ui.add_space(8.0);
-            if p.choice == "server" || !p.url.is_empty() || p.clusters.values().any(|x| x == "server") {
-                let mut t = self.ai.url_draft.clone().unwrap_or(p.url.clone());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Your server's address").size(z(13.0)).color(TEXT_MUTED()));
-                    if ui.add(egui::TextEdit::singleline(&mut t).hint_text("https://llm.example.com/v1").desired_width(u(320.0))).lost_focus() {
-                        p.url = t.trim().to_string();
-                    }
-                });
-                match check_server(&t) {
-                    Ok((x, pl)) => work::said(ui, &format!("{x}/chat/completions, {}", place_words(pl)), TEXT_PLACEHOLDER()),
-                    Err(e) if !t.is_empty() => work::said(ui, &e, WARNING()),
-                    _ => {}
-                }
-                self.ai.url_draft = Some(t);
-                self.ai_key(ui, "server");
-            }
-            if p.choice == "anthropic" || p.clusters.values().any(|x| x == "anthropic") {
-                self.ai_key(ui, "anthropic");
-            }
-            for (id, what, hint, more) in [
-                ("litellm", "Your LiteLLM proxy's address", "https://litellm.example.com", "Kubedog can't see what your proxy passes questions on to. If that's a cloud, treat it as one in step 2."),
-                ("azure", "Your Azure resource's address", "https://your-resource.openai.azure.com", "A model goes by the name of its deployment: type that name as the model. Logging in with a key; a Microsoft login isn't supported."),
-            ] {
-                if p.choice == id || p.urls.get(id).is_some_and(|u| !u.is_empty()) || p.clusters.values().any(|x| x == id) {
-                    let mut t = self.ai.urls_draft.get(id).cloned().unwrap_or(p.urls.get(id).cloned().unwrap_or_default());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(what).size(z(13.0)).color(TEXT_MUTED()));
-                        if ui.add(egui::TextEdit::singleline(&mut t).hint_text(hint).desired_width(u(320.0))).lost_focus() {
-                            if t.trim().is_empty() {
-                                p.urls.remove(id);
-                            } else {
-                                p.urls.insert(id.to_string(), t.trim().to_string());
-                            }
-                        }
-                    });
-                    match home(id, &t) {
-                        Ok(h) => work::said(ui, &format!("{}, {}. {more}", h.chat, place_words(h.place)), TEXT_PLACEHOLDER()),
-                        Err(e) if !t.is_empty() => work::said(ui, &e, WARNING()),
-                        _ => work::said(ui, more, TEXT_PLACEHOLDER()),
-                    }
-                    self.ai.urls_draft.insert(id.to_string(), t);
-                    self.ai_key(ui, id);
-                }
-            }
-            if p.choice == "openrouter" || p.clusters.values().any(|x| x == "openrouter") {
-                work::said(ui, "OpenRouter is a cloud: what's sent goes to openrouter.ai and on to the company whose model you choose.", TEXT_PLACEHOLDER());
-                self.ai_key(ui, "openrouter");
-            }
-            if p.choice == "command" || !p.command.is_empty() || p.clusters.values().any(|x| x == "command") {
-                let mut t = self.ai.cmd_draft.clone().unwrap_or(p.command.clone());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Your command").size(z(13.0)).color(TEXT_MUTED()));
-                    if ui.add(egui::TextEdit::singleline(&mut t).hint_text("for example: my-ai --plain").desired_width(u(320.0))).lost_focus() {
-                        p.command = t.trim().to_string();
-                    }
-                });
-                work::said(ui, "It's started in an empty folder without your settings; the question is on its input. Kubedog can't see what else it does.", TEXT_PLACEHOLDER());
-                self.ai.cmd_draft = Some(t);
-            }
             ui.checkbox(&mut p.files_ok, RichText::new("Allow one that can read my files (your own command, or Codex where the system can't keep it out)").size(z(13.0)));
             ui.checkbox(&mut p.suggest, RichText::new("It may end with a suggested change, as text. Kubedog never applies it.").size(z(13.0)));
             ui.add_space(8.0);
@@ -1155,13 +1150,7 @@ impl KubedogApp {
                             self.ai.test = None;
                         }
                     } else if button(ui, &format!("Try {} with a made-up question", label(t.id)), false, false) {
-                        self.ai.tested = None;
-                        let q = "Facts:\n[F1] The made-up container web ended with OOMKilled.\n[F2] Its memory limit is 64Mi.\n\nQuestion: Why does it restart? One sentence.".to_string();
-                        let what = label(t.id).to_string();
-                        match self.ai_send(t, super::aifacts::brief(false, None), vec![(true, q)], true) {
-                            Ok(r) => self.ai.test = Some((r, what)),
-                            Err(e) => self.ai.tested = Some((what, Err(e))),
-                        }
+                        self.ai_try(t);
                     }
                 }
             });
@@ -1173,22 +1162,129 @@ impl KubedogApp {
         });
     }
 
+    /// Asks one provider a made-up question (nothing of a cluster), to see that it works.
+    fn ai_try(&mut self, t: Use) {
+        self.ai.tested = None;
+        let q = "Facts:\n[F1] The made-up container web ended with OOMKilled.\n[F2] Its memory limit is 64Mi.\n\nQuestion: Why does it restart? One sentence.".to_string();
+        let what = label(t.id).to_string();
+        match self.ai_send(t, super::aifacts::brief(false, None), vec![(true, q)], true) {
+            Ok(r) => self.ai.test = Some((r, what)),
+            Err(e) => self.ai.tested = Some((what, Err(e))),
+        }
+    }
+
+    /// The address, key or command of one provider, drawn under its row.
+    fn ai_setup(&mut self, ui: &mut Ui, id: &str, p: &mut AiPrefs) {
+        match id {
+            "server" => {
+                let mut t = self.ai.url_draft.clone().unwrap_or(p.url.clone());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Your server's address").size(z(13.0)).color(TEXT_MUTED()));
+                    if ui.add(egui::TextEdit::singleline(&mut t).hint_text("https://llm.example.com/v1").desired_width(u(320.0))).lost_focus() {
+                        p.url = t.trim().to_string();
+                    }
+                });
+                match check_server(&t) {
+                    Ok((x, pl)) => work::said(ui, &format!("{x}/chat/completions, {}", place_words(pl)), TEXT_PLACEHOLDER()),
+                    Err(e) if !t.is_empty() => work::said(ui, &e, WARNING()),
+                    _ => {}
+                }
+                self.ai.url_draft = Some(t);
+                let at = p.url.clone();
+                self.ai_key(ui, "server", &at);
+            }
+            "anthropic" => self.ai_key(ui, "anthropic", ""),
+            "litellm" | "azure" => {
+                let (what, hint, more) = if id == "litellm" {
+                    ("Your LiteLLM proxy's address", "https://litellm.example.com", "Kubedog can't see what your proxy passes questions on to. If that's a cloud, treat it as one in step 2.")
+                } else {
+                    ("Your Azure resource's address", "https://your-resource.openai.azure.com", "A model goes by the name of its deployment: type that name as the model, in the pulldown on the right. Logging in with a key; a Microsoft login isn't supported.")
+                };
+                let mut t = self.ai.urls_draft.get(id).cloned().unwrap_or(p.urls.get(id).cloned().unwrap_or_default());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(what).size(z(13.0)).color(TEXT_MUTED()));
+                    if ui.add(egui::TextEdit::singleline(&mut t).hint_text(hint).desired_width(u(320.0))).lost_focus() {
+                        if t.trim().is_empty() {
+                            p.urls.remove(id);
+                        } else {
+                            p.urls.insert(id.to_string(), t.trim().to_string());
+                        }
+                    }
+                });
+                match home(id, &t) {
+                    Ok(h) => work::said(ui, &format!("{}, {}. {more}", h.chat, place_words(h.place)), TEXT_PLACEHOLDER()),
+                    Err(e) if !t.is_empty() => work::said(ui, &e, WARNING()),
+                    _ => work::said(ui, more, TEXT_PLACEHOLDER()),
+                }
+                self.ai.urls_draft.insert(id.to_string(), t);
+                let at = p.urls.get(id).cloned().unwrap_or_default();
+                self.ai_key(ui, id, &at);
+                if id == "litellm" {
+                    work::said(ui, "Then choose its model in the pulldown on the right: \"Get the list\" asks your proxy.", TEXT_PLACEHOLDER());
+                }
+            }
+            "openrouter" => {
+                work::said(ui, "OpenRouter is a cloud: what's sent goes to openrouter.ai and on to the company whose model you choose.", TEXT_PLACEHOLDER());
+                self.ai_key(ui, "openrouter", "");
+                work::said(ui, "Then choose its model in the pulldown on the right: \"Get the list\" asks OpenRouter.", TEXT_PLACEHOLDER());
+            }
+            "command" => {
+                let mut t = self.ai.cmd_draft.clone().unwrap_or(p.command.clone());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Your command").size(z(13.0)).color(TEXT_MUTED()));
+                    if ui.add(egui::TextEdit::singleline(&mut t).hint_text("for example: my-ai --plain").desired_width(u(320.0))).lost_focus() {
+                        p.command = t.trim().to_string();
+                    }
+                });
+                work::said(ui, "It's started in an empty folder without your settings; the question is on its input. Kubedog can't see what else it does.", TEXT_PLACEHOLDER());
+                self.ai.cmd_draft = Some(t);
+            }
+            _ => {}
+        }
+        // Tried here, whichever AI is chosen above: so it can be set up before it's switched to.
+        if id != "command" && p.choice != id {
+            let mut as_if = p.clone();
+            as_if.choice = id.to_string();
+            let seen = self.ai.seen.clone().unwrap_or_default();
+            if let Ok(t) = route(&as_if, &seen, &[]) {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if self.ai.test.is_some() {
+                        ui.spinner();
+                    } else if button(ui, &format!("Try {} with a made-up question", label(id)), false, false) {
+                        self.ai_try(t);
+                    }
+                    if incident::chip_button(ui, &format!("Use {} for my questions", label(id)), false) {
+                        p.choice = id.to_string();
+                    }
+                });
+                match &self.ai.tested {
+                    Some((w, Ok(t))) if w == label(id) => work::said(ui, &format!("{w} works: \"{}\"", truncate(t, 300)), SUCCESS()),
+                    Some((w, Err(e))) if w == label(id) => work::said(ui, &format!("{w}: {e}"), WARNING()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// A key goes to the system's keychain, and nowhere else.
-    fn ai_key(&mut self, ui: &mut Ui, id: &str) {
+    fn ai_key(&mut self, ui: &mut Ui, id: &str, address: &str) {
+        // A key is kept for the address that's filled in: without one there's nowhere to keep it.
+        let known = key_name(id, address).is_some();
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Key for {}", match id { "server" => "your server (if it needs one)", "litellm" => "LiteLLM (if it needs one)", x => label(x) })).size(z(13.0)).color(TEXT_MUTED()));
             let d = self.ai.key_draft.entry(id.to_string()).or_default();
             ui.add(egui::TextEdit::singleline(d).password(true).hint_text("paste it here").desired_width(u(220.0)));
             let k = d.trim().to_string();
             let mut word = None;
-            if ui.add_enabled(!k.is_empty(), egui::Button::new(RichText::new("Keep it in the keychain").size(z(13.0)))).clicked() {
-                word = Some(match self.ai_gate().and_then(|_| keychain(id)?.set_password(&k).map_err(|e| e.to_string())) {
+            if ui.add_enabled(!k.is_empty() && known, egui::Button::new(RichText::new("Keep it in the keychain").size(z(13.0)))).on_disabled_hover_text(if known { "Paste the key first." } else { "Enter the address first: the key is kept for that address only." }).clicked() {
+                word = Some(match self.ai_gate().and_then(|_| keychain(id, address)?.set_password(&k).map_err(|e| e.to_string())) {
                     Ok(()) => "kept".to_string(),
                     Err(e) => format!("not kept: {}", truncate(&e, 120)),
                 });
             }
             if button(ui, "Forget it", false, false) {
-                word = Some(match self.ai_gate().and_then(|_| keychain(id)?.delete_credential().map_err(|e| e.to_string())) {
+                word = Some(match self.ai_gate().and_then(|_| keychain(id, address)?.delete_credential().map_err(|e| e.to_string())) {
                     Ok(()) => "forgotten".into(),
                     Err(_) => "there was none".into(),
                 });
@@ -1621,10 +1717,25 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_for_one_address() {
+        assert_eq!(key_name("azure", "https://shop.openai.azure.com/openai/v1").as_deref(), Some("ai-azure@shop.openai.azure.com"));
+        assert_eq!(key_name("azure", "shop.openai.azure.com"), key_name("azure", "https://SHOP.openai.azure.com/"));
+        assert_ne!(key_name("azure", "https://shop.openai.azure.com"), key_name("azure", "https://llm.example.com"));
+        assert_ne!(key_name("litellm", "https://litellm.example.com"), key_name("litellm", "https://litellm.example.com:4000"));
+        assert_ne!(key_name("litellm", "https://llm.example.com"), key_name("server", "https://llm.example.com"));
+        // No address, or one that isn't allowed: nowhere to keep a key, and none is read.
+        assert_eq!(key_name("server", ""), None);
+        assert_eq!(key_name("litellm", "http://litellm.example.com"), None);
+        assert_eq!(key_of("azure", ""), Ok(None));
+        // The ones with a fixed home.
+        assert_eq!((key_name("anthropic", "").as_deref(), key_name("openrouter", "x").as_deref()), (Some("ai-anthropic"), Some("ai-openrouter")));
+    }
+
+    #[test]
     fn azure_gets_its_own_header() {
         let (stop, part) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(String::new())));
         let (u, h) = serve("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n");
-        assert_eq!(post(&u, Some("made-up"), Key::Azure, &body(false, "deployment", "brief", &vec![(true, "question".into())]), &stop, &part), Ok("Hi".into()));
+        assert_eq!(post(&u, Some("made-up"), Key::Azure, false, &body(false, "deployment", "brief", &vec![(true, "question".into())]), &stop, &part), Ok("Hi".into()));
         let got = h.join().unwrap();
         assert!(got.to_lowercase().contains("api-key: made-up") && !got.contains("Bearer") && got.contains("deployment"));
     }
@@ -1633,7 +1744,7 @@ mod tests {
     fn a_stand_in_server() {
         let ask = |url: &str, key: Option<&str>| {
             let (stop, part) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(String::new())));
-            let r = post(url, key, Key::Bearer, &body(false, "m", "brief", &vec![(true, "question".into())]), &stop, &part);
+            let r = post(url, key, Key::Bearer, false, &body(false, "m", "brief", &vec![(true, "question".into())]), &stop, &part);
             let p = part.lock().unwrap().clone();
             (r, p)
         };
@@ -1653,7 +1764,7 @@ mod tests {
             s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{t}", t.len()).as_bytes()).unwrap();
             String::from_utf8_lossy(&b[..n]).to_string()
         });
-        assert_eq!(list_models(&u, Some("made-up"), Key::Bearer), Ok(vec!["m1".to_string(), "m2".into()]));
+        assert_eq!(list_models(&u, Some("made-up"), Key::Bearer, false), Ok(vec!["m1".to_string(), "m2".into()]));
         assert!(h.join().unwrap().contains("Bearer made-up"));
         let (u, h) = serve("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         assert!(ask(&u, None).0.unwrap_err().contains("key"));

@@ -185,6 +185,10 @@ impl KubedogApp {
             n.keep &= now.grafana.get(c).is_some_and(|here| here.keep);
         }
         self.prefs = *p;
+        // What was being typed in Settings > AI gives way to the file's.
+        self.ai.urls_draft.clear();
+        self.ai.url_draft = None;
+        self.ai.cmd_draft = None;
         for c in gone {
             if self.screenshot.is_none() {
                 grafana::unkeep(&c);
