@@ -22,7 +22,7 @@ pub struct Palette {
     pub success: Color32,
     /// A bright yellow, for what has only just begun.
     pub fresh: Color32,
-    /// A few minutes old: the plain yellow.
+    /// A few minutes old: a soft, pale yellow, so it reads as recent and not as a link or a warning.
     pub young: Color32,
     pub warning: Color32,
     pub danger: Color32,
@@ -58,7 +58,7 @@ pub static DARK: Palette = Palette {
     text_placeholder: c(0x697281),
     success: c(0x4cb782),
     fresh: c(0xffe45c),
-    young: c(0xe9b306),
+    young: c(0xcfc487),
     warning: c(0xe9b306),
     danger: c(0xeb5757), // estimated
     info: c(0xa78bfa),   // violet, estimated
@@ -85,8 +85,8 @@ pub static LIGHT: Palette = Palette {
     text_subtle: c(0x6b707a),
     text_placeholder: c(0x969ba5),
     success: c(0x1d9460),
-    fresh: c(0xd69e00),
-    young: c(0xa87700),
+    fresh: c(0xc48f00),
+    young: c(0x8d7b3a),
     warning: c(0xb07d00),
     danger: c(0xd23c3c),
     info: c(0x7651d6),
@@ -114,7 +114,7 @@ pub static SAND: Palette = Palette {
     text_placeholder: c(0x9f9077),
     success: c(0x3b8a55),
     fresh: c(0xc98f00),
-    young: c(0x9c6c05),
+    young: c(0x8a7638),
     warning: c(0xa47206),
     danger: c(0xbf3a2c),
     info: c(0x7a5cbd),
