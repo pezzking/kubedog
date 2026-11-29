@@ -3525,7 +3525,12 @@ fn left_cell(ui: &mut Ui, size: [f32; 2], label: egui::Label) -> egui::Response 
 /// A label and its value, in two columns: a long value wraps inside its own column, never under the label.
 fn kv(ui: &mut Ui, k: &str, v: impl Into<String>) {
     ui.horizontal_top(|ui| {
-        left_cell(ui, [z(130.0), z(18.0)], egui::Label::new(RichText::new(k).color(TEXT_SUBTLE())));
+        // Both from the top, so the label and the value's first line stand on one line.
+        ui.allocate_ui_with_layout(egui::vec2(z(130.0), 0.0), Layout::left_to_right(Align::Min), |ui| {
+            ui.set_min_width(z(130.0));
+            ui.set_max_width(z(130.0));
+            ui.add(egui::Label::new(RichText::new(k).color(TEXT_SUBTLE())));
+        });
         let v: String = v.into();
         ui.vertical(|ui| {
             ui.set_max_width(ui.available_width());

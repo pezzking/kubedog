@@ -423,7 +423,7 @@ pub(super) fn name_ok(t: &str, ctx: &str) -> Result<String, String> {
 
 /// The ends of host names that are common enough to say "this is a host" (`shop.example.com`, `nas.local`).
 const TLDS: &[&str] = &[
-    "com", "net", "org", "io", "dev", "app", "cloud", "ai", "co", "info", "biz", "me", "tech", "online", "site", "xyz", "local", "localhost", "internal", "intranet", "lan", "corp", "home", "arpa", "svc", "eu", "de", "uk", "fr", "nl", "be", "us", "ch", "at", "se", "no", "fi", "dk", "pl", "es", "it", "pt", "cz", "ru", "ua", "cn", "jp", "kr", "in", "br", "au", "ca", "nz", "za",
+    "com", "net", "org", "edu", "gov", "mil", "int", "io", "dev", "app", "cloud", "ai", "co", "info", "biz", "me", "tech", "online", "site", "xyz", "local", "localhost", "internal", "intranet", "lan", "corp", "home", "arpa", "svc", "eu", "de", "uk", "fr", "nl", "be", "us", "ch", "at", "se", "no", "fi", "dk", "pl", "es", "it", "pt", "cz", "ru", "ua", "cn", "jp", "kr", "in", "br", "au", "ca", "nz", "za",
 ];
 
 /// A dotted name ending in a known top-level domain, or only digits and dots (with a dot: `10.0.0`).
@@ -1948,6 +1948,11 @@ mod tests {
         let f = agentpage::CaseFacts { old: a.companion.cases[0].old, put_aside: a.companion.cases[0].report_old, first: 0, cause: "", gone: false, sent: &[], solved_sent: &[], named: true, wanted: 1, held: false };
         assert!(agentpage::case_lines(&f, 0, &|s| s.to_string(), &|_| String::new()).iter().any(|l| l.1.contains("switched off")));
         assert!(agentpage::may_send_again(&f));
+        // Without a channel or a name it says that first (there is no "Send again" then).
+        let lines = |f: &agentpage::CaseFacts| agentpage::case_lines(f, 0, &|s| s.to_string(), &|_| String::new()).last().unwrap().1.clone();
+        assert!(lines(&agentpage::CaseFacts { wanted: 0, ..f }).contains("no channel wants it"));
+        assert!(lines(&agentpage::CaseFacts { named: false, ..f }).contains("give this cluster a name"));
+        assert!(!agentpage::may_send_again(&agentpage::CaseFacts { wanted: 0, ..f }));
         a.report_again(1);
         assert_eq!(fake.lock().unwrap().len(), 2);
         // The reported one still gets its "solved".

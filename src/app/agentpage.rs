@@ -152,12 +152,12 @@ pub(super) fn case_lines(c: &CaseFacts, now: i64, chan: &dyn Fn(&str) -> String,
     }
     let why = if c.old {
         "Not reported: it was there when watching began."
-    } else if c.put_aside && !c.gone {
-        "Not reported: the Incident Room was switched off, or the demo shown, before it was sent. Send again sends it now."
     } else if !c.named {
         "Not reported: give this cluster a name for reports above; nothing is sent for it until then."
     } else if c.wanted == 0 {
         "Not reported: no channel wants it. On the Channels tab, add one, or pick this cluster and what to tell."
+    } else if c.put_aside && !c.gone {
+        "Not reported: the Incident Room was switched off, or the demo shown, before it was sent. Send again sends it now."
     } else if c.held {
         "Not reported yet: held back by the hour's limit of messages."
     } else if c.gone {
@@ -561,7 +561,7 @@ mod tests {
         }
         assert!(name_ok(&"a".repeat(32)).is_ok());
         // Nor what looks like a host or an IP address, nor the context's own name.
-        for bad in ["192.0.2.10", "10.0.0", "shop.example.com", "web_1.eu", "API.Shop.IO", "kube.internal", "nas.local"] {
+        for bad in ["192.0.2.10", "10.0.0", "shop.example.com", "web.example.edu", "web_1.eu", "API.Shop.IO", "kube.internal", "nas.local"] {
             assert!(name_ok(bad).unwrap_err().contains("host"), "{bad}");
         }
         assert!(report::name_ok("shop-prod", "shop-prod").unwrap_err().contains("context"));

@@ -168,7 +168,8 @@ reads from clusters and never saves settings. Environment variables choose what 
   `KUBEDOG_SHOT_CHANNELS=1` makes up five channels (never saved, no keychain); with `KUBEDOG_SHOT_AIRGAPPED=on` only
   Slack, Mattermost and Email can be added (in a picture `airgapped()` follows `KUBEDOG_SHOT_AIRGAPPED`). The made-up
   Signal channel is off; the made-up Teams channel is on, so with Air-gapped on (or `auto`) it shows as paused, in its
-  row, the heading and the top bar. The made-up cases are never solved by what the stand-in lists;
+  row, the heading and the top bar (without `KUBEDOG_SHOT_CASES`: with it, the two channels of the made-up cases
+  come first and these aren't made up). The made-up cases are never solved by what the stand-in lists;
   `KUBEDOG_SHOT_CHANFORM=<kind>|edit|look` opens the form. Nothing is ever sent and no keychain is read in a screenshot. In unit tests `report_send` hands
   what it would send to `Reports::fake` (a test without one fails there), and the keychain helpers of report.rs
   refuse, so no test reaches the keychain or the network
