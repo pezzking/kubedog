@@ -446,13 +446,10 @@ alias k kubectl
 kd_tell
 "##;
 
-const INIT_POWER: &str = r##"
-function kd_tell { kubectl config view --minify -o 'jsonpath={.current-context}{"\n"}{..namespace}{"\n"}' 2>$null | Set-Content -Path (Join-Path $env:KUBEDOG_SHELL 'now') }
-function kx($c) { if ($c) { kubectl config use-context $c; kd_tell } else { kubectl config get-contexts -o name } }
-function kn($n) { if ($n) { kubectl config set-context --current --namespace=$n | Out-Null; kd_tell; "namespace $n" } else { kubectl get namespaces -o name } }
-Set-Alias k kubectl
-kd_tell
-"##;
+/// PowerShell's start, given as its command and not as a script file: nothing is written for it, and the computer's
+/// own rule about which scripts may run is left alone (no "-ExecutionPolicy Bypass"). One line, without double
+/// quotes, so that it passes through a Windows command line as it is.
+const INIT_POWER: &str = "function kd_tell { @((kubectl config current-context 2>$null), (kubectl config view --minify -o 'jsonpath={..namespace}' 2>$null)) | Set-Content -Path (Join-Path $env:KUBEDOG_SHELL 'now') }; function kx($c) { if ($c) { kubectl config use-context $c; kd_tell } else { kubectl config get-contexts -o name } }; function kn($n) { if ($n) { kubectl config set-context --current --namespace=$n | Out-Null; kd_tell; ('namespace ' + $n) } else { kubectl get namespaces -o name } }; Set-Alias k kubectl; kd_tell";
 
 /// A shell that's ready to start: program, arguments, environment, its folder.
 struct Start {
@@ -603,8 +600,7 @@ fn prepare(program: &str, f: &For) -> Result<Start, String> {
                 vec!["-il".into(), "-C".into(), format!("source {}", sh_quote(&format!("{d}/init.fish")))]
             }
             Flavour::Power => {
-                write("init.ps1", INIT_POWER)?;
-                vec!["-NoLogo".into(), "-NoExit".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), format!("{d}{}init.ps1", std::path::MAIN_SEPARATOR)]
+                vec!["-NoLogo".into(), "-NoExit".into(), "-Command".into(), INIT_POWER.into()]
             }
             Flavour::Sh => {
                 write("init.sh", &format!("{set}{INIT_PLAIN}"))?;
@@ -1078,6 +1074,15 @@ impl KubedogApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn powershell_starts_without_a_script_or_a_bypass() {
+        // One line that needs no quoting on a Windows command line, and nothing that sets the script rule aside.
+        assert!(!INIT_POWER.contains('"') && !INIT_POWER.contains('\n') && !INIT_POWER.to_lowercase().contains("bypass"));
+        for f in ["function kd_tell", "function kx", "function kn", "Set-Alias k kubectl"] {
+            assert!(INIT_POWER.contains(f), "{f}");
+        }
+    }
 
     fn ctx(name: &str, ns: &str) -> ContextInfo {
         ContextInfo { name: name.into(), cluster: format!("{name}-cluster"), user: format!("{name}-user"), namespace: ns.into(), server: String::new(), source: String::new() }
