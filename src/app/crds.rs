@@ -407,6 +407,8 @@ impl KubedogApp {
             };
             let result = match (&limited, k.namespaced) {
                 (Some(p), true) => expand_namespaces(kc, &ctx, p, &known).and_then(per_ns),
+                // A kind of the whole cluster the account may not list isn't tried.
+                (_, false) if !reach.may_list(kc, &ctx, &k.key) => Err(scope::refusal(&k.key)),
                 _ => match get(None) {
                     Err(e) if k.namespaced && is_refusal(&e) => match visible_namespaces(kc, &ctx) {
                         Ok(v) if !v.is_empty() => per_ns(v),

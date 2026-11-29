@@ -13,6 +13,11 @@ The short version is in the [README](../README.md). This is the whole list.
     lists nothing). If not, it never asks for all of them: it reads the namespaces listed for the cluster, or,
     with none listed, only the namespace of the cluster's context, and says so on the page. Secrets are asked
     about on their own: an account that may read everything but secrets gets secrets from that one namespace.
+  - The same for what belongs to the whole cluster (nodes, persistent volumes, custom resource definitions,
+    webhook configurations, the operators' kinds): Kubedog asks whether your account may list them and doesn't
+    try when it may not, so nothing is refused. The page says your account can't read them.
+  - The answers are kept on this computer for a day, so the next start needn't ask. Refresh, a new login or a
+    change of the cluster's namespaces asks again.
 - **Several clusters at once:** each cluster has its own colour stripe in every list, the namespace
   menu is grouped by cluster, and every confirmation says which cluster it acts on.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,

@@ -716,6 +716,7 @@ impl KubedogApp {
         };
         if app.screenshot.is_none() {
             app.prefs = load_prefs();
+            app.scopes = std::sync::Arc::new(scope::load(&app.prefs.rights, kube::now_secs()));
             grafana::set_shared(&app.prefs.authorities);
         } else if let Ok(j) = std::env::var("KUBEDOG_SHOT_PREFS") {
             // Test aid: sample settings for a screenshot, kept in memory only (nothing is saved).
@@ -882,7 +883,7 @@ impl KubedogApp {
                     let may = reach.may_list_namespaces(k, &ctx);
                     limited_namespace_items(k, &ctx, &patterns, may)
                 } else if kind.namespaced() {
-                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| get_in_namespaces(k, &ctx, kind, &names))
+                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces(k, &ctx, kind, &names))
                 } else {
                     let [o, how] = secrets::output(kind);
                     k.run(&["--context".into(), ctx.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
@@ -892,6 +893,12 @@ impl KubedogApp {
                     Err(e) if kind == Kind::CustomResourceDefinitions && is_refusal(&e) => Ok(crds::discovered(k, &ctx)),
                     r => r,
                 };
+                let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
+                return Msg::List { key, result, rows };
+            }
+            // A kind of the whole cluster (nodes, volumes) the account may not list isn't tried.
+            if !kind.namespaced() && kind != Kind::Namespaces && !reach.may_list(k, &ctx, kind.resource()) {
+                let result = if kind == Kind::CustomResourceDefinitions { Ok(crds::discovered(k, &ctx)) } else { Err(scope::refusal(kind.resource())) };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
                 return Msg::List { key, result, rows };
             }
@@ -1226,7 +1233,7 @@ impl KubedogApp {
                     };
                 }
             }
-            let nodes = if skip_nodes { Err(String::new()) } else { k.run(&base("nodes")) };
+            let nodes = if skip_nodes { Err(String::new()) } else if !reach.may_list(k, &ctx, "nodes.metrics.k8s.io") { Err(scope::refusal("nodes.metrics.k8s.io")) } else { k.run(&base("nodes")) };
             let text = serde_json::json!({
                 "pods": pods.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
                 "pods_all": pods.as_ref().map(|p| p.1).unwrap_or(false),
@@ -1241,6 +1248,7 @@ impl KubedogApp {
 
     fn handle_messages(&mut self) {
         self.secret_forget();
+        self.rights_keep();
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Contexts(r) => {
@@ -2641,6 +2649,8 @@ pub(crate) struct Prefs {
     /// Per context: the only namespaces Kubedog reads (for accounts that can't see the whole
     /// cluster). Names or patterns with * and ?. Missing = the whole cluster.
     ctx_namespaces: HashMap<String, Vec<String>>,
+    /// What the account may read per cluster, as the cluster answered (scope.rs); believed for a day.
+    rights: Value,
     /// "auto" (follows the system), "dark" (default), "light" or "sand".
     theme: String,
     /// The colour of names, links, buttons and highlights ("orange", "blue"...).
@@ -2733,6 +2743,7 @@ impl Default for Prefs {
             hide_empty_columns: false,
             column_order: HashMap::new(),
             ctx_namespaces: HashMap::new(),
+            rights: Value::Null,
             theme: "dark".into(),
             accent: "orange".into(),
             logins: vec![],
@@ -2873,6 +2884,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         font: v["font"].as_str().filter(|f| crate::theme::FONTS.iter().any(|x| x.0 == *f)).unwrap_or("ubuntu").to_string(),
         text_size: v["text_size"].as_u64().map(|n| n as u8).filter(|n| crate::theme::TEXT_SIZES.contains(n)).unwrap_or(crate::theme::NORMAL_TEXT),
         accent: crate::theme::read_look(v["theme"].as_str(), v["accent"].as_str()).1,
+        rights: v["rights"].clone(),
         ctx_namespaces: v["ctx_namespaces"]
             .as_object()
             .map(|m| {
@@ -2965,6 +2977,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "column_order": p.column_order,
         "hide_empty_columns": p.hide_empty_columns,
         "ctx_namespaces": p.ctx_namespaces,
+        "rights": p.rights,
         "theme": p.theme,
         "accent": p.accent,
         "logins": p.logins,
@@ -4290,6 +4303,7 @@ impl KubedogApp {
                 self.ai_top(ui);
                 self.update_top(ui);
                 if columns::top_icon(ui, false, columns::draw_refresh).on_hover_text("Refresh (⌘R)").clicked() {
+                    self.rights_again();
                     self.refresh_current(true);
                 }
                 // Columns, on list pages: drag to order, tick to show.
@@ -6917,6 +6931,7 @@ impl KubedogApp {
             self.focus_search = true;
         }
         if refresh {
+            self.rights_again();
             self.refresh_current(true);
         }
         let typing_now = ctx.memory(|m| m.focused().is_some());
@@ -7037,7 +7052,10 @@ impl KubedogApp {
         for id in std::mem::take(&mut self.menu_pending) {
             let z = ctx.zoom_factor();
             match id.as_str() {
-                "refresh" => self.refresh_current(true),
+                "refresh" => {
+                    self.rights_again();
+                    self.refresh_current(true)
+                }
                 "find" => self.focus_search = true,
                 "zoomin" => ctx.set_zoom_factor(zoom_step(z, true)),
                 "zoomout" => ctx.set_zoom_factor(zoom_step(z, false)),

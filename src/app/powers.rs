@@ -199,14 +199,19 @@ impl KubedogApp {
                 let mut out = serde_json::Map::new();
                 for (key, base, plural, namespaced) in paths {
                     let get = |p: String| k.run(&raw_args(&ctx, &p)).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())).map(|v| v["items"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
-                    let mut r = if limited.is_some() && namespaced { Err("forbidden".into()) } else { get(format!("{base}/{plural}?limit=1")) };
+                    // kubectl's name for the kind, to ask about the right before trying.
+                    let what = match base.split('/').nth(2).filter(|_| base.starts_with("/apis/")) {
+                        Some(group) => format!("{plural}.{group}"),
+                        None => plural.clone(),
+                    };
+                    let mut r = if (limited.is_some() && namespaced) || !reach.may_list(k, &ctx, &what) { Err("forbidden".into()) } else { get(format!("{base}/{plural}?limit=1")) };
                     if namespaced && r.as_ref().err().map(|e: &String| is_refusal(e) || e == "forbidden").unwrap_or(false) {
                         let list = spaces.get_or_insert_with(|| {
                             let v = names(k);
                             if v.is_empty() { vec![own.clone()] } else { v }
                         });
                         for n in list.iter().take(20) {
-                            let x = get(format!("{base}/namespaces/{n}/{plural}?limit=1"));
+                            let x = if reach.may_list_in(k, &ctx, &what, n) { get(format!("{base}/namespaces/{n}/{plural}?limit=1")) } else { Err("forbidden".into()) };
                             let found = x == Ok(true);
                             if x.is_ok() || r.is_err() {
                                 r = x;
