@@ -176,8 +176,11 @@ The short version is in the [README](../README.md). This is the whole list.
       words are fixed, only the names are filled in), and Meta may charge per message. The form says so.
     - Per channel: a name, the address or key, which clusters (all watched, or chosen), what to tell (Broken, Not
       quite right, Solved), and at most how many messages an hour (10 to start with; the rest become one line,
-      "4 more problems"). **Try it with a made-up problem** sends one message about deployment web in shop. The
-      first time a channel is saved, the exact message is shown before anything goes out.
+      "4 more problems"; a "more problems" line that couldn't go keeps its count for the next one). **Try it with a
+      made-up problem** sends one message about deployment web in shop; it's offered only for a saved channel that
+      is on, and a try isn't counted in the hour's limit or among the messages sent. The first time a channel is
+      saved, the exact message is shown before anything goes out. Removing a channel takes its address or key out of
+      the keychain; when the keychain refuses, the channel stays and the page says so.
     - The address (whoever has a Slack webhook's address can post), tokens and mail passwords go in the system's
       keychain, bound to the host they were typed for, and are forgotten when it changes. They're never shown
       again. Addresses are checked per kind (Slack's must be on hooks.slack.com, Discord's on discord.com) and may
@@ -187,14 +190,22 @@ The short version is in the [README](../README.md). This is the whole list.
       web address only those are then trusted (as for Grafana), for mail they're added to this computer's own. A
       known cloud is reached the way this computer reaches the internet (a proxy from the environment); a server of
       your own is asked directly. Each try waits at most 15 seconds, a Signal bridge 60 (it can start Java for every
-      message).
+      message). A message is tried again (three times at most) only when it can't have arrived: the name wasn't
+      found or nothing answered. A message that was sent but got no answer in time isn't sent again, so nobody gets
+      it twice. A wait the service asks for (`Retry-After`) is obeyed, up to a day. Switching the Incident Room or the
+      channel off, removing it, or Air-gapped coming on stops a message that is still waiting to be tried again.
+      When a message reaches some of its recipients (WhatsApp's numbers) and not the rest, it counts as sent and the
+      log says who didn't get it.
     - A webhook's token is the whole value of its header, as typed (nothing like "Bearer " is added). A Telegram
       token looks like `123456:ABC-DEF…`. The WhatsApp form shows the template's text to have Meta approve.
     - A channel from a settings file comes without its secret and without who gets the messages; its row says
       what it needs again ("needs its address and who gets its messages again") and it sends nothing until then.
   - *When a message goes:* when Kubedog has named a likely cause, or a minute after the case opened, whichever is
-    first ("no clear cause yet"). Not for what was broken already when watching began. "Solved" only for a case
-    that was reported. Nothing is sent in a screenshot or with demo data.
+    first ("no clear cause yet"). Not for what was broken already when watching began, also for a kind of list that
+    couldn't be read at first. After the Incident Room was off, or the demo shown, what is open is a first look
+    again: not sent. "Solved" only for a case that was reported. Nothing is sent in a screenshot or with demo data.
+    The state line is Kubedog's own words; anything else in it (text someone wrote into a status) goes as "see
+    Kubedog". A volume claim in a phase Kubedog doesn't know says so, with its phase underneath.
   - *What a message holds*, the same few lines in every channel's own shape:
     `Kubedog · shop-prod · problem` / `Deployment web in shop: 0/3 pods ready` / `Likely cause: it runs out of
     memory` / `Since 10:31 UTC · seen by Kubedog's own rules`, and later `… · solved`, "is fine again, after 34
@@ -256,7 +267,8 @@ The short version is in the [README](../README.md). This is the whole list.
     but nothing is sent to it ("Paused: Air-gapped is on"); switching Air-gapped off brings it back.
   - The same holds when Kubedog switched Air-gapped on by itself. Then the top bar says so ("Air-gapped switched on
     by itself: 1 channel is paused", a click leads to the channels and puts the note away) and Settings > About
-    says it too. Channels that are switched off aren't counted.
+    says it too. Channels that are switched off aren't counted, there or on the Channels tab, where they show as off.
+    A form for a new channel of another kind that was open when Air-gapped came on doesn't save.
 - **Tools installed with mise are found**: `kubectl`, `oc`, `helm`, kubectl's plugins and the AI programs (Claude
   Code, Codex). mise puts its programs on the PATH only inside a shell, which an app started from the Dock or the
   Start menu isn't in, so Kubedog looks in mise's own folder: per tool the version mise calls the latest, and the
@@ -269,12 +281,15 @@ The short version is in the [README](../README.md). This is the whole list.
   the file holds and asked before anything changes.
   - The Ai Agent's channels go along without their secrets (addresses, tokens, passwords: those are in the
     keychain), without who gets the messages (mail addresses, phone numbers, chat ids) and with only the host they
-    go to; a channel named by a mail address or a phone number goes by its kind instead. The short names of
+    go to; a channel named by a mail address or a phone number, or with one in its name ("On call +1 555 0100"), goes
+    by its kind instead. The short names of
     clusters for reports go along as they are.
   - Read in, this computer's channels stay as they are. A channel from the file that isn't one of them already is
     added under a new name in the keychain, so it can't use a secret kept here or change who gets the messages of a
     channel here: it needs its address (and who gets it) again before it sends. A file from an older Kubedog,
-    without channels, leaves them alone.
+    without channels, leaves them alone. A file with other shared certificate authorities makes this computer's
+    channels that trusted the shared ones use this computer's own again (the import says how many), so a file never
+    decides which certificates a kept address is sent under.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:

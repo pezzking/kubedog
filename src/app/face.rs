@@ -367,6 +367,11 @@ fn msg(c: &Value) -> Vec<String> {
     c["message"].as_str().filter(|m| !m.is_empty()).map(|m| vec![truncate(m, 300)]).unwrap_or_default()
 }
 
+/// The note under "In a phase Kubedog doesn't know": what its status says, or that it says none.
+fn phase_note(x: &str) -> Vec<String> {
+    if x.trim().is_empty() { vec!["Its status says no phase.".into()] } else { vec![format!("Its status says: {}", truncate(x.trim(), 120))] }
+}
+
 fn copies(ready: i64, want: i64) -> Verdict {
     match (ready, want) {
         (r, w) if r >= w => (Tone::Success, format!("{r}/{w} pods ready"), vec![]),
@@ -487,14 +492,15 @@ pub(super) fn verdict(kind: Kind, o: &Value, now: i64) -> Verdict {
             "Bound" => (Tone::Success, "Bound".into(), vec![]),
             "Lost" => (Tone::Danger, "Lost: its volume is gone".into(), vec![]),
             "Pending" => (Tone::Warning, "Pending: waiting for a volume".into(), vec![]),
-            x => (Tone::Warning, x.to_string(), vec![]),
+            // Its phase is anyone's text who may write its status: never the heading (it's a report's state line).
+            x => (Tone::Warning, "In a phase Kubedog doesn't know".into(), phase_note(x)),
         },
         Kind::PersistentVolumes => match st["phase"].as_str().unwrap_or("") {
             "Bound" => (Tone::Success, "Bound".into(), vec![]),
             "Available" => (Tone::Info, "Available".into(), vec![]),
             "Released" => (Tone::Warning, "Released: its claim is gone, the data is still there".into(), vec![]),
             "Failed" => (Tone::Danger, "Failed".into(), msg(st)),
-            x => (Tone::Warning, x.to_string(), vec![]),
+            x => (Tone::Warning, "In a phase Kubedog doesn't know".into(), phase_note(x)),
         },
         Kind::Namespaces => match st["phase"].as_str().unwrap_or("Active") {
             "Terminating" => (Tone::Warning, "Terminating".into(), st["conditions"].as_array().into_iter().flatten().filter(|c| c["status"] == "True").flat_map(msg).collect()),

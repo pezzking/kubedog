@@ -188,18 +188,56 @@ pub(super) enum RowState {
     Needs,
 }
 
-/// The state of a row: paused before off before what it needs. `has`: what the one check of the keychain said
-/// (None: not known yet, taken as there; a picture always says yes).
+/// The state of a row: off before paused before what it needs (an off channel sends nothing either way, so it isn't
+/// counted as paused: `update::paused_count`). `has`: what the one check of the keychain said (None: not known yet,
+/// taken as there; a picture always says yes).
 pub(super) fn row_state(ch: &Channel, airgapped: bool, has: Option<bool>) -> RowState {
-    if report::paused(ch.kind, airgapped) {
-        RowState::Paused
-    } else if !ch.on {
+    if !ch.on {
         RowState::Off
+    } else if report::paused(ch.kind, airgapped) {
+        RowState::Paused
     } else if needs_text(ch, has).is_some() {
         RowState::Needs
     } else {
         RowState::Fine
     }
+}
+
+/// May Try send now (the same for the list and the form): only a saved channel that's on, not paused, has what it
+/// needs, and has no send under way. Else why not, for its tip.
+pub(super) fn try_ok(saved: Option<&Channel>, airgapped: bool, has: Option<bool>, busy: bool) -> Result<(), &'static str> {
+    let Some(ch) = saved else { return Err("Save it first: Try sends with what is saved.") };
+    match row_state(ch, airgapped, has) {
+        RowState::Off => Err("It's off: switch it on and save, then try."),
+        RowState::Paused => Err("Paused: Air-gapped is on."),
+        RowState::Needs => Err("Edit it first: something it needs has to be typed again."),
+        RowState::Fine if busy => Err("Sending..."),
+        RowState::Fine => Ok(()),
+    }
+}
+
+/// A new channel may only be of a kind that's offered (`report::kinds_offered`): a form opened before Air-gapped
+/// came on can't add another.
+pub(super) fn may_add(kind: ChannelKind, airgapped: bool) -> Result<(), String> {
+    if report::kinds_offered(airgapped).contains(&kind) {
+        Ok(())
+    } else {
+        Err(format!("Not saved: with Air-gapped on only Slack, Mattermost and Email can be added, not {}.", kind.label()))
+    }
+}
+
+/// What Remove says, from what the keychain said when its secret was taken out (None: no keychain here, as in the
+/// demo). Err: the channel is kept, because its secret may still be in the keychain and nothing could take it out later.
+pub(super) fn remove_word(name: &str, entry: &str, forgot: Option<Result<bool, String>>) -> Result<String, String> {
+    match forgot {
+        Some(Err(e)) => Err(format!("{name} is kept: its address or key couldn't be taken out of the keychain ({}). Try again; or remove the entry {entry} in the system's keychain yourself, then remove it here.", truncate(&e, 160))),
+        _ => Ok(format!("{name} is removed.")),
+    }
+}
+
+/// What Save adds when the secret of the old host couldn't be taken out of the keychain (the channel moved).
+pub(super) fn moved_word(entry: &str, forgot: &Result<bool, String>) -> Option<String> {
+    forgot.as_ref().err().map(|e| format!(" The old one couldn't be taken out of the keychain ({}): remove the entry {entry} in the system's keychain yourself.", truncate(e, 160)))
 }
 
 /// Where it goes, as the list shows it ("mail.example.com:587").
@@ -413,7 +451,9 @@ pub(super) fn check(d: &Draft, id: &str, old: Option<&Channel>, had: bool, addre
                     errs.push((fl.slot, "A port number, like 587 or 465.".into()));
                 } else if k == X_TLS && !matches!(v.as_str(), "starttls" | "tls") {
                     errs.push((fl.slot, "STARTTLS or TLS from the start.".into()));
-                } else if (k == X_FROM || (k == X_TO && d.kind == ChannelKind::Email)) && v.split(',').any(|a| !a.trim().contains('@')) {
+                } else if k == X_FROM && !v.is_empty() && !channels::mail_one_ok(&v) {
+                    errs.push((fl.slot, "One mail address, like kubedog@example.com.".into()));
+                } else if k == X_TO && d.kind == ChannelKind::Email && !v.is_empty() && !channels::mail_list_ok(&v) {
                     errs.push((fl.slot, "Mail addresses, separated by commas.".into()));
                 } else if k == X_HEADER && !v.is_empty() && !channels::header_name_ok(&v) {
                     errs.push((fl.slot, "Letters, digits, - and _ only.".into()));
@@ -551,7 +591,7 @@ impl KubedogApp {
     pub(super) fn channels_tab(&mut self, ui: &mut Ui) {
         self.chan_check_keychain();
         let air = self.airgapped();
-        let paused = self.prefs.channels.iter().filter(|c| report::paused(c.kind, air)).count();
+        let paused = if air { update::paused_count(&self.prefs.channels) } else { 0 };
         if air {
             let head = match paused {
                 0 => "Air-gapped is on".to_string(),
@@ -659,11 +699,12 @@ impl KubedogApp {
                             remove = Some(ch.id.clone());
                         }
                     } else {
-                        let r = ui.add_enabled_ui(state != RowState::Needs && !self.reports.busy.contains(&ch.id), |ui| button(ui, "Try", false, false));
+                        let may = try_ok(Some(ch), air, self.chan_has(ch), self.reports.busy.contains(&ch.id));
+                        let r = ui.add_enabled_ui(may.is_ok(), |ui| button(ui, "Try", false, false));
                         if r.inner {
                             try_it = Some(ch.id.clone());
                         }
-                        r.response.on_hover_text(if state == RowState::Needs { "Edit it first: something it needs has to be typed again." } else { "Sends one message about a made-up problem: deployment web in shop." });
+                        r.response.on_hover_text(may.err().unwrap_or("Sends one message about a made-up problem: deployment web in shop."));
                         if button(ui, "Edit", false, false) {
                             edit = Some(ch.clone());
                         }
@@ -947,11 +988,11 @@ impl KubedogApp {
             ui.add_space(8.0);
             let busy = self.reports.busy.contains(&d.id);
             ui.horizontal_wrapped(|ui| {
-                let can_try = old.is_some() && !busy && !report::paused(d.kind, air);
-                let r = ui.add_enabled_ui(can_try, |ui| button(ui, "Try it with a made-up problem", true, false));
+                let may = try_ok(old.as_ref(), air, old.as_ref().and_then(|o| self.chan_has(o)), busy);
+                let r = ui.add_enabled_ui(may.is_ok(), |ui| button(ui, "Try it with a made-up problem", true, false));
                 try_it = r.inner;
-                if !can_try {
-                    r.response.on_disabled_hover_text(if old.is_none() { "Save it first: Try sends with what is saved." } else { "Not now." });
+                if let Err(why) = may {
+                    r.response.on_disabled_hover_text(why);
                 }
                 if busy {
                     ui.spinner();
@@ -1040,6 +1081,15 @@ impl KubedogApp {
                 new_id(&taken, t, self.chanform.made)
             }
         };
+        // A form opened before Air-gapped came on: a kind that isn't offered now isn't added (nothing is kept).
+        if old.is_none() {
+            if let Err(w) = may_add(d.kind, self.airgapped()) {
+                self.chanform.word = Some((w, false));
+                d.look = false;
+                self.chanform.draft = Some(d);
+                return;
+            }
+        }
         let takes_address = fields(d.kind).iter().any(|f| f.slot == Slot::Address);
         let address = (takes_address && !d.address.trim().is_empty()).then(|| report::check_address(d.kind, d.address.trim()));
         d.tried = true;
@@ -1068,6 +1118,7 @@ impl KubedogApp {
         }
         let host = s.ch.host.clone();
         let mut kept = false;
+        let mut left: Option<String> = None;
         if self.chan_keychain() {
             let need_old = s.merge && (s.typed || needs_secret(&s.ch));
             let before = if need_old {
@@ -1103,7 +1154,8 @@ impl KubedogApp {
                 kept = true;
             }
             if let Some(oh) = &s.forget {
-                report::forget_secret(&id, oh);
+                let r = report::forget_secret(&id, oh);
+                left = moved_word(&report::secret_name(&id, oh), &r);
                 self.chanform.has.remove(&report::secret_name(&id, oh));
             }
             if needs_secret(&s.ch) {
@@ -1121,15 +1173,18 @@ impl KubedogApp {
             _ => "its address is",
         };
         let word = if kept { format!("Saved: {what} kept in the keychain.") } else { "Saved.".to_string() };
+        let ok = left.is_none();
+        let word = word + left.as_deref().unwrap_or("");
         let mut nd = Draft::of(&s.ch);
         nd.forget_typed();
         d.forget_typed();
         self.chanform.open = Some(id);
         self.chanform.draft = Some(nd);
-        self.chanform.word = Some((word, true));
+        self.chanform.word = Some((word, ok));
     }
 
-    /// Takes a channel out, and its secret out of the keychain.
+    /// Takes a channel out, and its secret out of the keychain. When the keychain refuses, the channel stays (else
+    /// its secret would stay where nothing in Kubedog can take it out) and the page says so.
     fn chan_remove(&mut self, id: &str) {
         self.chanform.removing = None;
         if self.demo {
@@ -1137,16 +1192,22 @@ impl KubedogApp {
             return;
         }
         let Some(ch) = self.prefs.channels.iter().find(|c| c.id == id).cloned() else { return };
-        if self.chan_keychain() {
-            report::forget_secret(&ch.id, &ch.host);
-        }
-        self.chanform.has.remove(&report::secret_name(&ch.id, &ch.host));
+        let entry = report::secret_name(&ch.id, &ch.host);
+        let forgot = self.chan_keychain().then(|| report::forget_secret(&ch.id, &ch.host));
+        let word = match remove_word(&ch.name, &entry, forgot) {
+            Ok(w) => w,
+            Err(w) => {
+                self.chanform.word = Some((w, false));
+                return;
+            }
+        };
+        self.chanform.has.remove(&entry);
         self.prefs.channels.retain(|c| c.id != id);
         self.save();
         if self.chanform.draft.as_ref().is_some_and(|d| d.id == id) {
             self.chan_close();
         }
-        self.chanform.word = Some((format!("{} is removed.", ch.name), true));
+        self.chanform.word = Some((word, true));
     }
 
     /// For a picture (KUBEDOG_SHOT_CHANNELS=1, called every frame of a screenshot while it's set): made-up channels
@@ -1276,9 +1337,13 @@ mod tests {
     fn row_states() {
         let sig = [(X_NUMBER.to_string(), "+15550100".to_string()), (X_RECIPIENTS.to_string(), "+15550101".to_string())];
         let mut ch = Channel { kind: ChannelKind::Signal, on: false, host: "127.0.0.1".into(), extra: sig.clone().into(), ..slack() };
-        // Paused before off before what it needs.
-        assert_eq!(row_state(&ch, true, Some(false)), RowState::Paused);
+        // Off before paused before what it needs: an off channel isn't counted as paused (as the top bar counts).
+        assert_eq!(row_state(&ch, true, Some(false)), RowState::Off);
         assert_eq!(row_state(&ch, false, Some(false)), RowState::Off);
+        let on = Channel { on: true, ..ch.clone() };
+        assert_eq!(row_state(&on, true, Some(false)), RowState::Paused);
+        let both = [on.clone(), ch.clone(), slack()];
+        assert_eq!(both.iter().filter(|c| row_state(c, true, Some(true)) == RowState::Paused).count(), update::paused_count(&both));
         ch.on = true;
         assert_eq!(row_state(&ch, false, Some(false)), RowState::Needs);
         assert_eq!(needs_text(&ch, Some(false)).as_deref(), Some("needs its address again"));
@@ -1429,6 +1494,59 @@ mod tests {
         let mut d = Draft::of(&old);
         d.extra.insert(X_SHARED_CA.into(), "yes".into());
         assert!(!check(&d, "c1", Some(&old), true, None).unwrap().ch.extra.contains_key(X_SHARED_CA));
+    }
+
+    #[test]
+    fn try_only_where_it_can_go() {
+        let mut ch = slack();
+        assert_eq!(try_ok(Some(&ch), false, Some(true), false), Ok(()));
+        assert!(try_ok(None, false, Some(true), false).unwrap_err().starts_with("Save it first"));
+        assert!(try_ok(Some(&ch), false, Some(true), true).is_err());
+        assert!(try_ok(Some(&ch), false, Some(false), false).unwrap_err().starts_with("Edit it first"));
+        ch.on = false;
+        assert!(try_ok(Some(&ch), false, Some(true), false).unwrap_err().starts_with("It's off"));
+        let sig = Channel { kind: ChannelKind::Signal, host: "127.0.0.1".into(), ..slack() };
+        assert_eq!(try_ok(Some(&sig), true, Some(true), false), Err("Paused: Air-gapped is on."));
+    }
+
+    #[test]
+    fn air_gapped_adds_only_what_it_offers() {
+        assert!(may_add(ChannelKind::Telegram, false).is_ok() && may_add(ChannelKind::Slack, true).is_ok() && may_add(ChannelKind::Email, true).is_ok());
+        assert!(may_add(ChannelKind::Telegram, true).unwrap_err().contains("not Telegram"));
+        assert!(may_add(ChannelKind::Teams, true).is_err());
+    }
+
+    #[test]
+    fn a_secret_that_stays_in_the_keychain_is_said() {
+        let e = "report-c1@hooks.slack.com";
+        assert_eq!(remove_word("#ops", e, Some(Ok(true))), Ok("#ops is removed.".to_string()));
+        assert_eq!(remove_word("#ops", e, Some(Ok(false))), Ok("#ops is removed.".to_string()));
+        assert_eq!(remove_word("#ops", e, None), Ok("#ops is removed.".to_string()));
+        let w = remove_word("#ops", e, Some(Err("access denied".into()))).unwrap_err();
+        assert!(w.starts_with("#ops is kept") && w.contains(e) && w.contains("access denied"), "{w}");
+        assert_eq!(moved_word(e, &Ok(true)), None);
+        assert_eq!(moved_word(e, &Ok(false)), None);
+        assert!(moved_word(e, &Err("locked".into())).unwrap().contains(e));
+    }
+
+    #[test]
+    fn mail_addresses_as_a_send_takes_them() {
+        let mut d = Draft::new(ChannelKind::Email);
+        d.name = "ops".into();
+        d.server = "mail.example.com".into();
+        for (from, to, bad) in [("ops@", "ops@example.com", Some(Slot::Extra(X_FROM))), ("kubedog@example.com, b@example.com", "ops@example.com", Some(Slot::Extra(X_FROM))), ("kubedog@example.com", "a@b c@d", Some(Slot::Extra(X_TO))), ("kubedog@example.com", "a@example.com; b@example.com", None)] {
+            d.extra.insert(X_FROM.into(), from.into());
+            d.extra.insert(X_TO.into(), to.into());
+            let r = check(&d, "c2", None, false, None);
+            match bad {
+                Some(slot) => assert_eq!(r.unwrap_err().iter().map(|x| x.0).collect::<Vec<_>>(), vec![slot], "{from} {to}"),
+                None => {
+                    // What the form takes, a send takes too.
+                    let ch = r.unwrap().ch;
+                    assert_eq!(channels::settings_missing(&ch), None);
+                }
+            }
+        }
     }
 
     #[test]

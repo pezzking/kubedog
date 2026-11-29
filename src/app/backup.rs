@@ -95,7 +95,8 @@ pub(super) fn import_into(now: &Prefs, file: &Value, exists: &dyn Fn(&str) -> bo
     }
     j["kubeconfigs"] = files.into();
     let channels = channels_in(now, file, &mut j);
-    let p = prefs_from_json(&j);
+    let mut p = prefs_from_json(&j);
+    let untrusted = untrust(&mut p.channels, &now.channels, &now.authorities, &p.authorities);
     let mut said = format!("From Kubedog {}: settings for {} clusters with their namespaces listed", file["version"].as_str().unwrap_or("of an unknown version"), p.ctx_namespaces.len());
     if added > 0 {
         said += &format!(", {added} kubeconfig files to add");
@@ -105,6 +106,9 @@ pub(super) fn import_into(now: &Prefs, file: &Value, exists: &dyn Fn(&str) -> bo
     }
     if channels > 0 {
         said += &format!(", {} for the Ai Agent to add, which need their address again", face::many(channels as i64, "channel"));
+    }
+    if untrusted > 0 {
+        said += &format!(". It brings other shared certificate authorities: {} of this computer's that trusted them use this computer's own from now on (tick \"The shared authorities\" again in each after checking them)", face::many(untrusted as i64, "channel"));
     }
     Ok((p, said + "."))
 }
@@ -121,10 +125,28 @@ fn bare_host(h: &str) -> String {
     h.rsplit('@').next().unwrap_or("").trim().to_string()
 }
 
-/// A mail address or a phone number, which a channel's name can be ("ops@example.com", "+1 555 0100").
+/// A mail address or a phone number, which a channel's name can be or hold ("ops@example.com", "+1 555 0100",
+/// "On call +15555550100"): an `@`, or 6 digits or more in one run of digits and " +-()." anywhere in it. A name
+/// taken for one by mistake ("2026-11-29") only loses its name in the file, which is the safe side.
 fn about_a_person(s: &str) -> bool {
-    let digits = s.chars().filter(|c| c.is_ascii_digit()).count();
-    s.contains('@') || (digits >= 6 && s.chars().all(|c| c.is_ascii_digit() || " +-().".contains(c)))
+    s.contains('@') || s.split(|c: char| !(c.is_ascii_digit() || " +-().".contains(c))).any(|run| run.chars().filter(|c| c.is_ascii_digit()).count() >= 6)
+}
+
+/// When a file brings other shared certificate authorities than this computer's: this computer's channels that
+/// trusted the shared ones (`X_SHARED_CA`, their address kept here) stop doing so, so a file never decides which
+/// certificates a kept address is sent under. They then use this computer's own until it's ticked again. Only the
+/// channels whose id is in `here`; gives how many.
+fn untrust(chans: &mut [report::Channel], here: &[report::Channel], before: &str, after: &str) -> usize {
+    if before.trim() == after.trim() {
+        return 0;
+    }
+    let mut n = 0;
+    for c in chans.iter_mut().filter(|c| here.iter().any(|h| h.id == c.id)) {
+        if c.extra.remove(report::X_SHARED_CA).is_some() {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// A channel as it may leave this computer: its host only, a name that isn't a mail address or a phone number, and
@@ -289,6 +311,7 @@ impl KubedogApp {
         // The channels as they are here now (one changed or removed since the file was read stays so), with the
         // file's new ones added again.
         p.channels = merge_channels(&now.channels, &std::mem::take(&mut self.backup.brought), id_seed()).0;
+        untrust(&mut p.channels, &now.channels, &now.authorities, &p.authorities);
         // A Grafana login kept here stays kept for the same server and login; one whose server went or changed
         // leaves the keychain.
         let mut gone = vec![];
@@ -581,6 +604,46 @@ mod tests {
         assert_eq!(bare_host(" HTTPS://u:p@Chat.Example.com:8443/hooks/x#y "), "Chat.Example.com:8443");
         assert_eq!(bare_host("mail.example.com"), "mail.example.com");
         assert!(about_a_person("ops@example.com") && about_a_person("+1 (555) 010-0100") && !about_a_person("#ops-alerts") && !about_a_person("Team 2024"));
+    }
+
+    #[test]
+    fn a_phone_number_next_to_words_stays_here() {
+        for n in ["On call +15555550100", "Pager (+1 555 0100)", "+1 (555) 010-0100", "call 555-0100-99 now"] {
+            assert!(about_a_person(n), "{n}");
+        }
+        for n in ["#ops-alerts", "Team 2024", "web-1 alerts", "ops v12345"] {
+            assert!(!about_a_person(n), "{n}");
+        }
+        let mut p = Prefs::default();
+        p.channels = vec![channel("s1", report::ChannelKind::Signal, "On call +15555550100", "127.0.0.1", &[])];
+        let out = export_json(&p).to_string();
+        assert!(!out.contains("5555550100"), "{out}");
+    }
+
+    #[test]
+    fn a_file_with_other_authorities_untrusts_channels_here() {
+        let mut here = Prefs::default();
+        here.authorities = "-----BEGIN CERTIFICATE-----\nOURS\n-----END CERTIFICATE-----".into();
+        here.channels = vec![channel("m1", report::ChannelKind::Mattermost, "Platform", "chat.example.com", &[(report::X_SHARED_CA, "yes")]), channel("w1", report::ChannelKind::Webhook, "Hook", "hook.example.com", &[])];
+        // The same authorities: nothing changes.
+        let file = export_json(&here);
+        let (got, said) = import_into(&here, &file, &|_| false).unwrap();
+        assert_eq!(got.channels, here.channels);
+        assert!(!said.contains("authorities"), "{said}");
+        // Other ones: the channel here that trusted the shared ones uses this computer's own, and it's said.
+        let mut other = here.clone();
+        other.authorities = "-----BEGIN CERTIFICATE-----\nTHEIRS\n-----END CERTIFICATE-----".into();
+        let file = export_json(&other);
+        let (got, said) = import_into(&here, &file, &|_| false).unwrap();
+        assert_eq!(got.authorities, other.authorities);
+        assert!(got.channels.iter().all(|c| !c.extra.contains_key(report::X_SHARED_CA)), "{:?}", got.channels);
+        assert!(said.contains("1 channel of this computer's") && said.contains("this computer's own"), "{said}");
+        let mut chans = got.channels.clone();
+        chans[0].extra.insert(report::X_SHARED_CA.into(), "yes".into());
+        assert_eq!(untrust(&mut chans, &here.channels, &here.authorities, &other.authorities), 1);
+        // One brought by the file isn't one of this computer's: left as the file has it.
+        let mut brought = vec![channel("x", report::ChannelKind::Mattermost, "Theirs", "chat.example.org", &[(report::X_SHARED_CA, "yes")])];
+        assert_eq!(untrust(&mut brought, &here.channels, &here.authorities, &other.authorities), 0);
     }
 
     #[test]

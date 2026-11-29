@@ -486,13 +486,18 @@ pub enum Msg {
         id: u64,
     },
     /// How a report to a channel went (app/report.rs): the channel's id, the case it was about (None for a "more
-    /// problems" line or a try), whether it was the "solved" message, and the seconds the channel asked to wait.
+    /// problems" line or a try), what it was (the "solved" message, a try, or "more problems": the cluster's short
+    /// name, how many, since when), the seconds the channel asked to wait, and whether it went to only some of its
+    /// recipients (`partly`).
     Reported {
         channel: String,
         case: Option<u64>,
         solved: bool,
+        try_it: bool,
+        more: Option<(String, usize, i64)>,
         result: Result<(), String>,
         retry_after: Option<u64>,
+        partly: bool,
     },
 }
 

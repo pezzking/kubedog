@@ -57,6 +57,9 @@ pub(super) struct Companion {
     sights: HashMap<Key, (i64, bool)>,
     /// The clusters that had their first look since watching began.
     pub(super) started: HashSet<String>,
+    /// Per cluster, the watched kinds read once since watching began: what one shows at its first read is old,
+    /// also when it was left out of the cluster's first look (a list that couldn't be read then).
+    pub(super) started_kinds: HashSet<(String, Kind)>,
     /// Per cluster, when it last had a look (`companion_look` got all it watches), for the page's "Last look".
     pub(super) last_look: HashMap<String, i64>,
     /// An investigation that runs: (case, conversation).
@@ -70,12 +73,14 @@ pub(super) struct Companion {
     pub log: VecDeque<report::Line>,
 }
 
-/// What became of the problems, from the ones seen now. Returns the ones that are new cases.
-fn sort_out(sights: &mut HashMap<Key, (i64, bool)>, ctx: &str, now: i64, first: bool, seen: &[(Key, Tone)]) -> Vec<(Key, bool)> {
-    sights.retain(|k, _| k.0 != ctx || seen.iter().any(|s| s.0 == *k));
+/// What became of the problems, from the ones seen now in the kinds that were `read`. Returns the ones that are new
+/// cases. What a kind shows the first time it's read (`first`) is old; a kind not read now says nothing, so its
+/// sights stay as they were.
+fn sort_out(sights: &mut HashMap<Key, (i64, bool)>, ctx: &str, now: i64, first: &[Kind], read: &[Kind], seen: &[(Key, Tone)]) -> Vec<(Key, bool)> {
+    sights.retain(|k, _| k.0 != ctx || !read.contains(&k.1) || seen.iter().any(|s| s.0 == *k));
     let mut out = vec![];
     for (k, t) in seen {
-        let (since, old) = *sights.entry(k.clone()).or_insert((now, first));
+        let (since, old) = *sights.entry(k.clone()).or_insert((now, first.contains(&k.1)));
         let wait = if *t == Tone::Danger { STAYS.0 } else { STAYS.1 };
         if now - since >= wait {
             out.push((k.clone(), old));
@@ -136,13 +141,14 @@ impl KubedogApp {
         self.companion.last_look.insert(ctx.to_string(), now);
         let l: Vec<(Selected, Tone, String)> = self.problems(ctx).into_iter().filter(|x| read.contains(&x.0.kind)).collect();
         let first = self.companion.started.insert(ctx.to_string());
+        let first_kinds: Vec<Kind> = read.iter().copied().filter(|k| self.companion.started_kinds.insert((ctx.to_string(), *k))).collect();
         if first {
             let n = l.len();
             self.agent_log(report::Line { at: now, ctx: ctx.into(), step: report::Step::Watching, about: String::new(), note: if n == 0 { String::new() } else { format!("{} there already (not reported)", many(n as i64, "problem")) }, channel: None, case: None });
         }
         let key = |s: &Selected| -> Key { (s.ctx.clone(), s.kind, s.ns.clone(), s.name.clone()) };
         let seen: Vec<(Key, Tone)> = l.iter().map(|x| (key(&x.0), x.1)).collect();
-        let due = sort_out(&mut self.companion.sights, ctx, now, first, &seen);
+        let due = sort_out(&mut self.companion.sights, ctx, now, &first_kinds, &read, &seen);
         let mut solved = vec![];
         for c in self.companion.cases.iter_mut().filter(|c| c.sel.ctx == ctx && c.gone.is_none() && read.contains(&c.sel.kind)) {
             match l.iter().find(|x| x.0 == c.sel) {
@@ -192,6 +198,21 @@ impl KubedogApp {
         if n > 100 {
             if let Some(i) = self.companion.cases.iter().position(|c| c.gone.is_some()) {
                 self.companion.cases.remove(i);
+            }
+        }
+    }
+
+    /// The Incident Room was switched off, or the demo shown (`report_tick`, once while it lasts; never for a
+    /// picture): nothing is looked at meanwhile, so when it's back what is there is a first look again (old, not
+    /// reported), and the open cases that weren't reported become old too. Those that were reported stay, so their
+    /// "solved" still goes. Held "more problems" counts stay: they were real messages.
+    pub(super) fn companion_pause(&mut self) {
+        self.companion.started.clear();
+        self.companion.started_kinds.clear();
+        self.companion.sights.clear();
+        for c in self.companion.cases.iter_mut().filter(|c| c.gone.is_none() && !c.old) {
+            if !report::decided(&self.reports, c.id, c.tone) {
+                c.old = true;
             }
         }
     }
@@ -407,6 +428,7 @@ impl KubedogApp {
             None => {
                 self.prefs.ai.watch.remove(ctx);
                 self.companion.started.remove(ctx);
+                self.companion.started_kinds.retain(|k| k.0 != ctx);
                 self.companion.last_look.remove(ctx);
                 self.companion.sights.retain(|k, _| k.0 != ctx);
                 self.companion.cases.retain(|c| c.sel.ctx != ctx);
@@ -427,16 +449,45 @@ mod tests {
     fn only_what_stays() {
         let k = |n: &str| -> Key { ("c".into(), Kind::Deployments, "ns".into(), n.into()) };
         let mut s = HashMap::new();
+        let (d, all) = (&[Kind::Deployments][..], &[Kind::Deployments][..]);
         // There at the first look: an old one.
-        assert!(sort_out(&mut s, "c", 100, true, &[(k("a"), Tone::Danger)]).is_empty());
-        assert_eq!(sort_out(&mut s, "c", 160, false, &[(k("a"), Tone::Danger), (k("b"), Tone::Danger), (k("w"), Tone::Warning)]), vec![(k("a"), true)]);
+        assert!(sort_out(&mut s, "c", 100, d, all, &[(k("a"), Tone::Danger)]).is_empty());
+        assert_eq!(sort_out(&mut s, "c", 160, &[], all, &[(k("a"), Tone::Danger), (k("b"), Tone::Danger), (k("w"), Tone::Warning)]), vec![(k("a"), true)]);
         // A new one, when it stays; a blip is forgotten; not quite right takes longer.
-        assert_eq!(sort_out(&mut s, "c", 220, false, &[(k("b"), Tone::Danger), (k("w"), Tone::Warning)]), vec![(k("b"), false)]);
-        assert!(sort_out(&mut s, "c", 230, false, &[(k("a"), Tone::Danger), (k("w"), Tone::Warning)]).is_empty());
-        assert_eq!(sort_out(&mut s, "c", 470, false, &[(k("w"), Tone::Warning)]), vec![(k("w"), false)]);
+        assert_eq!(sort_out(&mut s, "c", 220, &[], all, &[(k("b"), Tone::Danger), (k("w"), Tone::Warning)]), vec![(k("b"), false)]);
+        assert!(sort_out(&mut s, "c", 230, &[], all, &[(k("a"), Tone::Danger), (k("w"), Tone::Warning)]).is_empty());
+        assert_eq!(sort_out(&mut s, "c", 470, &[], all, &[(k("w"), Tone::Warning)]), vec![(k("w"), false)]);
         // Another cluster's are left alone.
-        sort_out(&mut s, "d", 480, true, &[]);
+        sort_out(&mut s, "d", 480, d, all, &[]);
         assert!(s.contains_key(&k("w")));
+        // A kind that wasn't read now: its sights stay as they were.
+        assert!(sort_out(&mut s, "c", 490, &[], &[Kind::Nodes], &[]).is_empty());
+        assert!(s.contains_key(&k("w")));
+    }
+
+    #[test]
+    fn a_kind_left_out_of_the_first_look_is_old_when_its_first_read_comes() {
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.prefs.powers.insert("incident".into(), "on".into());
+        a.prefs.ai.watch.insert("c".into(), "watch".into());
+        let watched = [Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims];
+        let web = serde_json::json!({"metadata": {"name": "web", "namespace": "shop", "generation": 1}, "spec": {"replicas": 3}, "status": {"observedGeneration": 1, "replicas": 3, "updatedReplicas": 3, "readyReplicas": 0}});
+        // Deployments' last refresh failed (older items still there): the first look leaves them out.
+        for k in watched {
+            let (items, error) = if k == Kind::Deployments { (vec![web.clone()], Some("timed out".to_string())) } else { (vec![], None) };
+            a.lists.insert(KubedogApp::list_key("c", k), ListState { items, error, fetched: Some(Instant::now()), ..Default::default() });
+        }
+        a.companion_look("c");
+        assert!(a.companion.started.contains("c") && !a.companion.started_kinds.contains(&("c".to_string(), Kind::Deployments)));
+        // Read well later: web was broken before, so it's old, and its case (when it stays) is old: not reported.
+        a.lists.insert(KubedogApp::list_key("c", Kind::Deployments), ListState { items: vec![web], fetched: Some(Instant::now()), ..Default::default() });
+        a.companion_look("c");
+        let key = ("c".to_string(), Kind::Deployments, "shop".to_string(), "web".to_string());
+        assert_eq!(a.companion.sights.get(&key).map(|s| s.1), Some(true));
+        a.companion.sights.get_mut(&key).unwrap().0 -= 100;
+        a.companion_look("c");
+        assert_eq!(a.companion.cases.len(), 1);
+        assert!(a.companion.cases[0].old);
     }
 
     #[test]

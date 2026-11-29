@@ -276,19 +276,69 @@ pub(super) struct Reports {
     /// (case, channel id, solved): what was decided once already, so nothing goes twice to a channel, whatever
     /// the answer and however late it comes.
     pub(super) asked: HashSet<(u64, String, bool)>,
-    /// Per channel id: what a message without a case was about (a try, "4 more problems"), for the log line of its answer.
-    pub(super) about: HashMap<String, (String, String)>,
+    /// Sends on their way: (channel id, its host then, may it still go). `report_watch` sets each every frame; the
+    /// thread asks it before every try, so nothing goes after Off, a removal or Air-gapped.
+    pub(super) live: Vec<(String, String, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// The Incident Room was off, or the demo shown, and what was open then was put aside (`companion_pause`).
+    pub(super) paused: bool,
     /// Tests only: what `report_send` would have sent (channel, message, authorities), in place of the thread. A test
     /// without it panics there, so no test can reach the keychain or the network.
     #[cfg(test)]
     pub(super) fake: Option<std::sync::Arc<std::sync::Mutex<Vec<(Channel, Message, String)>>>>,
     /// Tests only: the answer the fake gives (Ok when None).
     #[cfg(test)]
-    pub(super) answer: Option<(Result<(), String>, Option<u64>)>,
+    pub(super) answer: Option<Outcome>,
 }
 
 /// The longest a send waits for a `Retry-After` by itself before trying again; a longer wait is kept for later.
 const MAX_WAIT: u64 = 30;
+/// The longest `Retry-After` obeyed (as `channels::retry_after` reads it): a day.
+const LONGEST_WAIT: u64 = 86_400;
+/// After a "more problems" line that didn't go (its count is put back): a while before it's tried again.
+const MORE_AGAIN: i64 = 300;
+
+/// What a send is, for its answer (`Msg::Reported`).
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum Sending {
+    Problem,
+    Solved,
+    /// "N more problems" for a cluster's short name, held since then: put back when it doesn't go.
+    More(String, usize, i64),
+    /// "Try it": not counted in the hour's limit, nor as a message sent.
+    Try,
+}
+
+impl Sending {
+    /// As `Msg::Reported` carries it (kube.rs can't name this type): solved, try, more.
+    pub(super) fn parts(&self) -> (bool, bool, Option<(String, usize, i64)>) {
+        match self {
+            Sending::Problem => (false, false, None),
+            Sending::Solved => (true, false, None),
+            Sending::Try => (false, true, None),
+            Sending::More(l, n, t) => (false, false, Some((l.clone(), *n, *t))),
+        }
+    }
+
+    pub(super) fn from_parts(solved: bool, try_it: bool, more: Option<(String, usize, i64)>) -> Sending {
+        match (solved, try_it, more) {
+            (_, _, Some((l, n, t))) => Sending::More(l, n, t),
+            (true, _, _) => Sending::Solved,
+            (_, true, _) => Sending::Try,
+            _ => Sending::Problem,
+        }
+    }
+
+    pub(super) fn of(m: &Message) -> Sending {
+        match m.event {
+            Event::Problem => Sending::Problem,
+            Event::Solved => Sending::Solved,
+            Event::More(n) => Sending::More(m.ctx_label.clone(), n, m.since),
+        }
+    }
+}
+
+/// The note of a try's log line: it's a Sent line, but not a message about a real problem (`sent_since`).
+pub(super) const TRY_NOTE: &str = "a try";
 /// How often one message is tried (the first time and two more).
 const TRIES: u32 = 3;
 
@@ -375,7 +425,16 @@ pub(super) fn short_name(names: &HashMap<String, String>, ctx: &str) -> Option<S
 pub(super) fn message(names: &HashMap<String, String>, ctx: &str, event: Event, kind: Kind, ns: &str, name: &str, state: &str, cause: &str, since: i64, now: i64) -> Option<Message> {
     let ctx_label = short_name(names, ctx)?;
     let cause = if named(cause) { detect::safe_cause(cause.trim()) } else { companion::NO_CAUSE.to_string() };
-    Some(Message { ctx_label, event, kind: kind.singular().to_string(), ns: aifacts::scrub(ns), name: aifacts::scrub(name), state: aifacts::scrub(state), cause: aifacts::scrub(&cause), since, now, cap: 0 })
+    Some(Message { ctx_label, event, kind: kind.singular().to_string(), ns: aifacts::scrub(ns), name: aifacts::scrub(name), state: aifacts::scrub(&safe_state(state)), cause: aifacts::scrub(&cause), since, now, cap: 0 })
+}
+
+/// The state line as it may go: `face::verdict`'s own words ("0/3 pods ready", "Rolling out: 2/3 pods updated",
+/// "Lost: its volume is gone"), which only hold letters, digits, spaces and `/ : , . ' ( ) -`. Anything else (a
+/// link, markup, text someone wrote into a status) is sent as "see Kubedog", as `detect::safe_cause` does.
+pub(super) fn safe_state(s: &str) -> String {
+    let t = s.trim();
+    let ok = t.chars().count() <= 120 && !t.contains("://") && t.chars().all(|c| c.is_ascii_alphanumeric() || " /:,.'()-".contains(c));
+    if ok { t.to_string() } else { "see Kubedog".into() }
 }
 
 /// The one line for problems held back over the hour's limit: "Kubedog · shop-prod · 4 more problems".
@@ -637,6 +696,14 @@ pub(super) fn mores(rep: &mut Reports, chans: &[Channel], now: i64, air: bool) -
     out
 }
 
+/// A "more problems" line that didn't go: its count back with the cluster's short name, to go with the next one.
+pub(super) fn put_back(rep: &mut Reports, ch: &str, label: &str, n: usize, since: i64) {
+    let e = rep.held_by.entry((ch.to_string(), label.to_string())).or_insert((0, since));
+    e.0 += n;
+    e.1 = e.1.min(since);
+    *rep.held.entry(ch.to_string()).or_default() += n;
+}
+
 /// A text of a failure with nothing of the secret in it: when it holds the address, a token or a password (it
 /// shouldn't), only fixed words are left.
 fn plain(why: &str, s: &Secret) -> String {
@@ -648,11 +715,19 @@ fn plain(why: &str, s: &Secret) -> String {
     }
 }
 
+/// What a send says when it was stopped on its way: the Incident Room or the channel was switched off, the channel
+/// was removed or moved, or Air-gapped came on (`still_goes`).
+pub(super) const STOPPED: &str = "Not sent: it was switched off, or Air-gapped came on, while it waited to go.";
+
 /// Tries one step up to `TRIES` times: again after `Fail::Again` (waiting what the other side asked, up to
-/// `MAX_WAIT`, or 2 seconds); a longer wait is given back to be kept. Stops on `Fail::Stop`.
-fn retrying(mut f: impl FnMut() -> Result<(), channels::Fail>, mut sleep: impl FnMut(u64), s: &Secret) -> (Result<(), String>, Option<u64>) {
+/// `MAX_WAIT`, or 2 seconds); a longer wait is given back to be kept. Stops on `Fail::Stop`. Before every try `go`
+/// is asked whether it may still go (`still_goes`, kept up to date by `report_watch`).
+fn retrying(mut f: impl FnMut() -> Result<(), channels::Fail>, mut sleep: impl FnMut(u64), s: &Secret, go: &dyn Fn() -> bool) -> (Result<(), String>, Option<u64>) {
     use channels::Fail;
     for n in 1..=TRIES {
+        if !go() {
+            return (Err(STOPPED.into()), None);
+        }
         match f() {
             Ok(()) => return (Ok(()), None),
             Err(Fail::Stop(why)) => return (Err(plain(&why, s)), None),
@@ -671,42 +746,68 @@ fn retrying(mut f: impl FnMut() -> Result<(), channels::Fail>, mut sleep: impl F
     (Err("It couldn't be sent.".into()), None)
 }
 
+/// What came of a send: how it went, a `Retry-After` to keep, and `partly`: it went to some of its recipients
+/// (WhatsApp's numbers, Signal's groups) but not all; then it counts as sent (nothing is held or sent to them twice)
+/// and `result` says why the rest didn't get it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Outcome {
+    pub(super) result: Result<(), String>,
+    pub(super) retry_after: Option<u64>,
+    pub(super) partly: bool,
+}
+
+impl Outcome {
+    fn of((result, retry_after): (Result<(), String>, Option<u64>)) -> Outcome {
+        Outcome { result, retry_after, partly: false }
+    }
+}
+
 /// What the sending thread does: the secret (read by `read`, the keychain, only here), the shape, the post (or the
-/// mail), each body retried on its own. Fixed words only in what comes back.
-fn deliver(ch: &Channel, msg: &Message, read: impl FnOnce() -> Result<Option<Secret>, String>, ca: &str, post: impl Fn(&channels::Dest, &Value) -> Result<(), channels::Fail>, mail: impl Fn(&channels::Mail, &str, &str) -> Result<(), channels::Fail>, mut sleep: impl FnMut(u64)) -> (Result<(), String>, Option<u64>) {
+/// mail), each body retried on its own, and `go` asked before each. Fixed words only in what comes back.
+#[allow(clippy::too_many_arguments)]
+fn deliver(ch: &Channel, msg: &Message, read: impl FnOnce() -> Result<Option<Secret>, String>, ca: &str, post: impl Fn(&channels::Dest, &Value) -> Result<(), channels::Fail>, mail: impl Fn(&channels::Mail, &str, &str) -> Result<(), channels::Fail>, mut sleep: impl FnMut(u64), go: &dyn Fn() -> bool) -> Outcome {
+    let no = |why: String| Outcome { result: Err(why), retry_after: None, partly: false };
     let secret = match read() {
         Ok(Some(s)) => s,
-        Ok(None) => return (Err("It needs its address again.".into()), None),
-        Err(_) => return (Err("The system's keychain couldn't be read.".into()), None),
+        Ok(None) => return no("It needs its address again.".into()),
+        Err(_) => return no("The system's keychain couldn't be read.".into()),
     };
     if ch.kind == ChannelKind::Email {
         let m = match channels::mail_of(ch, &secret, ca) {
             Ok(m) => m,
-            Err(why) => return (Err(plain(&why, &secret)), None),
+            Err(why) => return no(plain(&why, &secret)),
         };
         let (subject, text) = channels::email(msg);
-        return retrying(|| mail(&m, &subject, &text), &mut sleep, &secret);
+        return Outcome::of(retrying(|| mail(&m, &subject, &text), &mut sleep, &secret, go));
     }
     let d = match channels::dest(ch, &secret, ca) {
         Ok(d) => d,
-        Err(why) => return (Err(plain(&why, &secret)), None),
+        Err(why) => return no(plain(&why, &secret)),
     };
-    post_all(&channels::bodies(ch, msg), |b| post(&d, b), sleep, &secret)
+    post_all(&channels::bodies(ch, msg), |b| post(&d, b), sleep, &secret, go)
 }
 
 /// Posts each body, each retried on its own (so a retry never sends again what already went); stops at the
-/// first that doesn't go.
-fn post_all(bodies: &[Value], post: impl Fn(&Value) -> Result<(), channels::Fail>, mut sleep: impl FnMut(u64), secret: &Secret) -> (Result<(), String>, Option<u64>) {
+/// first that doesn't go. When some went before that, it's `partly` sent.
+fn post_all(bodies: &[Value], post: impl Fn(&Value) -> Result<(), channels::Fail>, mut sleep: impl FnMut(u64), secret: &Secret, go: &dyn Fn() -> bool) -> Outcome {
     if bodies.is_empty() {
-        return (Err("There's nothing to send to: it needs who gets its messages.".into()), None);
+        return Outcome { result: Err("There's nothing to send to: it needs who gets its messages.".into()), retry_after: None, partly: false };
     }
-    for b in bodies {
-        let r = retrying(|| post(b), &mut sleep, secret);
-        if r.0.is_err() {
-            return r;
+    for (i, b) in bodies.iter().enumerate() {
+        let (result, retry_after) = retrying(|| post(b), &mut sleep, secret, go);
+        if let Err(why) = result {
+            let partly = i > 0;
+            let why = if partly { format!("Sent to {} of {}; the rest didn't get it: {why}", i, bodies.len()) } else { why };
+            return Outcome { result: Err(why), retry_after, partly };
         }
     }
-    (Ok(()), None)
+    Outcome { result: Ok(()), retry_after: None, partly: false }
+}
+
+/// May a send that's on its way still go: the Incident Room on and not quiet, its channel still there, on, for the
+/// same host, and not paused by Air-gapped (`gate`). Asked by the thread before every try (through `Reports::live`).
+pub(super) fn still_goes(chans: &[Channel], id: &str, host: &str, quiet: bool, air: bool) -> bool {
+    !quiet && chans.iter().any(|c| c.id == id && c.host.eq_ignore_ascii_case(host) && gate(c.on, false, false, air, c.kind).is_ok())
 }
 
 // ---------- the keychain (only here; never from a pure function, so tests don't touch it) ----------
@@ -733,12 +834,13 @@ pub(super) fn read_secret(id: &str, host: &str) -> Result<Option<Secret>, String
     Ok(ai::read_entry(&secret_name(id, host), "It")?.map(|t| Secret::from_text(&t)))
 }
 
-/// Takes a channel's secret out of the keychain; true when there was one. Only that name: there is no older one.
-pub(super) fn forget_secret(id: &str, host: &str) -> bool {
+/// Takes a channel's secret out of the keychain: Ok(true) when there was one, Ok(false) when there was none, Err
+/// when the keychain refused (then it may still be there). Only that name: there is no older one.
+pub(super) fn forget_secret(id: &str, host: &str) -> Result<bool, String> {
     if cfg!(test) {
-        return false;
+        return Err("Tests don't use the keychain.".into());
     }
-    ai::forget_entry(&secret_name(id, host))
+    ai::delete_entry(&secret_name(id, host))
 }
 
 
@@ -767,6 +869,18 @@ impl KubedogApp {
     /// Nothing is decided, held, logged or sent: the Incident Room is off, or this is a picture or the demo.
     fn reports_quiet(&self) -> bool {
         self.power_off("incident") || self.screenshot.is_some() || self.demo
+    }
+
+    /// Every frame, before anything else in `report_tick`: tells each send on its way whether it may still go
+    /// (`still_goes`). Sends whose answer came are gone from the list already (`on_reported`).
+    fn report_watch(&mut self) {
+        if self.reports.live.is_empty() {
+            return;
+        }
+        let (quiet, air) = (self.reports_quiet(), self.airgapped());
+        for (id, host, go) in &self.reports.live {
+            go.store(still_goes(&self.prefs.channels, id, host, quiet, air), std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// Carries out what was decided for a case: sends, holds (counted, and in the log), and says what wasn't sent.
@@ -799,11 +913,21 @@ impl KubedogApp {
         self.report_do(&f, dos, false);
     }
 
-    /// Every frame (from `companion_tick`, before anything else there): cases whose `DEADLINE` passed, held
-    /// messages that may go now as one `Event::More`, waits after a `Retry-After` that are over. With the Incident
-    /// Room off (`power_off("incident")`) nothing is sent.
+    /// Every frame (from `companion_tick`, before anything else there): sends on their way told whether they may
+    /// still go, cases whose `DEADLINE` passed, held messages that may go now as one `Event::More`, waits after a
+    /// `Retry-After` that are over. With the Incident Room off (`power_off("incident")`) nothing is sent, and what
+    /// was open is put aside once (`companion_pause`), so it isn't sent when it's switched on again.
     pub(super) fn report_tick(&mut self) {
-        if self.reports_quiet() || self.prefs.channels.is_empty() {
+        self.report_watch();
+        if self.reports_quiet() {
+            if self.screenshot.is_none() && !self.reports.paused {
+                self.reports.paused = true;
+                self.companion_pause();
+            }
+            return;
+        }
+        self.reports.paused = false;
+        if self.prefs.channels.is_empty() {
             return;
         }
         let now = kube::now_secs();
@@ -835,32 +959,55 @@ impl KubedogApp {
     }
 
     /// The answer of a send (`Msg::Reported`): put on the case (`Case::sent` / `Case::solved_sent`), in the log
-    /// (Sent / NotSent), and a wait when `retry_after` was given.
-    pub(super) fn on_reported(&mut self, channel: String, case: Option<u64>, solved: bool, result: Result<(), String>, retry_after: Option<u64>) {
+    /// (Sent / NotSent / Held), a wait when `retry_after` was given (up to `LONGEST_WAIT`), and a "more problems"
+    /// count put back when its line didn't go. A send that went `partly` counts as sent, and says who didn't get it.
+    pub(super) fn on_reported(&mut self, channel: String, case: Option<u64>, what: Sending, out: Outcome) {
+        let Outcome { result, retry_after, partly } = out;
         let now = kube::now_secs();
+        let solved = what == Sending::Solved;
         self.reports.busy.remove(&channel);
+        if let Some(i) = self.reports.live.iter().position(|l| l.0 == channel) {
+            self.reports.live.remove(i);
+        }
         self.reports.last.insert(channel.clone(), (now, result.clone()));
         if let Some(s) = retry_after {
-            self.reports.wait.insert(channel.clone(), now + s.min(3600) as i64);
+            self.reports.wait.insert(channel.clone(), now + s.min(LONGEST_WAIT) as i64);
         }
-        let mut what = None;
+        let went = result.is_ok() || partly;
+        let mut on_case = None;
         let mut gone = false;
         if let Some(id) = case {
             if let Some(c) = self.companion.cases.iter_mut().find(|c| c.id == id) {
                 let list = if solved { &mut c.solved_sent } else { &mut c.sent };
-                list.push((channel.clone(), now, result.clone()));
-                what = Some((c.sel.ctx.clone(), format!("{} {}", c.sel.kind.singular(), c.sel.name)));
+                list.push((channel.clone(), now, if went { Ok(()) } else { result.clone() }));
+                on_case = Some((c.sel.ctx.clone(), format!("{} {}", c.sel.kind.singular(), c.sel.name)));
                 gone = c.gone.is_some();
             }
         }
-        let (ctx, about) = what.or_else(|| self.reports.about.remove(&channel)).unwrap_or_default();
+        let (ctx, about) = on_case.unwrap_or_else(|| match &what {
+            Sending::More(_, n, _) => (String::new(), format!("{} more", face::many(*n as i64, "problem"))),
+            Sending::Try => (String::new(), "a made-up problem".into()),
+            _ => (String::new(), String::new()),
+        });
+        // A "more problems" line that didn't go: its count comes back, and waits a while before it's tried again.
+        if let (Sending::More(label, n, since), false) = (&what, went) {
+            put_back(&mut self.reports, &channel, label, *n, *since);
+            let w = self.reports.wait.entry(channel.clone()).or_insert(0);
+            *w = (*w).max(now + MORE_AGAIN);
+        }
         // A problem the channel asked to wait long for is held, to go with the next "more problems" line.
         let label = short_name(&self.prefs.report_names, &ctx);
-        // One line per channel per message. The note says "solved" for a "solved" message, nothing for a problem.
-        let tag = if solved { "solved" } else { "" }.to_string();
+        // One line per channel per message. The note says "solved" for a "solved" message, "a try" for a try.
+        let tag = match what {
+            Sending::Solved => "solved",
+            Sending::Try => TRY_NOTE,
+            _ => "",
+        }
+        .to_string();
         let (step, note) = match (&result, retry_after, label) {
             (Ok(()), _, _) => (Step::Sent, tag),
-            (Err(_), Some(w), Some(l)) if w > MAX_WAIT && case.is_some() && !solved => {
+            (Err(why), _, _) if partly => (Step::Sent, if tag.is_empty() { format!("not to all: {why}") } else { format!("{tag}, not to all: {why}") }),
+            (Err(_), Some(w), Some(l)) if w > MAX_WAIT && case.is_some() && what == Sending::Problem => {
                 hold(&mut self.reports, &channel, &l, now);
                 (Step::Held, "the channel asked to wait a while".to_string())
             }
@@ -868,7 +1015,7 @@ impl KubedogApp {
         };
         self.agent_log(Line { at: now, ctx, step, about, note, channel: Some(channel), case });
         // Solved while its problem was on its way: now it can be told.
-        if result.is_ok() && !solved && gone {
+        if went && !solved && gone {
             if let Some(id) = case {
                 self.report_solved(id);
             }
@@ -887,48 +1034,58 @@ impl KubedogApp {
         self.report_do(&f, dos, false);
     }
 
-    /// The only way out: nothing with the Incident Room off (`power_off("incident")`), in a picture or the demo;
-    /// checks `gate`, reads the secret from the keychain (in the thread), shapes the message (`channels`) and posts
-    /// it in `self.spawn`, which answers with `Msg::Reported`. Retries twice, obeys `Retry-After`, never logs or
-    /// shows an address.
+    /// The only way out (with `report_try`, which comes here too): see `send`.
     pub(super) fn report_send(&mut self, ch: &Channel, msg: Message, case: Option<u64>) {
+        let what = Sending::of(&msg);
+        self.send(ch, msg, case, what);
+    }
+
+    /// Nothing with the Incident Room off (`power_off("incident")`), in a picture or the demo; checks `gate`, reads
+    /// the secret from the keychain (in the thread), shapes the message (`channels`) and posts it in `self.spawn`,
+    /// which answers with `Msg::Reported`. Retries twice, obeys `Retry-After`, never logs or shows an address. Every
+    /// send but a try counts in the hour's limit. The thread asks before every try whether it may still go
+    /// (`Reports::live`).
+    fn send(&mut self, ch: &Channel, msg: Message, case: Option<u64>, what: Sending) {
         if self.reports_quiet() {
             return;
         }
-        let solved = msg.event == Event::Solved;
         let now = kube::now_secs();
         let air = self.airgapped();
-        // What a message without a case is about, for its log line (a try sets its own before).
-        if let Event::More(n) = msg.event {
-            self.reports.about.insert(ch.id.clone(), (String::new(), format!("{} more", face::many(n as i64, "problem"))));
-        }
+        let no = |why: String| Outcome { result: Err(why), retry_after: None, partly: false };
         if let Err(why) = gate(ch.on, self.screenshot.is_some(), self.demo, air, ch.kind) {
-            return self.on_reported(ch.id.clone(), case, solved, Err(why), None);
+            return self.on_reported(ch.id.clone(), case, what, no(why));
         }
         if waiting(&self.reports, &ch.id, now) {
-            return self.on_reported(ch.id.clone(), case, solved, Err("The channel asked to wait a while.".into()), None);
+            return self.on_reported(ch.id.clone(), case, what, no("The channel asked to wait a while.".into()));
         }
-        self.reports.sent.entry(ch.id.clone()).or_default().push_back(now);
+        if what != Sending::Try {
+            self.reports.sent.entry(ch.id.clone()).or_default().push_back(now);
+        }
         self.reports.busy.insert(ch.id.clone());
+        let go = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.reports.live.push((ch.id.clone(), ch.host.clone(), go.clone()));
         let ca = authorities_for(ch, &self.prefs.authorities);
         let ch = ch.clone();
         // Tests never reach the keychain or the network: they hand in what the thread would answer.
         #[cfg(test)]
         {
+            let _ = go;
             let fake = self.reports.fake.clone().expect("a test reached report_send without Reports::fake: it would read the keychain and post");
             fake.lock().unwrap().push((ch.clone(), msg.clone(), ca));
-            let (result, retry_after) = self.reports.answer.clone().unwrap_or((Ok(()), None));
-            return self.on_reported(ch.id.clone(), case, solved, result, retry_after);
+            let out = self.reports.answer.clone().unwrap_or(Outcome { result: Ok(()), retry_after: None, partly: false });
+            return self.on_reported(ch.id.clone(), case, what, out);
         }
         #[cfg(not(test))]
         self.spawn(move |_| {
-            let (result, retry_after) = deliver(&ch, &msg, || read_secret(&ch.id, &ch.host), &ca, channels::post, channels::send_mail, |s| std::thread::sleep(Duration::from_secs(s)));
-            Msg::Reported { channel: ch.id.clone(), case, solved, result, retry_after }
+            let may = || go.load(std::sync::atomic::Ordering::SeqCst);
+            let out = deliver(&ch, &msg, || read_secret(&ch.id, &ch.host), &ca, channels::post, channels::send_mail, |s| std::thread::sleep(Duration::from_secs(s)), &may);
+            let (solved, try_it, more) = what.parts();
+            Msg::Reported { channel: ch.id.clone(), case, solved, try_it, more, result: out.result, retry_after: out.retry_after, partly: out.partly }
         });
     }
 
     /// "Try it with a made-up problem": one message about deployment web in shop, to that channel only, with the
-    /// short name of one of its clusters (or "test").
+    /// short name of one of its clusters (or "test"). Not counted in the hour's limit, nor as a message sent.
     pub(super) fn report_try(&mut self, channel_id: &str) {
         let Some(ch) = self.prefs.channels.iter().find(|c| c.id == channel_id).cloned() else { return };
         if self.reports_quiet() {
@@ -938,8 +1095,7 @@ impl KubedogApp {
         }
         let names = &self.prefs.report_names;
         let label = ch.ctxs.iter().chain(self.active.iter()).find_map(|c| short_name(names, c)).unwrap_or_else(|| "test".into());
-        self.reports.about.insert(ch.id.clone(), (String::new(), "a made-up problem".into()));
-        self.report_send(&ch, made_up(&label, kube::now_secs()), None);
+        self.send(&ch, made_up(&label, kube::now_secs()), None, Sending::Try);
     }
 }
 
@@ -1243,7 +1399,7 @@ mod tests {
         let run = |answers: Vec<Result<(), Fail>>| {
             let mut a = answers.into_iter();
             let mut slept = vec![];
-            let (r, after) = retrying(|| a.next().unwrap_or(Ok(())), |x| slept.push(x), &s);
+            let (r, after) = retrying(|| a.next().unwrap_or(Ok(())), |x| slept.push(x), &s, &|| true);
             (r, after, slept, a.count())
         };
         assert_eq!(run(vec![Ok(())]), (Ok(()), None, vec![], 0));
@@ -1265,11 +1421,11 @@ mod tests {
         let never_post = |_: &channels::Dest, _: &Value| -> Result<(), channels::Fail> { panic!("posted") };
         let never_mail = |_: &channels::Mail, _: &str, _: &str| -> Result<(), channels::Fail> { panic!("mailed") };
         // No secret, or a keychain that can't be read: nothing goes, fixed words.
-        assert_eq!(deliver(&ch, &m, || Ok(None), "", never_post, never_mail, |_| {}).0, Err("It needs its address again.".into()));
-        assert_eq!(deliver(&ch, &m, || Err("keychain says: report-a@hooks.slack.com".into()), "", never_post, never_mail, |_| {}).0, Err("The system's keychain couldn't be read.".into()));
+        assert_eq!(deliver(&ch, &m, || Ok(None), "", never_post, never_mail, |_| {}, &|| true).result, Err("It needs its address again.".into()));
+        assert_eq!(deliver(&ch, &m, || Err("keychain says: report-a@hooks.slack.com".into()), "", never_post, never_mail, |_| {}, &|| true).result, Err("The system's keychain couldn't be read.".into()));
         // With a made-up secret it goes as far as channels.rs lets it, and never says the address.
         let s = Secret { address: "https://hooks.slack.com/services/T0/B0/x1".into(), ..Default::default() };
-        let (r, _) = deliver(&ch, &m, || Ok(Some(s.clone())), "", |_, _| Ok(()), never_mail, |_| {});
+        let r = deliver(&ch, &m, || Ok(Some(s.clone())), "", |_, _| Ok(()), never_mail, |_| {}, &|| true).result;
         if let Err(e) = r {
             assert!(!e.contains("hooks.slack.com") && !e.contains("x1"), "{e}");
         }
@@ -1296,8 +1452,9 @@ mod tests {
             },
             |_| {},
             &s,
+            &|| true,
         );
-        assert_eq!(r, (Ok(()), None));
+        assert_eq!(r, Outcome { result: Ok(()), retry_after: None, partly: false });
         assert_eq!(*posted.borrow(), vec!["1", "1", "2"]);
         // Stopped at the first: the second never goes.
         let posted = RefCell::new(vec![]);
@@ -1309,9 +1466,76 @@ mod tests {
             },
             |_| {},
             &s,
+            &|| true,
         );
-        assert_eq!((r.0, posted.borrow().clone()), (Err("Not found.".into()), vec!["1".to_string()]));
-        assert!(post_all(&[], |_| Ok(()), |_| {}, &s).0.is_err());
+        assert_eq!((r.result, r.partly, posted.borrow().clone()), (Err("Not found.".into()), false, vec!["1".to_string()]));
+        assert!(post_all(&[], |_| Ok(()), |_| {}, &s, &|| true).result.is_err());
+        // The first went, the second was asked to wait long: partly sent, and the wait is given back.
+        let r = post_all(&[b1.clone(), b2.clone(), serde_json::json!({"to": "3"})], |b| if b == &b2 { Err(Fail::Again(Some(120), "It asked to wait: too many messages.".into())) } else { Ok(()) }, |_| {}, &s, &|| true);
+        assert_eq!((r.partly, r.retry_after), (true, Some(120)));
+        assert_eq!(r.result, Err("Sent to 1 of 3; the rest didn't get it: It asked to wait: too many messages.".into()));
+    }
+
+    #[test]
+    fn switched_off_on_its_way_stops_the_thread() {
+        use channels::Fail;
+        use std::cell::{Cell, RefCell};
+        let s = Secret::default();
+        // Busy, a wait of 25 seconds, and meanwhile it was switched off: not tried again.
+        let tries = Cell::new(0);
+        let may = Cell::new(true);
+        let (r, _) = retrying(
+            || {
+                tries.set(tries.get() + 1);
+                Err(Fail::Again(Some(25), "The service had trouble (503).".into()))
+            },
+            |_| may.set(false),
+            &s,
+            &|| may.get(),
+        );
+        assert_eq!((r, tries.get()), (Err(STOPPED.into()), 1));
+        // Between two recipients: the second isn't sent to.
+        let posted = RefCell::new(0);
+        let r = post_all(&[serde_json::json!({}), serde_json::json!({})], |_| {
+            *posted.borrow_mut() += 1;
+            may.set(false);
+            Ok(())
+        }, |_| {}, &s, &|| { may.get() || *posted.borrow() == 0 });
+        assert_eq!((*posted.borrow(), r.partly), (1, true));
+        // Whether it may still go: the room, the channel there with its host, on, not paused.
+        let mut chans = vec![chan("a")];
+        assert!(still_goes(&chans, "a", "hooks.slack.com", false, false));
+        assert!(!still_goes(&chans, "a", "hooks.slack.com", true, false));
+        assert!(!still_goes(&chans, "b", "hooks.slack.com", false, false));
+        assert!(!still_goes(&chans, "a", "chat.example.com", false, false));
+        chans[0].on = false;
+        assert!(!still_goes(&chans, "a", "hooks.slack.com", false, false));
+        let sig = vec![Channel { kind: ChannelKind::Signal, host: "127.0.0.1".into(), ..chan("s") }];
+        assert!(still_goes(&sig, "s", "127.0.0.1", false, false) && !still_goes(&sig, "s", "127.0.0.1", false, true));
+    }
+
+    #[test]
+    fn the_flag_of_a_send_on_its_way_follows_the_settings() {
+        let (mut a, _) = sending_app();
+        let go = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        a.reports.live.push(("a".into(), "hooks.slack.com".into(), go.clone()));
+        let ord = std::sync::atomic::Ordering::SeqCst;
+        a.report_tick();
+        assert!(go.load(ord));
+        // The Incident Room switched off: told at the next frame.
+        a.prefs.powers.insert("incident".into(), "off".into());
+        a.report_tick();
+        assert!(!go.load(ord));
+        a.prefs.powers.insert("incident".into(), "on".into());
+        a.report_tick();
+        assert!(go.load(ord));
+        // The channel removed.
+        a.prefs.channels.clear();
+        a.report_tick();
+        assert!(!go.load(ord));
+        // Its answer takes it off the list.
+        a.on_reported("a".into(), None, Sending::Problem, Outcome { result: Err(STOPPED.into()), retry_after: None, partly: false });
+        assert!(a.reports.live.is_empty());
     }
 
     #[test]
@@ -1506,7 +1730,7 @@ mod tests {
     fn a_failed_send_is_one_line_per_channel() {
         let (mut a, fake) = sending_app();
         a.prefs.channels.push(chan("b"));
-        a.reports.answer = Some((Err("Nothing answers at that address.".into()), None));
+        a.reports.answer = Some(Outcome { result: Err("Nothing answers at that address.".into()), retry_after: None, partly: false });
         a.companion.cases.push(real_case(1, "web", "It runs out of memory", 5));
         a.report_case(1);
         assert_eq!(fake.lock().unwrap().len(), 2);
@@ -1530,14 +1754,150 @@ mod tests {
     fn an_answer_is_written_down() {
         let mut a = app();
         a.reports.busy.insert("a".into());
-        a.reports.about.insert("a".into(), (String::new(), "a made-up problem".into()));
-        a.on_reported("a".into(), None, false, Err("Nothing answers at that address. Tried 3 times.".into()), Some(120));
+        let no = |why: &str, after| Outcome { result: Err(why.into()), retry_after: after, partly: false };
+        a.on_reported("a".into(), None, Sending::Try, no("Nothing answers at that address. Tried 3 times.", Some(120)));
         assert!(a.reports.busy.is_empty());
         assert!(a.reports.wait["a"] > kube::now_secs() + 100);
         assert_eq!(a.reports.last["a"].1, Err("Nothing answers at that address. Tried 3 times.".into()));
         let l = a.companion.log.back().unwrap();
         assert_eq!((&l.step, l.about.as_str(), l.channel.as_deref()), (&Step::NotSent("Nothing answers at that address. Tried 3 times.".into()), "a made-up problem", Some("a")));
-        a.on_reported("a".into(), None, false, Ok(()), None);
+        a.on_reported("a".into(), None, Sending::Try, Outcome { result: Ok(()), retry_after: None, partly: false });
         assert_eq!(a.companion.log.back().unwrap().step, Step::Sent);
+        // A wait longer than an hour is obeyed as asked (a day at most).
+        a.on_reported("a".into(), None, Sending::Problem, no("It asked to wait: too many messages.", Some(14_400)));
+        assert!(a.reports.wait["a"] >= kube::now_secs() + 14_400 - 5);
+        a.on_reported("a".into(), None, Sending::Problem, no("It asked to wait: too many messages.", Some(999_999)));
+        assert!(a.reports.wait["a"] <= kube::now_secs() + 86_400);
+    }
+
+    #[test]
+    fn a_try_isnt_counted() {
+        let (mut a, fake) = sending_app();
+        a.prefs.channels[0].cap = 2;
+        for _ in 0..5 {
+            a.report_try("a");
+        }
+        assert_eq!(fake.lock().unwrap().len(), 5);
+        assert!(a.reports.sent.get("a").map(|q| q.is_empty()).unwrap_or(true));
+        let log: Vec<&Line> = a.companion.log.iter().collect();
+        assert_eq!(agentpage::sent_since(&log, 0), 0);
+        assert_eq!(whats(&a).last().unwrap(), "Sent to #ops (Slack): a try");
+        // A real problem afterwards goes: the hour's limit is the real ones'.
+        a.companion.cases.push(real_case(1, "web", "It runs out of memory", 5));
+        a.report_case(1);
+        assert_eq!(fake.lock().unwrap().len(), 6);
+        let log: Vec<&Line> = a.companion.log.iter().collect();
+        assert_eq!(agentpage::sent_since(&log, 0), 1);
+    }
+
+    #[test]
+    fn a_more_line_that_didnt_go_comes_back() {
+        let (mut a, fake) = sending_app();
+        hold(&mut a.reports, "a", "shop-prod", 100);
+        hold(&mut a.reports, "a", "shop-prod", 120);
+        hold(&mut a.reports, "a", "shop-prod", 130);
+        a.reports.answer = Some(Outcome { result: Err("The service had trouble (503). Tried 3 times.".into()), retry_after: None, partly: false });
+        a.report_tick();
+        assert_eq!(fake.lock().unwrap().len(), 1);
+        assert_eq!(fake.lock().unwrap()[0].1.event, Event::More(3));
+        // Not sent: the 3 are held again, since the first, and the channel waits a while before the next try.
+        assert_eq!(a.reports.held_by.get(&("a".to_string(), "shop-prod".to_string())), Some(&(3, 100)));
+        assert_eq!(a.reports.held["a"], 3);
+        a.report_tick();
+        assert_eq!(fake.lock().unwrap().len(), 1);
+        // Asked to wait long: the same.
+        a.reports.wait.clear();
+        a.reports.answer = Some(Outcome { result: Err("It asked to wait: too many messages.".into()), retry_after: Some(120), partly: false });
+        a.report_tick();
+        assert_eq!(a.reports.held["a"], 3);
+        // When it goes, they're gone.
+        a.reports.wait.clear();
+        a.reports.answer = None;
+        a.report_tick();
+        assert!(a.reports.held_by.is_empty() && a.reports.held.get("a").copied().unwrap_or(0) == 0);
+        assert_eq!(fake.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn partly_sent_counts_as_sent() {
+        let (mut a, fake) = sending_app();
+        a.reports.answer = Some(Outcome { result: Err("Sent to 1 of 3; the rest didn't get it: It asked to wait: too many messages.".into()), retry_after: Some(120), partly: true });
+        a.companion.cases.push(real_case(1, "web", "It runs out of memory", 5));
+        a.report_case(1);
+        // Not held (nothing for a later "more problems" line), and on the case as sent.
+        assert!(a.reports.held.values().all(|n| *n == 0));
+        assert_eq!(a.companion.cases[0].sent.len(), 1);
+        assert!(a.companion.cases[0].sent[0].2.is_ok());
+        assert_eq!(whats(&a).last().unwrap(), "Sent to #ops (Slack): not to all: Sent to 1 of 3; the rest didn't get it: It asked to wait: too many messages.");
+        // So its "solved" goes (once the wait is over).
+        a.reports.wait.clear();
+        a.reports.answer = None;
+        a.companion.cases[0].gone = Some(kube::now_secs());
+        a.report_solved(1);
+        assert_eq!(fake.lock().unwrap().last().unwrap().1.event, Event::Solved);
+    }
+
+    #[test]
+    fn switched_on_again_old_cases_arent_sent() {
+        let (mut a, fake) = sending_app();
+        // A case waits for its cause; another was reported already.
+        a.companion.cases.push(real_case(1, "web", "", 10));
+        a.companion.cases.push(real_case(2, "api", "It runs out of memory", 10));
+        a.report_case(2);
+        assert_eq!(fake.lock().unwrap().len(), 1);
+        // The Incident Room is switched off, and on again hours later.
+        a.prefs.powers.insert("incident".into(), "off".into());
+        a.report_tick();
+        a.report_tick();
+        a.prefs.powers.insert("incident".into(), "on".into());
+        for c in a.companion.cases.iter_mut() {
+            c.first -= 4 * 3600;
+        }
+        a.report_tick();
+        a.report_case(1);
+        assert_eq!(fake.lock().unwrap().len(), 1);
+        assert!(a.companion.cases[0].old && !a.companion.cases[1].old);
+        // The reported one still gets its "solved".
+        a.companion.cases[1].gone = Some(kube::now_secs());
+        a.report_solved(2);
+        assert_eq!(fake.lock().unwrap().len(), 2);
+        // The same after the demo.
+        let (mut a, fake) = sending_app();
+        a.companion.cases.push(real_case(1, "web", "", 10));
+        a.demo = true;
+        a.report_tick();
+        a.demo = false;
+        a.companion.cases[0].first -= 3600;
+        a.report_tick();
+        assert!(fake.lock().unwrap().is_empty());
+        // A picture never puts anything aside (it reads only).
+        let mut b = app();
+        b.companion.cases.push(real_case(1, "web", "", 10));
+        b.report_tick();
+        assert!(!b.companion.cases[0].old && !b.reports.paused);
+    }
+
+    #[test]
+    fn a_state_line_is_kubedogs_own_words() {
+        for ok in ["0/3 pods ready", "Rolling out: 2/3 pods updated", "Lost: its volume is gone", "Rolling out: 1 old pod terminating", "In a phase Kubedog doesn't know", "is fine again, after 3 minutes"] {
+            assert_eq!(safe_state(ok), ok);
+        }
+        for bad in ["Pending [Fix it here](https://evil.example.com)", "Pending https://evil.example.com", "**now**", "<!channel>", "a_b", "x".repeat(200).as_str()] {
+            assert_eq!(safe_state(bad), "see Kubedog", "{bad}");
+        }
+        let m = message(&names(), CTX, Event::Problem, Kind::PersistentVolumeClaims, "shop", "data", "Pending [Fix it here](https://evil.example.com)", "", 1, 2).unwrap();
+        assert_eq!(m.state, "see Kubedog");
+        // From the claim itself: its phase never becomes the heading.
+        let pvc = serde_json::json!({"metadata": {"name": "data", "namespace": "shop"}, "status": {"phase": "Pending [Fix it here](https://evil.example.com)"}});
+        let (t, head, notes) = face::verdict(Kind::PersistentVolumeClaims, &pvc, 0);
+        assert_eq!((t, head.as_str()), (Tone::Warning, "In a phase Kubedog doesn't know"));
+        assert!(notes[0].contains("evil.example.com"));
+        // Every watched kind, with text in every place of its status that it could take: the heading stays its own.
+        let evil = "[x](https://evil.example.com)";
+        let o = serde_json::json!({"metadata": {"name": "n", "namespace": "shop", "generation": 1}, "spec": {"replicas": 3}, "status": {"phase": evil, "conditions": [{"type": "Ready", "status": evil, "message": evil, "reason": evil}, {"type": "Progressing", "status": "False", "message": evil}]}});
+        for k in [Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims] {
+            let (_, head, _) = face::verdict(k, &o, 0);
+            assert_eq!(safe_state(&head), head, "{k:?}: {head}");
+        }
     }
 }

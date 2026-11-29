@@ -332,11 +332,33 @@ fn list(s: &str) -> Vec<String> {
     s.split([',', '\n', ';']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
 
+/// One mail address as a mail is sent from it (`lettre`'s Mailbox): the From of an Email channel. The form and
+/// `settings_missing` ask this same check.
+pub(super) fn mail_one_ok(s: &str) -> bool {
+    s.trim().parse::<lettre::message::Mailbox>().is_ok()
+}
+
+/// Mail addresses separated by commas, `;` or new lines, each one a mail can go to: the To of an Email channel.
+pub(super) fn mail_list_ok(s: &str) -> bool {
+    let l = list(s);
+    !l.is_empty() && l.iter().all(|t| mail_one_ok(t))
+}
+
+/// An address with its scheme in small letters ("HTTPS://x" is "https://x"), the rest as typed: what is kept and
+/// what `ai::report_agent` checks are then the same.
+pub(super) fn low_scheme(s: &str) -> String {
+    match s.split_once("://") {
+        Some((scheme, rest)) if scheme.bytes().all(|b| b.is_ascii_alphabetic()) => format!("{}://{rest}", scheme.to_ascii_lowercase()),
+        _ => s.to_string(),
+    }
+}
+
 /// A typed address that is the secret: an http(s) address with a host, no login in it, and exactly the host it was
 /// kept for (`Channel.host`, what `report::check_address` gave at Save). Kind by kind checks of the host are
 /// `check_address`'s, when it is typed.
 fn address(ch: &Channel, s: &str) -> Result<String, String> {
-    let s = s.trim();
+    let s = low_scheme(s.trim());
+    let s = s.as_str();
     if s.is_empty() {
         return Err("This channel needs its address again.".into());
     }
@@ -389,8 +411,8 @@ pub(super) fn settings_missing(ch: &Channel) -> Option<&'static str> {
         ChannelKind::WhatsApp if list(extra(ch, X_TO)).is_empty() => Some("who gets its messages"),
         ChannelKind::Webhook if !x(X_HEADER) && !header_name_ok(extra(ch, X_HEADER)) => Some("a header name of letters, digits and -"),
         ChannelKind::Email if ch.host.trim().is_empty() || !ch.host.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') => Some("its mail server's name"),
-        ChannelKind::Email if extra(ch, X_FROM).parse::<lettre::message::Mailbox>().is_err() => Some("who it's from"),
-        ChannelKind::Email if list(extra(ch, X_TO)).is_empty() || list(extra(ch, X_TO)).iter().any(|t| t.parse::<lettre::message::Mailbox>().is_err()) => Some("who gets its messages"),
+        ChannelKind::Email if !mail_one_ok(extra(ch, X_FROM)) => Some("who it's from"),
+        ChannelKind::Email if !mail_list_ok(extra(ch, X_TO)) => Some("who gets its messages"),
         _ => None,
     }
 }
@@ -545,11 +567,7 @@ pub(super) fn post(d: &Dest, body: &Value) -> Result<(), Fail> {
     }
     let mut resp = match r.send(body.to_string()) {
         Ok(r) => r,
-        Err(e) => {
-            let why = ai::report_trouble(&e);
-            // A certificate or a TLS handshake won't be better in a moment; no answer or a broken line may be.
-            return Err(if matches!(e, ureq::Error::Tls(_)) || why.contains("certificate") || why.contains("safe connection") { Fail::Stop(why) } else { Fail::Again(None, why) });
-        }
+        Err(e) => return Err(post_trouble(&e)),
     };
     let status = resp.status().as_u16();
     if (200..300).contains(&status) {
@@ -558,6 +576,31 @@ pub(super) fn post(d: &Dest, body: &Value) -> Result<(), Fail> {
     let retry = resp.headers().get("retry-after").and_then(|h| h.to_str().ok()).map(String::from);
     let text = resp.body_mut().with_config().limit(64_000).read_to_string().unwrap_or_default();
     answer(status, retry.as_deref(), &text)
+}
+
+/// Whether a failed post may be tried again: only when nothing can have reached the other side (its name wasn't
+/// found, nothing answered, the connection wasn't made in time). A timeout or a broken line after that may come
+/// after the message arrived: then it isn't sent again, so nobody gets it twice.
+fn again_ok(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Timeout(t) => matches!(t, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        ureq::Error::Io(x) => x.kind() == std::io::ErrorKind::ConnectionRefused,
+        _ => false,
+    }
+}
+
+/// A post that didn't get an answer, in fixed words: `Again` only when `again_ok`; otherwise it stops, and says
+/// when it may have arrived.
+fn post_trouble(e: &ureq::Error) -> Fail {
+    let why = ai::report_trouble(e);
+    if again_ok(e) && !why.contains("certificate") {
+        return Fail::Again(None, why);
+    }
+    if matches!(e, ureq::Error::Timeout(_) | ureq::Error::Io(_)) {
+        return Fail::Stop(format!("{} It may have arrived, so it isn't sent again.", why.trim_end()));
+    }
+    Fail::Stop(why)
 }
 
 // ---------- Email ----------
@@ -658,10 +701,20 @@ fn mail_trouble(e: &lettre::transport::smtp::Error) -> Fail {
             "The mail server's answers weren't understood, so nothing was sent.".into()
         });
     }
-    if e.is_timeout() {
-        return Fail::Again(None, "The mail server didn't answer in time.".into());
+    mail_lost(&e.to_string(), e.is_timeout())
+}
+
+/// A mail server that couldn't be reached, or that went quiet: tried again only when the connection wasn't made
+/// (lettre's "Connection error", read only to choose the words); a timeout or a broken line after that may come
+/// after the mail was taken, so it isn't sent again.
+fn mail_lost(text: &str, timeout: bool) -> Fail {
+    if text.starts_with("Connection error") {
+        return Fail::Again(None, "The mail server couldn't be reached.".into());
     }
-    Fail::Again(None, "The mail server couldn't be reached.".into())
+    if timeout {
+        return Fail::Stop("The mail server didn't answer in time. The mail may have gone, so it isn't sent again.".into());
+    }
+    Fail::Stop("The connection to the mail server broke off. The mail may have gone, so it isn't sent again.".into())
 }
 
 /// Sends one mail with `lettre` (SMTP, STARTTLS or TLS from the start, certificates checked, about 15 seconds).
@@ -1068,6 +1121,68 @@ mod tests {
     }
 
     #[test]
+    fn sent_then_no_answer_isnt_sent_again() {
+        // It reads the whole request, then hangs up without an answer: the message may have arrived.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = format!("http://{}", l.local_addr().unwrap());
+        let n = Arc::new(Mutex::new(0));
+        let k = n.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { break };
+                *k.lock().unwrap() += 1;
+                let mut one = [0u8; 4096];
+                let _ = c.read(&mut one);
+                drop(c);
+            }
+        });
+        let r = post(&to(&a, &format!("/{SECRET}")), &serde_json::json!({}));
+        assert!(matches!(&r, Err(Fail::Stop(w)) if w.contains("isn't sent again")), "{r:?}");
+        no_secret(&r);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*n.lock().unwrap(), 1);
+        // Only what can't have reached the other side is tried again.
+        assert!(again_ok(&ureq::Error::HostNotFound) && again_ok(&ureq::Error::ConnectionFailed));
+        assert!(again_ok(&ureq::Error::Timeout(ureq::Timeout::Connect)) && again_ok(&ureq::Error::Timeout(ureq::Timeout::Resolve)));
+        assert!(!again_ok(&ureq::Error::Timeout(ureq::Timeout::Global)) && !again_ok(&ureq::Error::Timeout(ureq::Timeout::RecvResponse)));
+        assert!(again_ok(&ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))));
+        assert!(!again_ok(&ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset))));
+        assert!(matches!(post_trouble(&ureq::Error::Timeout(ureq::Timeout::Global)), Fail::Stop(w) if w.starts_with("It didn't answer in time. It may have arrived")));
+        // Mail: only a connection that wasn't made is tried again.
+        assert!(matches!(mail_lost("Connection error: refused", false), Fail::Again(None, _)));
+        assert!(matches!(mail_lost("Connection error: timed out", true), Fail::Again(None, _)));
+        assert!(matches!(mail_lost("network error: timed out", true), Fail::Stop(_)));
+        assert!(matches!(mail_lost("network error: reset", false), Fail::Stop(_)));
+    }
+
+    #[test]
+    fn a_scheme_in_capitals_is_the_same() {
+        assert_eq!(low_scheme("HTTPS://hooks.slack.com/services/T0/B0/X1"), "https://hooks.slack.com/services/T0/B0/X1");
+        assert_eq!(low_scheme("Http://127.0.0.1:8080/v2"), "http://127.0.0.1:8080/v2");
+        assert_eq!(low_scheme("no scheme"), "no scheme");
+        // Kept as typed at Save ("HTTP://127.0.0.1:port"): read the same way when it's sent, and it goes.
+        let (a, seen) = server("HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]");
+        let typed = a.replacen("http://", "HTTP://", 1);
+        let ch = chan(ChannelKind::Signal, "127.0.0.1", &[(X_NUMBER, "+15550100"), (X_RECIPIENTS, "+15550101")]);
+        let d = dest(&ch, &sec(&typed, "", ""), "").unwrap();
+        assert!(d.url.starts_with("http://127.0.0.1"));
+        assert_eq!(post(&d, &serde_json::json!({})), Ok(()));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // And the check of the agent itself takes either.
+        assert!(ai::report_agent(&typed, false, "", 15).is_ok());
+        assert!(ai::report_agent("HTTPS://chat.example.com/hooks/x", false, "", 15).is_ok());
+        assert!(ai::report_agent("HTTP://192.0.2.10/x", false, "", 15).is_err());
+    }
+
+    #[test]
+    fn mail_addresses_as_a_mail_takes_them() {
+        assert!(mail_one_ok("kubedog@example.com") && mail_one_ok("Kubedog <alerts@example.com>"));
+        assert!(!mail_one_ok("ops@") && !mail_one_ok("a@example.com, b@example.com") && !mail_one_ok(""));
+        assert!(mail_list_ok("a@example.com, b@example.com") && mail_list_ok("a@example.com;b@example.com\nc@example.com"));
+        assert!(!mail_list_ok("a@b c@d") && !mail_list_ok("") && !mail_list_ok("ops@example.com, ops@"));
+    }
+
+    #[test]
     fn nobody_there_and_bad_addresses() {
         // A port nobody listens on (taken, then let go).
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -1102,7 +1217,32 @@ mod tests {
         assert!(!format!("{r:?}").contains("secret-thing"));
     }
 
-    // ---------- Email ----------
+    /// Whether a failed post may be tried again: only when nothing can have reached the other side (its name wasn't
+/// found, nothing answered, the connection wasn't made in time). A timeout or a broken line after that may come
+/// after the message arrived: then it isn't sent again, so nobody gets it twice.
+fn again_ok(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Timeout(t) => matches!(t, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        ureq::Error::Io(x) => x.kind() == std::io::ErrorKind::ConnectionRefused,
+        _ => false,
+    }
+}
+
+/// A post that didn't get an answer, in fixed words: `Again` only when `again_ok`; otherwise it stops, and says
+/// when it may have arrived.
+fn post_trouble(e: &ureq::Error) -> Fail {
+    let why = ai::report_trouble(e);
+    if again_ok(e) && !why.contains("certificate") {
+        return Fail::Again(None, why);
+    }
+    if matches!(e, ureq::Error::Timeout(_) | ureq::Error::Io(_)) {
+        return Fail::Stop(format!("{} It may have arrived, so it isn't sent again.", why.trim_end()));
+    }
+    Fail::Stop(why)
+}
+
+// ---------- Email ----------
 
     fn mail_chan() -> Channel {
         chan(ChannelKind::Email, "Mail.Example.com", &[(X_PORT, "465"), (X_FROM, "Kubedog <alerts@example.com>"), (X_TO, "ops@example.com, oncall@example.com"), (X_USER, "alerts@example.com")])

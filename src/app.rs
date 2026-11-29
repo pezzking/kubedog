@@ -1439,7 +1439,7 @@ impl KubedogApp {
                         }
                     }
                 }
-                Msg::Reported { channel, case, solved, result, retry_after } => self.on_reported(channel, case, solved, result, retry_after),
+                Msg::Reported { channel, case, solved, try_it, more, result, retry_after, partly } => self.on_reported(channel, case, report::Sending::from_parts(solved, try_it, more), report::Outcome { result, retry_after, partly }),
                 Msg::StreamEnded { id } => {
                     if self.split_ended(id) {
                     } else if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {

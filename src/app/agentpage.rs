@@ -95,9 +95,9 @@ pub(super) fn heading(open: usize, watched: &[(String, Option<String>)], sent_da
     }
 }
 
-/// How many messages went out since `since` (Sent lines of the log).
+/// How many messages went out since `since` (Sent lines of the log), a try (`report::TRY_NOTE`) not counted.
 pub(super) fn sent_since(log: &[&Line], since: i64) -> usize {
-    log.iter().filter(|l| l.step == Step::Sent && l.at >= since).count()
+    log.iter().filter(|l| l.step == Step::Sent && l.at >= since && l.note != report::TRY_NOTE).count()
 }
 
 /// What a case's card says about reporting it.

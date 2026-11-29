@@ -539,7 +539,9 @@ pub(super) fn report_agent(url: &str, cloud: bool, ca: &str, secs: u64) -> Resul
     let h = host_of(url);
     // Plain http only to 127.0.0.1 itself: not other loopback addresses, not ::1, not "localhost".
     let local = h == "127.0.0.1";
-    if !url.starts_with("https://") && !(local && url.starts_with("http://")) {
+    // The scheme in any letters, as an address is read (`channels::low_scheme`).
+    let scheme = url.split_once("://").map(|x| x.0.to_ascii_lowercase()).unwrap_or_default();
+    if scheme != "https" && !(local && scheme == "http") {
         return Err("Only https addresses are used (plain http only on this computer).".into());
     }
     let roots = if ca.trim().is_empty() {
@@ -778,6 +780,17 @@ pub(super) fn forget_key(name: &str) -> bool {
 /// Takes one entry out of the keychain by its exact name, nothing else; true when there was one.
 pub(super) fn forget_entry(name: &str) -> bool {
     keyring::Entry::new("kubedog", name).ok().is_some_and(|e| e.delete_credential().is_ok())
+}
+
+/// Like `forget_entry`, but says when it couldn't: Ok(true) taken out, Ok(false) there was none, Err when the
+/// keychain refused or couldn't be reached (the entry may still be there).
+pub(super) fn delete_entry(name: &str) -> Result<bool, String> {
+    let e = keyring::Entry::new("kubedog", name).map_err(|e| format!("The system's keychain: {e}"))?;
+    match e.delete_credential() {
+        Ok(()) => Ok(true),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(e) => Err(format!("The system's keychain: {e}")),
+    }
 }
 
 /// Reads one entry of the keychain by its name: `None` when there is none. `what` begins the error ("The key").
