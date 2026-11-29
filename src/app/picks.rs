@@ -479,7 +479,8 @@ impl KubedogApp {
             self.unlocked.extend(self.active.clone());
         }
         // For pictures: names with commas, or "failed".
-        if self.screenshot.is_some() && self.picks.set.is_empty() {
+        // (Until the page of those pods opens: the clusters' lists come one after the other.)
+        if self.screenshot.is_some() && (self.picks.set.is_empty() || (std::env::var("KUBEDOG_SHOT_SPLIT").is_ok() && !self.shot_opened)) {
             if let Ok(w) = std::env::var("KUBEDOG_SHOT_PICK") {
                 let ids = self.pick_ids(what);
                 let hit: Vec<Key3> = self.picks.shown.iter().filter(|k| w.split(',').any(|x| x == k.2) || (w == "failed" && self.pick_object(what, k).map(over).unwrap_or(false))).cloned().collect();

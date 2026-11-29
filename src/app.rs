@@ -7417,6 +7417,8 @@ impl eframe::App for KubedogApp {
                         ["back", a] => steps.extend([format!("m {a}"), format!("b {a}"), format!("r {a}")]),
                         ["forward", a] => steps.extend([format!("m {a}"), format!("f {a}"), format!("g {a}")]),
                         ["click", a] => steps.extend([format!("m {a}"), format!("d {a}"), format!("u {a}")]),
+                        // The wheel over a place: "wheel 600,400 -300" (points; less than 0 goes down the page).
+                        ["wheel", a, dy] => steps.extend([format!("m {a}"), format!("w {a},{dy}")]),
                         ["right", a] => steps.extend([format!("m {a}"), format!("s {a}"), format!("t {a}")]),
                         [k @ ("drag" | "hold"), a, b] => {
                             steps.extend([format!("m {a}"), format!("d {a}")]);
@@ -7440,7 +7442,9 @@ impl eframe::App for KubedogApp {
             let ready = self.frames > 60 && !self.is_loading();
             if ready && self.frames % 3 == 0 {
                 if let Some(step) = self.shot_mouse.as_mut().and_then(|q| q.pop_front()) {
-                    if let Some((k, (x, y))) = step.split_once(' ').and_then(|(k, p)| Some((k.to_string(), p.split_once(',')?))) {
+                    if let Some(dy) = step.strip_prefix("w ").and_then(|p| p.rsplit(',').next()).and_then(|d| d.parse::<f32>().ok()) {
+                        raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() });
+                    } else if let Some((k, (x, y))) = step.split_once(' ').and_then(|(k, p)| Some((k.to_string(), p.split_once(',')?))) {
                         if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
                             let pos = egui::pos2(x, y);
                             let button = match k.as_str() { "b" | "r" => egui::PointerButton::Extra1, "f" | "g" => egui::PointerButton::Extra2, "s" | "t" => egui::PointerButton::Secondary, _ => egui::PointerButton::Primary };

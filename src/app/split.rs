@@ -523,6 +523,10 @@ impl KubedogApp {
             return;
         }
         let Ok(w) = std::env::var("KUBEDOG_SHOT_SPLIT") else { return };
+        // Every cluster's pods first.
+        if self.is_loading() || self.active.iter().any(|c| self.lists.get(&Self::list_key(c, Kind::Pods)).map(|l| l.fetched.is_none()).unwrap_or(true)) {
+            return;
+        }
         self.shot_opened = true;
         match w.as_str() {
             "shells" | "leave" => {
@@ -860,15 +864,7 @@ impl KubedogApp {
         };
         let container = self.split.as_ref()?.logs[i].container.clone();
         let body = self.split_title(ui, i, &pod, clusters, false, |_, ui| {
-            if running {
-                ui.label(RichText::new("● live").color(SUCCESS()).size(z(11.5)));
-            }
-            ui.label(RichText::new(format!("{lines_n} lines")).color(TEXT_PLACEHOLDER()).size(z(11.5)));
-            for lv in [Level::Fatal, Level::Error, Level::Warn] {
-                if let Some(n) = counts.get(&lv).filter(|n| **n > 0) {
-                    ui.label(RichText::new(format!("{} {n}", lv.label())).color(level_color(lv)).size(z(11.0)));
-                }
-            }
+            // Right to left, the control first; what's left out when there's no room is said in the counts above.
             if pod.containers.len() > 1 {
                 let label = if container.is_empty() { "All containers".to_string() } else { container.clone() };
                 egui::ComboBox::from_id_salt(("split-container", i)).selected_text(RichText::new(label).size(z(11.5))).show_ui(ui, |ui| {
@@ -881,6 +877,22 @@ impl KubedogApp {
                         }
                     }
                 });
+            }
+            let room = |ui: &Ui, t: &str| ui.available_width() > t.chars().count() as f32 * z(7.0) + u(12.0);
+            if running && room(ui, "● live") {
+                ui.label(RichText::new("● live").color(SUCCESS()).size(z(11.5)));
+            }
+            let t = format!("{lines_n} lines");
+            if room(ui, &t) {
+                ui.label(RichText::new(t).color(TEXT_PLACEHOLDER()).size(z(11.5)));
+            }
+            for lv in [Level::Warn, Level::Error, Level::Fatal] {
+                if let Some(n) = counts.get(&lv).filter(|n| **n > 0) {
+                    let t = format!("{} {n}", lv.label());
+                    if room(ui, &t) {
+                        ui.label(RichText::new(t).color(level_color(lv)).size(z(11.0)));
+                    }
+                }
             }
         });
         if let Some(c) = pick.filter(|c| *c != container) {
