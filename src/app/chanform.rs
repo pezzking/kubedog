@@ -826,8 +826,10 @@ impl KubedogApp {
                         s => {
                             // A secret: typed once, never shown again. What the keychain has is only said.
                             let moved = s == Slot::Password && old.as_ref().is_some_and(|o| !o.host.eq_ignore_ascii_case(d.server.trim()));
+                            // A Webhook's token is only there with a header name.
+                            let unused = s == Slot::Token && d.kind == ChannelKind::Webhook && old.as_ref().is_none_or(|o| !o.extra.contains_key(X_HEADER));
                             let hint = match has {
-                                Some(Some(true)) | Some(None) if !moved => "kept in the keychain; type to change it",
+                                Some(Some(true)) | Some(None) if !moved && !unused => "kept in the keychain; type to change it",
                                 _ => fl.hint,
                             };
                             let v = match s {
@@ -839,7 +841,7 @@ impl KubedogApp {
                         }
                     }
                     // Said once: in the field when it's kept already, else after it.
-                    let note = if has.is_some_and(|h| h != Some(false)) && fl.slot.secret() { fl.note.trim_start_matches("kept in the keychain").trim_start_matches("; ") } else { fl.note };
+                    let note = if has.is_some_and(|h| h != Some(false)) && fl.slot.secret() && !(fl.slot == Slot::Token && d.kind == ChannelKind::Webhook) { fl.note.trim_start_matches("kept in the keychain").trim_start_matches("; ") } else { fl.note };
                     if !note.is_empty() {
                         ui.label(RichText::new(note).size(z(11.5)).color(TEXT_PLACEHOLDER()));
                     }
@@ -1098,6 +1100,10 @@ impl KubedogApp {
     /// Takes a channel out, and its secret out of the keychain.
     fn chan_remove(&mut self, id: &str) {
         self.chanform.removing = None;
+        if self.demo {
+            self.chanform.word = Some(("Not in the demo: nothing is removed.".into(), false));
+            return;
+        }
         let Some(ch) = self.prefs.channels.iter().find(|c| c.id == id).cloned() else { return };
         if self.chan_keychain() {
             report::forget_secret(&ch.id, &ch.host);
