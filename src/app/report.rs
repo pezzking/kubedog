@@ -259,8 +259,9 @@ pub(super) struct Reports {
     pub(super) busy: HashSet<String>,
     /// Per (channel id, cluster's short name): how many were held back, and since when. One `More` per cluster.
     pub(super) held_by: BTreeMap<(String, String), (usize, i64)>,
-    /// Cases whose problem has been decided on (sent, held or not sent): `report_tick` leaves them alone.
-    pub(super) done: HashSet<u64>,
+    /// Cases whose problem has been decided on (sent, held or not sent), with the tone it had then: `report_tick`
+    /// leaves them alone, unless one that was not quite right became broken (`decided`).
+    pub(super) done: HashMap<u64, Tone>,
     /// (case, channel id, solved): what was decided once already, so nothing goes twice to a channel, whatever
     /// the answer and however late it comes.
     pub(super) asked: HashSet<(u64, String, bool)>,
@@ -481,6 +482,12 @@ fn waiting(rep: &Reports, id: &str, now: i64) -> bool {
     rep.wait.get(id).map(|t| *t > now).unwrap_or(false)
 }
 
+/// Was this case's problem decided on already, at this tone? One that was decided while not quite right is
+/// decided again when it becomes broken (to the channels that only want broken ones; no channel gets it twice).
+pub(super) fn decided(rep: &Reports, id: u64, tone: Tone) -> bool {
+    rep.done.get(&id).map(|t| !(*t == Tone::Warning && tone == Tone::Danger)).unwrap_or(false)
+}
+
 /// A case's problem: what to do per channel. Nothing for an old or solved case, nothing before it's `due`, and only
 /// once per case (and once per case and channel); `again` ("Send again") asks once more, whether it went before or
 /// not. Over the hour's limit it's held.
@@ -488,10 +495,10 @@ pub(super) fn decide_problem(f: &Facts, chans: &[Channel], names: &HashMap<Strin
     if f.old || f.gone.is_some() {
         return vec![];
     }
-    if !again && !due(f.first, &f.cause, now, rep.done.contains(&f.id)) {
+    if !again && !due(f.first, &f.cause, now, decided(rep, f.id, f.tone)) {
         return vec![];
     }
-    rep.done.insert(f.id);
+    rep.done.insert(f.id, f.tone);
     let want: Vec<&Channel> = chans.iter().filter(|c| wants(c, &f.ctx, f.tone, false, &Event::Problem)).collect();
     if want.is_empty() {
         return vec![];
@@ -629,12 +636,17 @@ fn deliver(ch: &Channel, msg: &Message, read: impl FnOnce() -> Result<Option<Sec
         Ok(d) => d,
         Err(why) => return (Err(plain(&why, &secret)), None),
     };
-    let bodies = channels::bodies(ch, msg);
+    post_all(&channels::bodies(ch, msg), |b| post(&d, b), sleep, &secret)
+}
+
+/// Posts each body, each retried on its own (so a retry never sends again what already went); stops at the
+/// first that doesn't go.
+fn post_all(bodies: &[Value], post: impl Fn(&Value) -> Result<(), channels::Fail>, mut sleep: impl FnMut(u64), secret: &Secret) -> (Result<(), String>, Option<u64>) {
     if bodies.is_empty() {
         return (Err("This kind of channel can't send yet.".into()), None);
     }
-    for b in &bodies {
-        let r = retrying(|| post(&d, b), &mut sleep, &secret);
+    for b in bodies {
+        let r = retrying(|| post(b), &mut sleep, secret);
         if r.0.is_err() {
             return r;
         }
@@ -730,7 +742,7 @@ impl KubedogApp {
         }
         let now = kube::now_secs();
         self.reports.wait.retain(|_, t| *t > now);
-        let late: Vec<u64> = self.companion.cases.iter().filter(|c| c.gone.is_none() && !c.old && !self.reports.done.contains(&c.id) && now - c.first >= DEADLINE).map(|c| c.id).collect();
+        let late: Vec<u64> = self.companion.cases.iter().filter(|c| c.gone.is_none() && !c.old && !decided(&self.reports, c.id, c.tone) && now - c.first >= DEADLINE).map(|c| c.id).collect();
         for id in late {
             self.report_case(id);
         }
@@ -766,20 +778,33 @@ impl KubedogApp {
             self.reports.wait.insert(channel.clone(), now + s.min(3600) as i64);
         }
         let mut what = None;
+        let mut gone = false;
         if let Some(id) = case {
             if let Some(c) = self.companion.cases.iter_mut().find(|c| c.id == id) {
                 let list = if solved { &mut c.solved_sent } else { &mut c.sent };
                 list.push((channel.clone(), now, result.clone()));
                 what = Some((c.sel.ctx.clone(), format!("{} {}", c.sel.kind.singular(), c.sel.name)));
+                gone = c.gone.is_some();
             }
         }
         let (ctx, about) = what.or_else(|| self.reports.about.remove(&channel)).unwrap_or_default();
-        let note = if solved { "solved".to_string() } else if case.is_some() { "problem".to_string() } else { String::new() };
-        let step = match result {
-            Ok(()) => Step::Sent,
-            Err(why) => Step::NotSent(why),
+        // A problem the channel asked to wait long for is held, to go with the next "more problems" line.
+        let label = short_name(&self.prefs.report_names, &ctx);
+        let (step, note) = match (&result, retry_after, label) {
+            (Ok(()), _, _) => (Step::Sent, if solved { "solved" } else if case.is_some() { "problem" } else { "" }.to_string()),
+            (Err(_), Some(w), Some(l)) if w > MAX_WAIT && case.is_some() && !solved => {
+                hold(&mut self.reports, &channel, &l, now);
+                (Step::Held, "The channel asked to wait a while.".to_string())
+            }
+            (Err(why), _, _) => (Step::NotSent(why.clone()), if solved { "solved" } else if case.is_some() { "problem" } else { "" }.to_string()),
         };
         self.agent_log(Line { at: now, ctx, step, about, note, channel: Some(channel), case });
+        // Solved while its problem was on its way: now it can be told.
+        if result.is_ok() && !solved && gone {
+            if let Some(id) = case {
+                self.report_solved(id);
+            }
+        }
     }
 
     /// "Send again" on a case card: its problem once more to every channel that wants it, whether it went before
@@ -1171,6 +1196,67 @@ mod tests {
         if let Err(e) = r {
             assert!(!e.contains("hooks.slack.com") && !e.contains("x1"), "{e}");
         }
+    }
+
+    #[test]
+    fn each_body_on_its_own() {
+        use channels::Fail;
+        use std::cell::RefCell;
+        let s = Secret::default();
+        let (b1, b2) = (serde_json::json!({"to": "1"}), serde_json::json!({"to": "2"}));
+        // The first is busy once, then goes; the second goes once, not again.
+        let posted = RefCell::new(vec![]);
+        let busy = RefCell::new(1);
+        let r = post_all(
+            &[b1.clone(), b2.clone()],
+            |b| {
+                posted.borrow_mut().push(b["to"].as_str().unwrap().to_string());
+                if b == &b1 && *busy.borrow() > 0 {
+                    *busy.borrow_mut() -= 1;
+                    return Err(Fail::Again(Some(1), "Busy.".into()));
+                }
+                Ok(())
+            },
+            |_| {},
+            &s,
+        );
+        assert_eq!(r, (Ok(()), None));
+        assert_eq!(*posted.borrow(), vec!["1", "1", "2"]);
+        // Stopped at the first: the second never goes.
+        let posted = RefCell::new(vec![]);
+        let r = post_all(
+            &[b1.clone(), b2.clone()],
+            |b| {
+                posted.borrow_mut().push(b["to"].as_str().unwrap().to_string());
+                Err(Fail::Stop("Not found.".into()))
+            },
+            |_| {},
+            &s,
+        );
+        assert_eq!((r.0, posted.borrow().clone()), (Err("Not found.".into()), vec!["1".to_string()]));
+        assert!(post_all(&[], |_| Ok(()), |_| {}, &s).0.is_err());
+    }
+
+    #[test]
+    fn worse_is_told() {
+        // Not quite right, to a channel that only wants broken: nothing. Broken later: once.
+        let chans = vec![chan("a")];
+        let (n, mut rep) = (names(), Reports::default());
+        let mut f = case(1, 0, "It runs out of memory");
+        f.tone = Tone::Warning;
+        assert!(decide_problem(&f, &chans, &n, &mut rep, 100, false, false).is_empty());
+        assert!(decided(&rep, 1, Tone::Warning) && !decided(&rep, 1, Tone::Danger));
+        f.tone = Tone::Danger;
+        assert_eq!(sends(&decide_problem(&f, &chans, &n, &mut rep, 200, false, false)), vec!["a"]);
+        assert!(decide_problem(&f, &chans, &n, &mut rep, 300, false, false).is_empty());
+        // A channel that got it while not quite right doesn't get it twice.
+        let mut both = chan("b");
+        both.minor = true;
+        let mut rep = Reports::default();
+        f.tone = Tone::Warning;
+        assert_eq!(sends(&decide_problem(&f, std::slice::from_ref(&both), &n, &mut rep, 100, false, false)), vec!["b"]);
+        f.tone = Tone::Danger;
+        assert!(decide_problem(&f, &[both], &n, &mut rep, 200, false, false).is_empty());
     }
 
     fn app() -> KubedogApp {
