@@ -709,7 +709,14 @@ impl Kind {
             ],
             NetworkPolicies => vec![t(selector(&spec["podSelector"]["matchLabels"])), age_cell(created)],
             ConfigMaps => vec![n(count_keys(&o["data"]) + count_keys(&o["binaryData"])), toned(t(key_names(&o["data"])), Tone::Muted), age_cell(created)],
-            Secrets => vec![toned(t(s(&o["type"])), Tone::Muted), n(count_keys(&o["data"])), toned(t(key_names(&o["data"])), Tone::Muted), age_cell(created)],
+            Secrets => {
+                // Listed without values: the names are under `keys` (see app/secrets.rs).
+                let (count, names) = match listed_keys(o) {
+                    Some(l) => (l.len() as i64, l.into_iter().map(|k| k.0).collect::<Vec<_>>().join(", ")),
+                    None => (count_keys(&o["data"]), key_names(&o["data"])),
+                };
+                vec![toned(t(s(&o["type"])), Tone::Muted), n(count), toned(t(names), Tone::Muted), age_cell(created)]
+            }
             HorizontalPodAutoscalers => vec![
                 t(format!("{}/{}", s(&spec["scaleTargetRef"]["kind"]), s(&spec["scaleTargetRef"]["name"]))),
                 n(spec["minReplicas"].as_i64().unwrap_or(1)),
@@ -914,6 +921,14 @@ fn or_dash(x: String) -> String {
 
 fn key_names(v: &Value) -> String {
     v.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default()
+}
+
+/// The keys of a secret that was listed without its values: name and size in bytes. None for anything else.
+pub fn listed_keys(o: &Value) -> Option<Vec<(String, usize)>> {
+    if !o["data"].is_null() {
+        return None;
+    }
+    Some(o["keys"].as_object()?.iter().map(|(k, v)| (k.clone(), v.as_u64().unwrap_or(0) as usize)).collect())
 }
 
 fn count_keys(v: &Value) -> i64 {

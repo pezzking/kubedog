@@ -9,14 +9,15 @@ enum Hit {
 }
 
 impl KubedogApp {
-    /// Open the search box, and read the common kinds so there's something to find.
+    /// Open the search box, and read the common kinds so there's something to find. Secrets aren't read for it: they're
+    /// found once their page has been opened.
     pub(super) fn open_search(&mut self) {
         self.palette = Some((String::new(), 0));
         if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_SEARCH").is_err() {
             return;
         }
         for c in self.active.clone() {
-            for k in [Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::Services, Kind::Ingresses, Kind::ConfigMaps, Kind::Secrets, Kind::CronJobs, Kind::Jobs, Kind::Nodes, Kind::Namespaces] {
+            for k in [Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::Services, Kind::Ingresses, Kind::ConfigMaps, Kind::CronJobs, Kind::Jobs, Kind::Nodes, Kind::Namespaces] {
                 if !self.lists.contains_key(&Self::list_key(&c, k)) {
                     self.fetch_list(&c, k);
                 }

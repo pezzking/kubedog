@@ -475,8 +475,12 @@ impl KubedogApp {
             }
             Kind::ConfigMaps | Kind::Secrets => {
                 let users = self.users_of(sel);
-                let n = o["data"].as_object().map(|m| m.len()).unwrap_or(0) + o["binaryData"].as_object().map(|m| m.len()).unwrap_or(0);
-                let size: usize = [&o["data"], &o["binaryData"]].iter().flat_map(|d| d.as_object().into_iter().flatten()).map(|(_, v)| v.as_str().map(|t| if sel.kind == Kind::Secrets { t.len() * 3 / 4 } else { t.len() }).unwrap_or(0)).sum();
+                let mut n = o["data"].as_object().map(|m| m.len()).unwrap_or(0) + o["binaryData"].as_object().map(|m| m.len()).unwrap_or(0);
+                let mut size: usize = [&o["data"], &o["binaryData"]].iter().flat_map(|d| d.as_object().into_iter().flatten()).map(|(_, v)| v.as_str().map(|t| if sel.kind == Kind::Secrets { t.len() * 3 / 4 } else { t.len() }).unwrap_or(0)).sum();
+                // A secret that's only listed: its keys and sizes came without the values.
+                if let Some(l) = resources::listed_keys(o) {
+                    (n, size) = (l.len(), l.iter().map(|k| k.1).sum());
+                }
                 (tone, head) = if !users.is_empty() {
                     (Tone::Success, format!("Used by {}", many(users.len() as i64, "workload")))
                 } else if self.users_reading(&sel.ctx) {

@@ -34,8 +34,10 @@ The short version is in the [README](../README.md). This is the whole list.
     growing, its configuration changes).
   - **Nodes:** gauges, usage history, allocation, the busiest pods, pods per namespace, conditions
     and taints.
-  - **Secrets:** certificates are decoded in full; other values are blurred until clicked. Config maps and
-    secrets can be edited as key/value pairs.
+  - **Secrets:** the list holds names, types and key names only; Kubedog never gets the values for it. The
+    values of one secret are read when you open its page, and leave memory when you leave it. Certificates are
+    decoded in full; other values are blurred until clicked. Config maps and secrets can be edited as key/value
+    pairs.
 - **Logs:** for pods and whole workloads, with level detection and filtering, live follow and how much to read:
   the last 100, 300, 500 or 1000 lines, a time back (1 minute to 1 week), new lines only, or everything. The last
   100 lines is the start until you choose another one (Settings > Logs > Start with keeps it). A "10m" saved
@@ -342,7 +344,8 @@ The short version is in the [README](../README.md). This is the whole list.
   cluster. The login is read again for every refresh, passed to curl over a pipe, never shown or
   saved, and only used for GET requests through a short-lived port forward.
 - **Namespaces:** tick several in the namespace menu to see them together (with a search box).
-- **Search (⌘K):** pages and every object read so far, across clusters.
+- **Search (⌘K):** pages and every object read so far, across clusters. Secrets are found once the
+  Secrets page has been opened: search doesn't read them by itself.
 - **References, labels and annotations** in one table of three columns on every Overview: what an object
   belongs to, uses and is used by (as links), and its labels and annotations (a click copies, long ones
   open).

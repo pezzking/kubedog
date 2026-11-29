@@ -66,6 +66,7 @@ mod side;
 mod rowmenu;
 mod favs;
 mod filters;
+mod secrets;
 mod netpath;
 mod openshift;
 mod oscatalog;
@@ -551,6 +552,8 @@ pub struct KubedogApp {
     reveal_secrets: bool,
     /// Secret values the person clicked to reveal (key: object + data key).
     revealed: HashSet<String>,
+    /// The secret whose page is open: its values are read for that page only.
+    secret_open: secrets::Open,
     /// Editing a config map's or secret's data: (object key, rows of key/value, original keys).
     data_edit: Option<(String, Vec<(String, String)>, Vec<String>)>,
 
@@ -682,6 +685,7 @@ impl KubedogApp {
             events: HashMap::new(),
             reveal_secrets: false,
             revealed: HashSet::new(),
+            secret_open: secrets::Open::default(),
             data_edit: None,
             log: None,
             split: None,
@@ -872,8 +876,9 @@ impl KubedogApp {
                 } else if kind.namespaced() {
                     expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| get_in_namespaces(k, &ctx, kind, &names))
                 } else {
-                    k.run(&["--context".into(), ctx.clone(), "get".into(), kind.resource().into(), "-o".into(), "json".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
-                        .and_then(|j| kube::parse_items(&j))
+                    let [o, how] = secrets::output(kind);
+                    k.run(&["--context".into(), ctx.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
+                        .and_then(|j| secrets::items(kind, &j))
                 };
                 let result = match result {
                     Err(e) if kind == Kind::CustomResourceDefinitions && is_refusal(&e) => Ok(crds::discovered(k, &ctx)),
@@ -885,19 +890,13 @@ impl KubedogApp {
             return;
         }
         self.spawn(move |k| {
-            let mut args: Vec<String> = vec![
-                "--context".into(),
-                ctx.clone(),
-                "get".into(),
-                kind.resource().into(),
-                "-o".into(),
-                "json".into(),
-                format!("--request-timeout={}", kube::REQUEST_TIMEOUT),
-            ];
+            // Secrets are asked without their values (see secrets.rs).
+            let [o, how] = secrets::output(kind);
+            let mut args: Vec<String> = vec!["--context".into(), ctx.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
             if kind.namespaced() {
                 args.push("--all-namespaces".into());
             }
-            let mut result = k.run(&args).and_then(|j| kube::parse_items(&j));
+            let mut result = k.run(&args).and_then(|j| secrets::items(kind, &j));
             // No right to list across namespaces: read the namespaces this account can see
             // (OpenShift lists them as projects), else the context's own namespace.
             if let Err(e) = &result {
@@ -920,7 +919,7 @@ impl KubedogApp {
                                 args.retain(|a| a != "--all-namespaces");
                                 args.push("-n".into());
                                 args.push(fallback_ns);
-                                k.run(&args).and_then(|j| kube::parse_items(&j))
+                                k.run(&args).and_then(|j| secrets::items(kind, &j))
                             }
                         };
                     }
@@ -1232,6 +1231,7 @@ impl KubedogApp {
     }
 
     fn handle_messages(&mut self) {
+        self.secret_forget();
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Contexts(r) => {
@@ -1319,6 +1319,8 @@ impl KubedogApp {
                     if let Some(ctx) = key.strip_prefix("pvcstats|") {
                         let ctx = ctx.to_string();
                         self.on_claim_stats(&ctx, result);
+                    } else if let Some(k) = key.strip_prefix("secret|") {
+                        self.on_secret(k, result);
                     } else if key.starts_with("cert|") {
                         self.on_cert(key, result);
                     } else if let Some(ctx) = key.strip_prefix("top|") {
@@ -1424,7 +1426,7 @@ impl KubedogApp {
                     } else if let Some(pf) = self.port_forwards.iter_mut().find(|p| p.id == id) {
                         if line.starts_with("Forwarding from") {
                             if pf.status != "Active" && pf.open_browser {
-                                let _ = std::process::Command::new("/usr/bin/open").arg(format!("http://localhost:{}", pf.local)).spawn();
+                                self.egui_ctx.open_url(egui::OpenUrl::new_tab(format!("http://localhost:{}", pf.local)));
                             }
                             pf.status = "Active".into();
                         } else if err {
@@ -1913,13 +1915,17 @@ impl KubedogApp {
     fn selected_object(&self) -> Option<Value> {
         let s = self.selected.as_ref()?;
         let l = self.lists.get(&Self::list_key(&s.ctx, s.kind))?;
-        l.items
-            .iter()
-            .find(|o| {
-                o["metadata"]["name"].as_str() == Some(&s.name)
-                    && (!s.kind.namespaced() || o["metadata"]["namespace"].as_str() == Some(&s.ns))
-            })
-            .cloned()
+        let listed = l.items.iter().find(|o| {
+            o["metadata"]["name"].as_str() == Some(&s.name)
+                && (!s.kind.namespaced() || o["metadata"]["namespace"].as_str() == Some(&s.ns))
+        })?;
+        // A secret is listed without its values; the whole of it is read for its page only.
+        if s.kind == Kind::Secrets && self.secret_open.key == s.key() {
+            if let Some(Ok(whole)) = &self.secret_open.got {
+                return Some(whole.clone());
+            }
+        }
+        Some(listed.clone())
     }
 
     fn set_view(&mut self, v: View) {
@@ -2343,18 +2349,9 @@ fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String]) -> Re
         let hs: Vec<_> = names
             .iter()
             .map(|ns| {
-                let args: Vec<String> = vec![
-                    "--context".into(),
-                    ctx.into(),
-                    "-n".into(),
-                    ns.clone(),
-                    "get".into(),
-                    kind.resource().into(),
-                    "-o".into(),
-                    "json".into(),
-                    format!("--request-timeout={}", kube::REQUEST_TIMEOUT),
-                ];
-                sc.spawn(move || k.run(&args).and_then(|j| kube::parse_items(&j)))
+                let [o, how] = secrets::output(kind);
+                let args: Vec<String> = vec!["--context".into(), ctx.into(), "-n".into(), ns.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
+                sc.spawn(move || k.run(&args).and_then(|j| secrets::items(kind, &j)))
             })
             .collect();
         hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("failed".into()))).collect()
@@ -5487,7 +5484,7 @@ impl KubedogApp {
                                     stop = Some(pf.id);
                                 }
                                 if button(ui, "Open in browser", false, false) {
-                                    let _ = std::process::Command::new("/usr/bin/open").arg(format!("http://localhost:{}", pf.local)).spawn();
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("http://localhost:{}", pf.local)));
                                 }
                             } else {
                                 if button(ui, "Remove", false, false) {
@@ -5655,6 +5652,7 @@ impl KubedogApp {
     /// The object's page. It replaces the list rather than opening beside it; Back or Esc returns to the list.
     fn detail(&mut self, ui: &mut Ui) {
         let Some(sel) = self.selected.clone() else { return };
+        self.secret_read(&sel);
         let obj = self.selected_object();
         ui.horizontal(|ui| {
             if back_button(ui)
@@ -5982,6 +5980,12 @@ impl KubedogApp {
                         Some(raw.to_string())
                     }
                 };
+                // A secret that's only listed has no values here: nothing to show, reveal or edit yet.
+                let listed = resources::listed_keys(o);
+                if let Some(keys) = &listed {
+                    self.secret_listed(ui, sel, keys);
+                }
+                if listed.is_none() {
                 ui.add_space(8.0);
                 let editing = self.data_edit.as_ref().map(|e| e.0 == obj_key).unwrap_or(false);
                 ui.horizontal(|ui| {
@@ -5991,9 +5995,10 @@ impl KubedogApp {
                             if !self.unlocked.contains(&sel.ctx) && !self.demo {
                                 self.dialog = Some(Dialog::Protected { ctx: sel.ctx.clone() });
                             } else {
-                                let rows: Vec<(String, String)> = data.iter().map(|(k, v)| (k.clone(), decode(v.as_str().unwrap_or("")).unwrap_or_default())).collect();
-                                let keys = data.keys().cloned().collect();
-                                self.data_edit = Some((obj_key.clone(), rows, keys));
+                                if let Some(rows) = secrets::rows_to_edit(o, secret) {
+                                    let keys = data.keys().cloned().collect();
+                                    self.data_edit = Some((obj_key.clone(), rows, keys));
+                                }
                             }
                         }
                         if secret && !data.is_empty() {
@@ -6234,6 +6239,7 @@ impl KubedogApp {
                         ui.ctx().copy_text(t);
                         self.toast("Value copied".into(), false);
                     }
+                }
                 }
             }
 
@@ -7207,10 +7213,9 @@ impl KubedogApp {
                         if std::env::var("KUBEDOG_SHOT_REVEAL").is_ok() {
                             if let Some(o) = self.selected_object() {
                                 let k = self.selected.as_ref().unwrap().key();
-                                if let Some(m) = o["data"].as_object() {
-                                    if let Some(first) = m.keys().next() {
-                                        self.revealed.insert(format!("{k}|{first}"));
-                                    }
+                                let first = resources::listed_keys(&o).map(|l| l.into_iter().map(|x| x.0).collect::<Vec<_>>()).or_else(|| o["data"].as_object().map(|m| m.keys().cloned().collect()));
+                                if let Some(first) = first.and_then(|l| l.into_iter().next()) {
+                                    self.revealed.insert(format!("{k}|{first}"));
                                 }
                             }
                         }
@@ -7389,6 +7394,8 @@ impl KubedogApp {
         let data_ready = data_ready && !(self.wants_storage() && self.active.iter().any(|c| !self.claim_stats_state(c).0));
         let data_ready = data_ready && !(page.as_deref() == Some("ingressdetail") && (self.selected.is_none() || self.certs.is_empty() || self.certs.values().any(|c| c.0)));
         let data_ready = data_ready && !(page.as_deref() == Some("terminal") && self.frames < 200);
+        // A secret's page waits for the one read of that secret.
+        let data_ready = data_ready && !(page.as_deref() == Some("secret") && std::env::var("KUBEDOG_SHOT_OBJ").is_ok() && (self.selected.is_none() || self.secret_open.got.is_none()));
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("postgres") | Some("pgcluster")) && !self.pg_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("elastic") | Some("escluster")) && !self.elastic_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("pulsar") | Some("pucluster")) && !self.pulsar_ready());
