@@ -6461,7 +6461,7 @@ impl KubedogApp {
                     }
                 });
             }
-            egui::ComboBox::from_id_salt("log-since").selected_text(since_label(self.log_prefs.since)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("log-since").height(u(900.0)).selected_text(since_label(self.log_prefs.since)).show_ui(ui, |ui| {
                 for t in SINCE_CHOICES {
                     if ui.selectable_value(&mut self.log_prefs.since, t, since_label(t)).clicked() {
                         restart = true;

@@ -733,7 +733,7 @@ impl KubedogApp {
         let merged = self.split.as_ref().map(|s| s.merged).unwrap_or(false);
         // The controls for all of them.
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("split-since").selected_text(since_label(self.log_prefs.since)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("split-since").height(u(900.0)).selected_text(since_label(self.log_prefs.since)).show_ui(ui, |ui| {
                 for t in SINCE_CHOICES {
                     if ui.selectable_value(&mut self.log_prefs.since, t, since_label(t)).clicked() {
                         restart = true;

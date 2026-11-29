@@ -333,6 +333,9 @@ pub fn install(ctx: &egui::Context) {
         s.text_styles = text_styles(content);
         s.spacing.item_spacing = egui::vec2(8.0, 5.0);
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
+        // The room a menu gets when it opens: egui's 400 cuts a long pulldown off after about thirteen rows, however
+        // high the pulldown may be.
+        s.spacing.default_area_size.y = 900.0;
         s.spacing.interact_size.y = u(24.0);
         // No bounce at the edges of scrolling lists (the trackpad "rubber band"), and a slightly
         // shorter coast after a swipe.
