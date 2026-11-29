@@ -113,6 +113,14 @@ pub(super) fn import_into(now: &Prefs, file: &Value, exists: &dyn Fn(&str) -> bo
     Ok((p, said + "."))
 }
 
+/// The clusters whose listed namespaces differ between two settings (listed in one only, or listed differently).
+fn namespaces_changed(old: &HashMap<String, Vec<String>>, new: &HashMap<String, Vec<String>>) -> Vec<String> {
+    let mut l: Vec<String> = old.keys().chain(new.keys()).filter(|c| old.get(*c) != new.get(*c)).cloned().collect();
+    l.sort();
+    l.dedup();
+    l
+}
+
 /// The keys of a channel's `extra` that travel in the file: settings, not people. A list of what may go rather than
 /// of what may not, so a key added later stays on this computer until it's put here.
 const EXTRA_OUT: [&str; 7] = report::NOT_PERSONAL;
@@ -324,7 +332,15 @@ impl KubedogApp {
         for (c, n) in p.grafana.iter_mut() {
             n.keep &= now.grafana.get(c).is_some_and(|here| here.keep);
         }
+        let other = namespaces_changed(&now.ctx_namespaces, &p.ctx_namespaces);
         self.prefs = *p;
+        // The Namespaces boxes show the file's lists, not what stood in them before: a box left with its old text
+        // would write that over the file's list the next time it's clicked in.
+        self.ns_edit.clear();
+        // A cluster whose namespaces changed is read again by the new list, and asked again what may be read.
+        for c in other {
+            self.forget_cluster_data(&c);
+        }
         // What was being typed in Settings > AI gives way to the file's.
         self.ai.urls_draft.clear();
         self.ai.url_draft = None;
@@ -346,6 +362,29 @@ impl KubedogApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn which_clusters_got_other_namespaces() {
+        let m = |l: &[(&str, &[&str])]| -> HashMap<String, Vec<String>> { l.iter().map(|(c, n)| (c.to_string(), n.iter().map(|x| x.to_string()).collect())).collect() };
+        let here = m(&[("shop", &["web"]), ("old", &["a"]), ("same", &["x", "y"])]);
+        let file = m(&[("shop", &["web", "team-*"]), ("new", &["b"]), ("same", &["x", "y"])]);
+        // Changed, gone and new; the one that's the same is left alone.
+        assert_eq!(namespaces_changed(&here, &file), ["new", "old", "shop"]);
+        assert!(namespaces_changed(&here, &here).is_empty());
+    }
+
+    #[test]
+    fn the_namespaces_of_clusters_travel_in_the_file() {
+        let mut p = Prefs::default();
+        p.ctx_namespaces.insert("shop".into(), vec!["web".into(), "team-*".into()]);
+        let file = export_json(&p);
+        assert_eq!(file["settings"]["ctx_namespaces"]["shop"], serde_json::json!(["web", "team-*"]));
+        // Read in on a computer that has none listed, and on one that lists others: the file's are taken.
+        let mut here = Prefs::default();
+        assert_eq!(import_into(&here, &file, &|_| true).unwrap().0.ctx_namespaces["shop"], ["web", "team-*"]);
+        here.ctx_namespaces.insert("shop".into(), vec!["db".into()]);
+        assert_eq!(import_into(&here, &file, &|_| true).unwrap().0.ctx_namespaces["shop"], ["web", "team-*"]);
+    }
 
     #[test]
     fn out_and_in_again() {
