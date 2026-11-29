@@ -1943,6 +1943,7 @@ impl KubedogApp {
                 self.close_detail();
             }
         }
+        self.split_keep_clusters();
         if self.screenshot.is_none() {
             self.prefs.contexts = self.active.clone();
             self.save();
@@ -1963,6 +1964,7 @@ impl KubedogApp {
         self.demo = false;
         self.contexts.clear();
         self.active.clear();
+        self.split = None;
         self.picker.clear();
         self.lists.retain(|k, _| !k.contains("demo-cluster"));
         self.namespaces.remove("demo-cluster");
@@ -3665,6 +3667,7 @@ impl KubedogApp {
             !a.is_empty() && a == b
         };
         self.active = chosen;
+        self.split_keep_clusters();
         self.connected = true;
         self.start_settings = false;
         // Changes allowed from the start where Settings says so (never in a picture, never with demo data).
@@ -3957,7 +3960,7 @@ impl KubedogApp {
                 }
             }
             View::Incident => self.incident.sel = None,
-            View::Resource(Kind::Pods) => self.split = None,
+            View::Resource(Kind::Pods) => self.split_close(),
             _ => self.custom_sel = None,
         }
     }
@@ -6848,7 +6851,8 @@ impl KubedogApp {
         } else if hf && !typing_now || kf {
             self.forward_pressed();
         }
-        if esc && self.dialog.is_none() && (self.selected.is_some() || self.split_shown()) {
+        // (Esc never leaves shells: it's a key a shell needs.)
+        if esc && self.dialog.is_none() && (self.selected.is_some() || (self.split_shown() && self.split.as_ref().map(|s| s.kind == split::SplitKind::Logs).unwrap_or(false))) {
             self.back_pressed();
         } else if esc && self.dialog.is_none() && !typing_now {
             self.picks.clear();

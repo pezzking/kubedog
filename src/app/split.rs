@@ -92,13 +92,15 @@ pub(super) struct Split {
     pub together: bool,
     /// The shell that gets what's typed; None: none.
     pub focus: Option<usize>,
+    /// Back was asked for while shells still run: the page asks first.
+    pub leaving: bool,
     /// (gen, lines) of each part, and the merged order for that.
     merge: (Vec<(u64, usize)>, Vec<(u8, u32)>),
 }
 
 impl Split {
     pub(super) fn new(kind: SplitKind) -> Self {
-        Split { kind, logs: vec![], shells: vec![], full: None, merged: false, together: true, focus: None, merge: (vec![], vec![]) }
+        Split { kind, logs: vec![], shells: vec![], full: None, merged: false, together: true, focus: None, leaving: false, merge: (vec![], vec![]) }
     }
     pub(super) fn len(&self) -> usize {
         match self.kind {
@@ -486,6 +488,25 @@ impl KubedogApp {
         true
     }
 
+    /// Back from the page. Shells that still run end with it, so that's asked first.
+    pub(super) fn split_close(&mut self) {
+        let alive = self.split.as_ref().map(|s| s.shells.iter().filter(|p| p.dock.tabs().0.first().map(|t| t.1).unwrap_or(false)).count()).unwrap_or(0);
+        match self.split.as_mut() {
+            Some(s) if alive > 0 && !s.leaving => {
+                s.leaving = true;
+                s.focus = None;
+            }
+            _ => self.split = None,
+        }
+    }
+
+    /// The page goes when a cluster of one of its pods is no longer open.
+    pub(super) fn split_keep_clusters(&mut self) {
+        if self.split.as_ref().map(|s| s.pods().iter().any(|p| !self.active.contains(&p.sel.ctx))).unwrap_or(false) {
+            self.split = None;
+        }
+    }
+
     /// Whether the divided page is drawn instead of the pod list.
     pub(super) fn split_shown(&self) -> bool {
         self.split.is_some() && self.view == View::Resource(Kind::Pods) && self.selected.is_none()
@@ -496,7 +517,7 @@ impl KubedogApp {
         self.split.as_ref().map(|s| s.logs.iter().all(|p| !p.running || !p.lines.is_empty())).unwrap_or(true)
     }
 
-    /// For pictures: KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|ask, with KUBEDOG_SHOT_PICK ticking the pods.
+    /// For pictures: KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave|ask, with KUBEDOG_SHOT_PICK ticking the pods.
     pub(super) fn split_shot(&mut self) {
         if self.screenshot.is_none() || self.split.is_some() || self.shot_opened || self.view != View::Resource(Kind::Pods) || self.picks.set.len() < 2 {
             return;
@@ -504,10 +525,13 @@ impl KubedogApp {
         let Ok(w) = std::env::var("KUBEDOG_SHOT_SPLIT") else { return };
         self.shot_opened = true;
         match w.as_str() {
-            "shells" => {
+            "shells" | "leave" => {
                 let pods = self.ticked_pods();
                 if count_ok(pods.len()).is_ok() {
                     self.split = Some(splitshell::pictures(pods));
+                    if w == "leave" {
+                        self.split_close();
+                    }
                 }
             }
             "ask" => self.open_split(SplitKind::Shells),
@@ -526,8 +550,9 @@ impl KubedogApp {
         let n = self.split.as_ref().map(|s| s.len()).unwrap_or(0);
         let ctxs: BTreeSet<String> = self.split.as_ref().map(|s| s.pods().iter().map(|p| p.sel.ctx.clone()).collect()).unwrap_or_default();
         ui.horizontal(|ui| {
-            if back_button(ui).on_hover_text("Back to the pods (Esc)").clicked() {
-                self.split = None;
+            let tip = if kind == SplitKind::Shells { "Back to the pods: the shells end" } else { "Back to the pods (Esc)" };
+            if back_button(ui).on_hover_text(tip).clicked() {
+                self.split_close();
             }
             let what = match kind {
                 SplitKind::Logs => format!("Logs of {n} pods"),
@@ -552,6 +577,26 @@ impl KubedogApp {
         });
         if self.split.is_none() {
             return;
+        }
+        if self.split.as_ref().map(|s| s.leaving).unwrap_or(false) {
+            let alive = self.split.as_ref().map(|s| s.shells.iter().filter(|p| p.dock.tabs().0.first().map(|t| t.1).unwrap_or(false)).count()).unwrap_or(0);
+            let (mut go, mut stay) = (false, false);
+            Frame::new().fill(WARNING().gamma_multiply(0.12)).stroke(Stroke::new(1.0, WARNING().gamma_multiply(0.5))).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("Going back ends {} that still run here.", many(alive as i64, "shell"))).size(z(13.0)).color(TEXT_DEFAULT()));
+                    go = button(ui, "End them and go back", false, true);
+                    stay = button(ui, "Stay", true, false);
+                });
+            });
+            if go {
+                self.split = None;
+                return;
+            }
+            if stay {
+                if let Some(s) = self.split.as_mut() {
+                    s.leaving = false;
+                }
+            }
         }
         ui.add_space(4.0);
         match kind {

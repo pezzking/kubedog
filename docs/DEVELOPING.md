@@ -135,9 +135,10 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=proxmox` with `KUBEDOG_SHOT_PROXMOX=answers.json` (made-up answers, nothing is asked)
 - `KUBEDOG_SHOT_PICK=name,name` or `failed` ticks rows; `KUBEDOG_SHOT_UNLOCK=1` shows confirmations (nothing is ever run)
 - `KUBEDOG_SHOT_PROTECTED=1` shows what a change in a protected cluster says
-- `KUBEDOG_SHOT_PAGE=pods` with `KUBEDOG_SHOT_PICK=name,name,...` and `KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|ask`: the
-  logs of those pods side by side, merged, the first one full size, made-up shell screens (with `KUBEDOG_SHOT_FOCUS=1`
-  the second has the keyboard; no shell is started), or the question before shells (with `KUBEDOG_SHOT_UNLOCK=1`)
+- `KUBEDOG_SHOT_PAGE=pods` with `KUBEDOG_SHOT_PICK=name,name,...` and `KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave|ask`:
+  the logs of those pods side by side, merged, the first one full size, made-up shell screens (with `KUBEDOG_SHOT_FOCUS=1`
+  the second has the keyboard; no shell is started), the question on leaving them, or the question before shells
+  (with `KUBEDOG_SHOT_UNLOCK=1`)
 - `KUBEDOG_SHOT_PAGE=shell` with `KUBEDOG_SHOT_SHELL=1` shows a made-up screen; no shell is started in a screenshot; `KUBEDOG_SHOT_WSL=Ubuntu,Debian` makes up WSL Linuxes
 - `KUBEDOG_SHOT_PAGE=netlab` with `KUBEDOG_SHOT_TAB=0..`, and `KUBEDOG_SHOT_NETTEST=results.json` (made-up results, nothing is tested), `KUBEDOG_SHOT_NETTRY=results.json` (made-up tests from pods), `KUBEDOG_SHOT_TRACE=answer.txt`, `KUBEDOG_SHOT_PCAP=file.pcap`
 - `KUBEDOG_SHOT_PAGE=hive`, with `KUBEDOG_SHOT_RIGHTS=1` to ask what the account may do
