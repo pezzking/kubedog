@@ -3487,14 +3487,32 @@ fn button(ui: &mut Ui, text: &str, primary: bool, danger: bool) -> bool {
     } else {
         (BG_MUTED(), TEXT_DEFAULT())
     };
-    ui.add(
-        egui::Button::new(RichText::new(text).color(fg))
-            .fill(fill)
-            .stroke(Stroke::new(1.0, if primary || danger { fill } else { BORDER_DEFAULT() }))
-            .corner_radius(CornerRadius::same(6)),
-    )
-    .clicked()
+    // A button answers the mouse: lighter under it, clearly lighter while pressed, and for a moment after a
+    // click, so that a click is seen even when what it does isn't (Copy).
+    let flash = ui.next_auto_id().with("clicked");
+    let now = ui.input(|i| i.time);
+    let just = ui.data(|d| d.get_temp::<f64>(flash)).is_some_and(|t| now - t < CLICK_SHOWS);
+    let edge = if primary || danger { fill } else { BORDER_DEFAULT() };
+    let was = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    for (state, more) in [(&mut w.inactive, if just { 0.32 } else { 0.0 }), (&mut w.hovered, if just { 0.32 } else { 0.10 }), (&mut w.active, 0.32)] {
+        state.weak_bg_fill = crate::theme::mix(fill, fg, more);
+        state.bg_stroke = Stroke::new(1.0, crate::theme::mix(edge, fg, more));
+        state.expansion = 0.0;
+    }
+    let r = ui.add(egui::Button::new(RichText::new(text).color(fg)).corner_radius(CornerRadius::same(6)));
+    ui.visuals_mut().widgets = was;
+    if r.clicked() {
+        ui.data_mut(|d| d.insert_temp(flash, now));
+    }
+    if just || r.clicked() {
+        ui.ctx().request_repaint_after(Duration::from_secs_f64(CLICK_SHOWS));
+    }
+    r.clicked()
 }
+
+/// How long a button stays lit after a click, in seconds.
+const CLICK_SHOWS: f64 = 0.35;
 
 impl KubedogApp {
     // ---------------- start screen ----------------
@@ -6241,6 +6259,7 @@ impl KubedogApp {
             .filter_map(|c| c["name"].as_str().map(String::from))
             .collect();
         let mut restart = false;
+        let mut copied: Option<usize> = None;
         ui.horizontal_wrapped(|ui| {
             if containers.len() > 1 {
                 let label = if self.log_prefs.container.is_empty() { "All containers".to_string() } else { self.log_prefs.container.clone() };
@@ -6284,6 +6303,7 @@ impl KubedogApp {
                 if let Some(l) = &self.log {
                     let t: Vec<&str> = l.lines.iter().map(|x| x.text.as_str()).collect();
                     ui.ctx().copy_text(t.join("\n"));
+                    copied = Some(t.len());
                 }
             }
             if button(ui, "Clear", false, false) {
@@ -6292,6 +6312,9 @@ impl KubedogApp {
                 }
             }
         });
+        if let Some(n) = copied {
+            self.toast(format!("Copied {}", face::many(n as i64, "line")), false);
+        }
         // One toggle per level, with its count.
         let mut counts: HashMap<Level, usize> = HashMap::new();
         if let Some(l) = &self.log {

@@ -14,7 +14,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
   - CPU and memory bars, a filter box and sorting.
-  - A pod's age is bright green while it's written in seconds and green while in minutes; from hours on it's plain.
+  - A pod's age is bright yellow while it's written in seconds and yellow while in minutes; from hours on it's plain.
+  - Buttons answer the mouse: lighter under it, and lit for a moment after a click. Copy in a pod's logs also says how many lines it copied.
   - Columns you can show, hide and reorder: the sliders icon at the top right opens a list where you
     drag rows to order them and tick them to show them (or drag the table's headers). Extra columns
     are available, such as CPU and memory requests and limits, images and labels.

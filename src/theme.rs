@@ -20,8 +20,10 @@ pub struct Palette {
     pub text_subtle: Color32,
     pub text_placeholder: Color32,
     pub success: Color32,
-    /// A brighter green, for what has only just begun.
+    /// A bright yellow, for what has only just begun.
     pub fresh: Color32,
+    /// A few minutes old: the plain yellow.
+    pub young: Color32,
     pub warning: Color32,
     pub danger: Color32,
     pub info: Color32,
@@ -55,7 +57,8 @@ pub static DARK: Palette = Palette {
     text_subtle: c(0x8a8f98),
     text_placeholder: c(0x697281),
     success: c(0x4cb782),
-    fresh: c(0x5cf29a),
+    fresh: c(0xffe45c),
+    young: c(0xe9b306),
     warning: c(0xe9b306),
     danger: c(0xeb5757), // estimated
     info: c(0xa78bfa),   // violet, estimated
@@ -82,7 +85,8 @@ pub static LIGHT: Palette = Palette {
     text_subtle: c(0x6b707a),
     text_placeholder: c(0x969ba5),
     success: c(0x1d9460),
-    fresh: c(0x0fb35a),
+    fresh: c(0xd69e00),
+    young: c(0xa87700),
     warning: c(0xb07d00),
     danger: c(0xd23c3c),
     info: c(0x7651d6),
@@ -109,7 +113,8 @@ pub static SAND: Palette = Palette {
     text_subtle: c(0x786a52),
     text_placeholder: c(0x9f9077),
     success: c(0x3b8a55),
-    fresh: c(0x1fa850),
+    fresh: c(0xc98f00),
+    young: c(0x9c6c05),
     warning: c(0xa47206),
     danger: c(0xbf3a2c),
     info: c(0x7a5cbd),
@@ -156,7 +161,7 @@ pub struct Tint {
     pub picked_bg: Color32,
 }
 
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
@@ -242,7 +247,7 @@ colours! {
     BG_CARD => bg_card, BG_SELECTED => bg_selected, BG_HOVER => bg_hover,
     BORDER_SUBTLE => border_subtle, BORDER_DEFAULT => border_default,
     TEXT_DEFAULT => text_default, TEXT_MUTED => text_muted, TEXT_SUBTLE => text_subtle, TEXT_PLACEHOLDER => text_placeholder,
-    SUCCESS => success, FRESH => fresh, WARNING => warning, DANGER => danger, INFO => info,
+    SUCCESS => success, FRESH => fresh, YOUNG => young, WARNING => warning, DANGER => danger, INFO => info,
     CPU_BAR => cpu_bar, MEM_BAR => success, DANGER_BG => danger_bg,
     LOG_BG => log_bg, WARN_BG => warn_bg, ERROR_BG => error_bg,
 }
@@ -270,6 +275,7 @@ pub fn tone_color(t: crate::resources::Tone) -> Color32 {
         Muted => TEXT_MUTED(),
         Success => SUCCESS(),
         Fresh => FRESH(),
+        Young => YOUNG(),
         Warning => WARNING(),
         Danger => DANGER(),
         Info => INFO(),

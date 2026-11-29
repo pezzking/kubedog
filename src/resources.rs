@@ -92,8 +92,10 @@ pub enum Tone {
     Normal,
     Muted,
     Success,
-    /// Only just begun: a brighter green.
+    /// Only just begun (an age in seconds): a bright yellow.
     Fresh,
+    /// A few minutes old: yellow. Not a warning: it says nothing is wrong.
+    Young,
     Warning,
     Danger,
     Info,
@@ -156,7 +158,7 @@ pub fn young(secs: Option<i64>) -> Tone {
     match secs {
         // As the age is written: in seconds up to two minutes, in minutes up to three hours.
         Some(0..=119) => Tone::Fresh,
-        Some(120..=10_799) => Tone::Success,
+        Some(120..=10_799) => Tone::Young,
         _ => Tone::Normal,
     }
 }
@@ -1274,13 +1276,13 @@ mod tests {
     }
 
     #[test]
-    fn a_young_pod_is_green() {
+    fn a_young_pod_is_yellow() {
         use crate::kube::human_duration as h;
-        for (secs, tone) in [(0, Tone::Fresh), (45, Tone::Fresh), (119, Tone::Fresh), (120, Tone::Success), (3600, Tone::Success), (10_799, Tone::Success), (10_800, Tone::Normal), (900_000, Tone::Normal)] {
+        for (secs, tone) in [(0, Tone::Fresh), (45, Tone::Fresh), (119, Tone::Fresh), (120, Tone::Young), (3600, Tone::Young), (10_799, Tone::Young), (10_800, Tone::Normal), (900_000, Tone::Normal)] {
             assert_eq!(young(Some(secs)), tone, "{secs}");
             // The colour follows what is written: seconds, then minutes, then hours.
-            let (text, want) = (h(secs), match tone { Tone::Fresh => "s", Tone::Success => "m", _ => "" });
-            assert!(tone == Tone::Normal && text.contains(['h', 'd', 'y']) || tone == Tone::Fresh && text.ends_with('s') && !text.contains('m') || tone == Tone::Success && text.contains('m') && !text.contains('h'), "{secs} {text} {want}");
+            let (text, want) = (h(secs), match tone { Tone::Fresh => "s", Tone::Young => "m", _ => "" });
+            assert!(tone == Tone::Normal && text.contains(['h', 'd', 'y']) || tone == Tone::Fresh && text.ends_with('s') && !text.contains('m') || tone == Tone::Young && text.contains('m') && !text.contains('h'), "{secs} {text} {want}");
         }
         assert_eq!(young(None), Tone::Normal);
         assert_eq!(young(Some(-5)), Tone::Normal);
