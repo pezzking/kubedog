@@ -3720,8 +3720,10 @@ impl KubedogApp {
 
     fn disconnect(&mut self) {
         self.close_detail();
-        // Logs and shells of pods side by side are for the clusters that were open.
-        self.split = None;
+        // Logs of pods side by side are for the clusters that were open. (Shells end only when asked.)
+        if self.split.as_ref().map(|s| s.kind == split::SplitKind::Logs).unwrap_or(false) {
+            self.split = None;
+        }
         self.connected = false;
         self.picker = self.active.iter().cloned().collect();
     }
@@ -6800,8 +6802,9 @@ impl KubedogApp {
                 self.forward_pressed();
             }
         }
-        // ⌘J shows or hides the built-in terminal.
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::J)) && self.term.has_sessions() {
+        // ⌘J shows or hides the built-in terminal. (Where that's Ctrl+J, a shell that has the keyboard gets it.)
+        let shell_keys = !cfg!(target_os = "macos") && (self.shell_typing() || self.split_typing());
+        if !shell_keys && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::J)) && self.term.has_sessions() {
             self.term.open = !self.term.open;
             self.term.focused = self.term.open;
         }

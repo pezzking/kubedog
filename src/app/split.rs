@@ -492,7 +492,8 @@ impl KubedogApp {
     pub(super) fn split_close(&mut self) {
         let alive = self.split.as_ref().map(|s| s.shells.iter().filter(|p| p.dock.tabs().0.first().map(|t| t.1).unwrap_or(false)).count()).unwrap_or(0);
         match self.split.as_mut() {
-            Some(s) if alive > 0 && !s.leaving => {
+            // Only "End them and go back" ends shells that run; Back again only asks again.
+            Some(s) if alive > 0 => {
                 s.leaving = true;
                 s.focus = None;
             }
@@ -500,9 +501,10 @@ impl KubedogApp {
         }
     }
 
-    /// The page goes when a cluster of one of its pods is no longer open.
+    /// Logs side by side go when a cluster of one of their pods is no longer open. Shells stay: they end only
+    /// when asked (their titles then name their cluster).
     pub(super) fn split_keep_clusters(&mut self) {
-        if self.split.as_ref().map(|s| s.pods().iter().any(|p| !self.active.contains(&p.sel.ctx))).unwrap_or(false) {
+        if self.split.as_ref().map(|s| s.kind == SplitKind::Logs && s.pods().iter().any(|p| !self.active.contains(&p.sel.ctx))).unwrap_or(false) {
             self.split = None;
         }
     }
@@ -604,8 +606,9 @@ impl KubedogApp {
         }
         ui.add_space(4.0);
         match kind {
-            SplitKind::Logs => self.split_logs(ui, ctxs.len() > 1 || self.active.len() > 1),
-            SplitKind::Shells => self.split_shells(ui, ctxs.len() > 1 || self.active.len() > 1),
+            // The cluster in every title when several are open, or when one of theirs no longer is.
+            SplitKind::Logs => self.split_logs(ui, ctxs.len() > 1 || self.active.len() > 1 || ctxs.iter().any(|c| !self.active.contains(c))),
+            SplitKind::Shells => self.split_shells(ui, ctxs.len() > 1 || self.active.len() > 1 || ctxs.iter().any(|c| !self.active.contains(c))),
         }
     }
 
@@ -664,7 +667,8 @@ impl KubedogApp {
         right.spacing_mut().item_spacing.x = u(6.0);
         right.set_clip_rect(right.max_rect().intersect(ui.clip_rect()));
         extra(self, &mut right);
-        let used = right.min_rect().width();
+        // (What didn't fit runs past the half: it's cut, and doesn't count.)
+        let used = right.min_rect().width().min(room.width() / 2.0);
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(room.min, egui::pos2(room.right() - used - u(10.0), room.bottom()))).layout(Layout::left_to_right(Align::Center)));
         inside.style_mut().interaction.selectable_labels = false;
         inside.set_clip_rect(inside.max_rect().intersect(ui.clip_rect()));
@@ -953,8 +957,9 @@ impl KubedogApp {
             if let (Some(Goto::Line(k)), false) = (goto, wrap) {
                 sa = sa.vertical_scroll_offset(k as f32 * step);
             }
-            if goto == Some(Goto::End) {
-                sa = sa.vertical_scroll_offset(f32::MAX / 4.0);
+            if let (Some(Goto::End), false) = (goto, wrap) {
+                // The real end (an offset past it isn't held back by egui).
+                sa = sa.vertical_scroll_offset((shown.len() as f32 * step - ui.available_height()).max(0.0));
             }
             let text_of = |l: &SLine| shown_text(l, ts, many_c);
             let (top, at_end) = if wrap {
@@ -970,10 +975,10 @@ impl KubedogApp {
                             top = k;
                             found = true;
                         }
-                        if let Some(Goto::Line(g)) = goto {
-                            if g.max(start) == k {
-                                r.scroll_to_me(Some(Align::TOP));
-                            }
+                        match goto {
+                            Some(Goto::Line(g)) if g.max(start) == k => r.scroll_to_me(Some(Align::TOP)),
+                            Some(Goto::End) if k + 1 == shown.len() => r.scroll_to_me(Some(Align::BOTTOM)),
+                            _ => {}
                         }
                     }
                 });

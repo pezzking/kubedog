@@ -198,8 +198,12 @@ impl KubedogApp {
         });
         let next = if blocked { focus } else { next_focus(focus, &after) };
         if next.is_some() {
-            // A click in one of these takes the keyboard from the terminal at the bottom too.
+            // A click in one of these takes the keyboard from the terminal at the bottom too; going back to
+            // work in a shell takes back a Back that was asked.
             self.term.focused = false;
+            if let Some(s) = self.split.as_mut() {
+                s.leaving = false;
+            }
         }
         if let Some(s) = self.split.as_mut() {
             s.focus = next;

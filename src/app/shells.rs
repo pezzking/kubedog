@@ -765,6 +765,12 @@ impl KubedogApp {
             egui::Panel::right("shell-tools").resizable(true).default_size(u(300.0)).size_range(200.0..=520.0).frame(Frame::new().fill(BG_DEFAULT()).inner_margin(Margin { left: 12, right: 0, top: 0, bottom: 0 })).show(ui, |ui| self.shell_tools(ui));
         }
         let size = self.shells.size;
+        // One keyboard for the whole app: not this shell while the terminal at the bottom has it.
+        if self.term.open && self.term.focused {
+            self.shells.dock.focused = false;
+        } else if self.shells.dock.focused {
+            self.term.focused = false;
+        }
         egui::CentralPanel::default().frame(Frame::new().inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 8 })).show(ui, |ui| self.shells.dock.screen(ui, size));
         // What it's on can change without anything being drawn.
         ui.ctx().request_repaint_after(Duration::from_secs(1));

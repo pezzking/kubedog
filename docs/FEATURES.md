@@ -60,9 +60,8 @@ The short version is in the [README](../README.md). This is the whole list.
   - Every shell has its own input. Typing goes only to the shell you clicked, which has a coloured frame and says
     "typing here"; a click outside the shells stops typing. There is no typing in all of them at once, on purpose.
   - They always use the built-in terminal, whatever terminal is chosen in Settings. They keep running while you
-    look elsewhere in Kubedog. Back on their page asks first, while a shell still runs ("End them and go back" or
-    "Stay"); Esc is left to the shells. They end when the page is closed, and when a cluster of theirs is closed or
-    you go back to the cluster list.
+    look elsewhere in Kubedog, also when you switch clusters (their titles then name their cluster). They end only
+    with "End them and go back", which Back on their page asks while a shell still runs; Esc is left to the shells.
   - (A shell in one pod, from its page or its row, opens as before, without the question.)
 - **Custom resources:** every CRD of the open clusters in the sidebar, grouped by API group (with
   sub-groups such as cert-manager.io → acme) and a filter.
