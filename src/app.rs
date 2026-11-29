@@ -716,7 +716,7 @@ impl KubedogApp {
         };
         if app.screenshot.is_none() {
             app.prefs = load_prefs();
-            app.scopes = std::sync::Arc::new(scope::load(&app.prefs.rights, kube::now_secs()));
+            app.scopes = std::sync::Arc::new(scope::load(&app.prefs.rights));
             grafana::set_shared(&app.prefs.authorities);
         } else if let Ok(j) = std::env::var("KUBEDOG_SHOT_PREFS") {
             // Test aid: sample settings for a screenshot, kept in memory only (nothing is saved).
@@ -1256,6 +1256,8 @@ impl KubedogApp {
                     match r {
                         Ok((list, current)) => {
                             self.contexts = list;
+                            // Saved answers about rights hold only for what the kubeconfig still says.
+                            scope::checked(&self.scopes, &self.contexts);
                             self.contexts_error = None;
                             // The start screen pre-selects the contexts used last time.
                             self.current_context = current;
@@ -2649,7 +2651,7 @@ pub(crate) struct Prefs {
     /// Per context: the only namespaces Kubedog reads (for accounts that can't see the whole
     /// cluster). Names or patterns with * and ?. Missing = the whole cluster.
     ctx_namespaces: HashMap<String, Vec<String>>,
-    /// What the account may read per cluster, as the cluster answered (scope.rs); believed for a day.
+    /// What the account may read per cluster, as the cluster answered (scope.rs); believed until the kubeconfig says something else about the cluster.
     rights: Value,
     /// "auto" (follows the system), "dark" (default), "light" or "sand".
     theme: String,

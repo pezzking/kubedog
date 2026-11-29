@@ -1,4 +1,4 @@
-//! What an account may read in a cluster, asked instead of tried: all namespaces or only the listed ones (or the context's own), and the things of the whole cluster (nodes, volumes). Kept a day.
+//! What an account may read in a cluster, asked instead of tried: all namespaces or only the listed ones (or the context's own), and the things of the whole cluster (nodes, volumes). Kept until the kubeconfig says something else about the cluster.
 
 use super::*;
 use std::sync::{Arc, Mutex};
@@ -14,11 +14,14 @@ pub(super) struct Scope {
     pub namespaces: bool,
 }
 
-/// The answers so far, per cluster. Kept across restarts for a day (in the settings of this computer), and until
-/// the cluster is refreshed by hand, logged in to again or given other namespaces.
+/// The answers so far, per cluster. Kept across restarts (in the settings of this computer) for as long as the
+/// kubeconfig says the same about the cluster, and until it's refreshed by hand, logged in to again or given other
+/// namespaces.
 #[derive(Default)]
 pub(super) struct Rights {
     clusters: Mutex<HashMap<String, Arc<Mutex<Asked>>>>,
+    /// Per cluster, the mark of what the kubeconfig says about it now (`mark`).
+    marks: Mutex<HashMap<String, String>>,
     /// An answer came or went since the settings were last written.
     pub changed: std::sync::atomic::AtomicBool,
 }
@@ -30,16 +33,36 @@ pub(super) type Known = Arc<Rights>;
 pub(super) struct Asked {
     /// Per kind of thing (kubectl's name for it): whether the account may list it in the whole cluster.
     may: HashMap<String, bool>,
-    /// When the first of these answers came (seconds).
-    at: i64,
+    /// The mark of the kubeconfig's entry these answers were given for.
+    mark: String,
     /// When the cluster last gave no answer: it isn't asked again right away.
     silent: Option<Instant>,
 }
 
 /// How long a cluster that gave no answer is left alone.
 const AGAIN: Duration = Duration::from_secs(30);
-/// How long saved answers are believed: rights change, and someone given more should see more the next day at the latest.
-const KEPT: i64 = 86400;
+
+/// A mark of what the kubeconfig says about a cluster: where it is and who logs in. Another address or another
+/// user is another account, so its answers are asked anew. No password, token or key goes into it.
+pub(super) fn mark(c: &kube::ContextInfo) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&c.cluster, &c.server, &c.user).hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// What the kubeconfig says now: answers given for something else, or for a cluster that's gone, are dropped.
+pub(super) fn checked(known: &Known, contexts: &[kube::ContextInfo]) {
+    let now: HashMap<String, String> = contexts.iter().map(|c| (c.name.clone(), mark(c))).collect();
+    let mut clusters = known.clusters.lock().unwrap_or_else(|e| e.into_inner());
+    let before = clusters.len();
+    // One that's being asked right now is left: its answers get the new mark's check the next time.
+    clusters.retain(|ctx, one| one.try_lock().map(|a| now.get(ctx) == Some(&a.mark)).unwrap_or(true));
+    if clusters.len() != before {
+        changed(known);
+    }
+    *known.marks.lock().unwrap_or_else(|e| e.into_inner()) = now;
+}
 
 fn one(known: &Known, ctx: &str) -> Arc<Mutex<Asked>> {
     known.clusters.lock().unwrap_or_else(|e| e.into_inner()).entry(ctx.to_string()).or_default().clone()
@@ -97,7 +120,7 @@ pub(super) fn may_list(k: &Kubectl, ctx: &str, known: &Known, resource: &str) ->
     match said(&k.run(&check_args(ctx, resource))) {
         Some(b) => {
             if m.may.is_empty() {
-                m.at = kube::now_secs();
+                m.mark = known.marks.lock().unwrap_or_else(|e| e.into_inner()).get(ctx).cloned().unwrap_or_default();
             }
             m.may.insert(resource.to_string(), b);
             changed(known);
@@ -113,7 +136,7 @@ pub(super) fn may_list(k: &Kubectl, ctx: &str, known: &Known, resource: &str) ->
 /// What a read gets instead of trying, when the account may not list this kind in the whole cluster. Worded as the
 /// cluster's own refusal, so every page says what it says for one.
 pub(super) fn refusal(resource: &str) -> String {
-    format!("Error from server (Forbidden): {resource} is forbidden: your account may not list it in the whole cluster (Kubedog asked the cluster about the right and didn't try)")
+    format!("Error from server (Forbidden): {resource} is forbidden: your account may not list it in the whole cluster (Kubedog asked the cluster about the right and didn't try; Refresh asks again)")
 }
 
 /// Asks what's needed to know where a cluster is read.
@@ -140,23 +163,23 @@ pub(super) fn saved(known: &Known) -> Option<Value> {
     for (ctx, one) in clusters.iter() {
         let a = one.try_lock().ok()?;
         if !a.may.is_empty() {
-            out.insert(ctx.clone(), serde_json::json!({"at": a.at, "may": a.may}));
+            out.insert(ctx.clone(), serde_json::json!({"of": a.mark, "may": a.may}));
         }
     }
     Some(Value::Object(out))
 }
 
-/// The answers read from the settings: those not older than a day.
-pub(super) fn load(v: &Value, now: i64) -> Rights {
+/// The answers read from the settings. `checked` then drops those the kubeconfig no longer fits.
+pub(super) fn load(v: &Value) -> Rights {
     let mut clusters = HashMap::new();
     for (ctx, x) in v.as_object().into_iter().flatten() {
-        let at = x["at"].as_i64().unwrap_or(0);
+        let mark = x["of"].as_str().unwrap_or("").to_string();
         let may: HashMap<String, bool> = x["may"].as_object().into_iter().flatten().filter_map(|(k, b)| Some((k.clone(), b.as_bool()?))).collect();
-        if now - at < KEPT && at <= now && !may.is_empty() {
-            clusters.insert(ctx.clone(), Arc::new(Mutex::new(Asked { may, at, silent: None })));
+        if !mark.is_empty() && !may.is_empty() {
+            clusters.insert(ctx.clone(), Arc::new(Mutex::new(Asked { may, mark, silent: None })));
         }
     }
-    Rights { clusters: Mutex::new(clusters), changed: Default::default() }
+    Rights { clusters: Mutex::new(clusters), marks: Default::default(), changed: Default::default() }
 }
 
 /// What a read needs to decide where it reads; made on the window's side, used by the thread that reads.
@@ -349,7 +372,7 @@ mod tests {
         let one = one(known, ctx);
         let mut a = one.lock().unwrap();
         a.may = may.iter().map(|(k, b)| (k.to_string(), *b)).collect();
-        a.at = kube::now_secs();
+        a.mark = mark(&info(ctx, "dev"));
     }
 
     #[test]
@@ -373,19 +396,36 @@ mod tests {
         assert!(!k.clusters.lock().unwrap().contains_key("shop") && k.changed.load(std::sync::atomic::Ordering::Relaxed));
     }
 
+    fn info(name: &str, user: &str) -> kube::ContextInfo {
+        kube::ContextInfo { name: name.into(), cluster: name.into(), user: user.into(), namespace: "web".into(), server: "https://192.0.2.10:6443".into(), source: String::new() }
+    }
+
     #[test]
-    fn answers_are_kept_for_a_day() {
+    fn answers_are_kept_while_the_kubeconfig_says_the_same() {
         let k = Known::default();
         knows(&k, "shop", &[("pods", true), ("secrets", false), ("nodes", true)]);
+        knows(&k, "gone", &[("pods", true), ("secrets", true)]);
         let v = saved(&k).unwrap();
-        let now = kube::now_secs();
-        // Read again at the next start: nothing is asked for what's there.
-        let again: Known = Arc::new(load(&v, now));
+        // Read again at the next start, however much later: nothing is asked for what's there.
+        let again: Known = Arc::new(load(&v));
+        checked(&again, &[info("shop", "dev")]);
         assert_eq!(of(&Kubectl::detect(), "shop", &again), Scope { all: true, secrets: false, namespaces: true });
         assert!(may_list(&Kubectl::detect(), "shop", &again, "nodes"));
-        // A day later they're asked anew, and so is what a broken file says.
-        assert!(load(&v, now + KEPT).clusters.lock().unwrap().is_empty());
-        assert!(load(&serde_json::json!({"shop": {"at": "x", "may": 3}, "web": {"at": now + 500, "may": {"pods": true}}}), now).clusters.lock().unwrap().is_empty());
+        // A cluster that's no longer in the kubeconfig is dropped, and that is written.
+        assert!(!again.clusters.lock().unwrap().contains_key("gone") && again.changed.load(std::sync::atomic::Ordering::Relaxed));
+        // Another namespace in the context changes nothing; another user or address is asked anew.
+        let mut other = info("shop", "dev");
+        other.namespace = "db".into();
+        assert_eq!(mark(&other), mark(&info("shop", "dev")));
+        checked(&again, &[other]);
+        assert!(again.clusters.lock().unwrap().contains_key("shop"));
+        checked(&again, &[info("shop", "admin")]);
+        assert!(again.clusters.lock().unwrap().is_empty());
+        let mut moved = info("shop", "dev");
+        moved.server = "https://192.0.2.20:6443".into();
+        assert_ne!(mark(&moved), mark(&info("shop", "dev")));
+        // What a broken file says is asked anew.
+        assert!(load(&serde_json::json!({"shop": {"of": 3, "may": 3}, "web": {"may": {"pods": true}}})).clusters.lock().unwrap().is_empty());
         // A kind the cluster doesn't have counts as no.
         assert_eq!(said(&Err("Warning: the server doesn't have a resource type 'routes'".into())), Some(false));
         assert!(refusal("nodes").contains("orbidden"));

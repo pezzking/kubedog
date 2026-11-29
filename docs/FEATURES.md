@@ -16,8 +16,9 @@ The short version is in the [README](../README.md). This is the whole list.
   - The same for what belongs to the whole cluster (nodes, persistent volumes, custom resource definitions,
     webhook configurations, the operators' kinds): Kubedog asks whether your account may list them and doesn't
     try when it may not, so nothing is refused. The page says your account can't read them.
-  - The answers are kept on this computer for a day, so the next start needn't ask. Refresh, a new login or a
-    change of the cluster's namespaces asks again.
+  - The answers are kept on this computer, so the next start needn't ask. They're asked again when the kubeconfig
+    says something else about the cluster (another address or another user), and on Refresh, a new login or a
+    change of the cluster's namespaces. If your rights in a cluster change and nothing else does, press Refresh.
 - **Several clusters at once:** each cluster has its own colour stripe in every list, the namespace
   menu is grouped by cluster, and every confirmation says which cluster it acts on.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
