@@ -527,7 +527,7 @@ impl KubedogApp {
                 }
             }
             kv(ui, "Settings file", prefs_path().map(|p| clusters::short_path(&p.to_string_lossy())).unwrap_or_default());
-            kv(ui, "Thanks to", "PathViz by Ivan Velichko (MIT licence): parts of the packet decoder began there; see THIRD-PARTY.md");
+            kv(ui, "Special thanks", "to the third-party components Kubedog is built with and works with; see THIRD-PARTY.md");
         });
         self.settings_update(ui);
     }

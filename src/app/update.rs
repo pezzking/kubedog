@@ -573,7 +573,7 @@ impl KubedogApp {
             }
             ui.add_space(10.0);
             let mut on = self.prefs.update_check && !gap;
-            if ui.add_enabled(!gap, egui::Checkbox::new(&mut on, "Look for a new version every 4 hours")).changed() {
+            if ui.add_enabled(!gap, egui::Checkbox::new(&mut on, "Look automatically for new versions")).changed() {
                 self.prefs.update_check = on;
                 self.prefs.update_fails = 0;
                 self.update.said = None;

@@ -191,5 +191,5 @@ More in [docs/DEVELOPING.md](docs/DEVELOPING.md): building, tests, where things 
 
 ## Licence
 
-Apache License 2.0, see [LICENSE](LICENSE). What Kubedog is built with, and began from, is in
-[THIRD-PARTY.md](THIRD-PARTY.md); notices for the libraries come with every download.
+Apache License 2.0, see [LICENSE](LICENSE). Special thanks to the third-party components Kubedog is built with and
+works with: see [THIRD-PARTY.md](THIRD-PARTY.md). Notices for the libraries come with every download.
