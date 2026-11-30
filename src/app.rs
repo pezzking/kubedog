@@ -467,6 +467,9 @@ pub struct KubedogApp {
     shot_opened: bool,
     /// With several clusters open: show only this one (its namespace `ns_filter`, or all of it).
     ns_ctx: Option<String>,
+    /// The namespace choice on the Argo CD page, and the one of every other page while there.
+    argo_ns: Option<NsPick>,
+    other_ns: Option<NsPick>,
     search: String,
     /// Each page keeps its own filter text (key: the page).
     /// The shared filter while on Nodes, and the Nodes filter while elsewhere.
@@ -641,6 +644,8 @@ impl KubedogApp {
             shot_filtered: false,
             shot_opened: false,
             ns_ctx: None,
+            argo_ns: None,
+            other_ns: None,
             search: String::new(),
             filter_stash: String::new(),
             node_filter: String::new(),
@@ -861,6 +866,17 @@ impl KubedogApp {
                 self.ns_filter = None;
                 self.ns_multi = set;
             }
+        }
+    }
+
+    /// Put a kept namespace choice back; a cluster no longer open is dropped from it.
+    fn set_ns_pick(&mut self, p: NsPick) {
+        self.ns_ctx = p.ctx.filter(|c| self.active.len() > 1 && self.active.contains(c));
+        if p.multi.len() > 1 {
+            self.set_ns_choice(p.multi);
+        } else {
+            self.ns_multi.clear();
+            self.ns_filter = p.ns;
         }
     }
 
@@ -2735,6 +2751,47 @@ pub(crate) struct Session {
     ns_ctx: Option<String>,
     zoom: f32,
     collapsed: Vec<String>,
+    argo_ns: Option<NsPick>,
+    other_ns: Option<NsPick>,
+}
+
+/// A choice in the namespace menu: one namespace, several, and with several clusters open, which one.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(crate) struct NsPick {
+    ns: Option<String>,
+    multi: Vec<String>,
+    ctx: Option<String>,
+}
+
+impl NsPick {
+    fn from_json(v: &Value) -> Option<NsPick> {
+        v.is_object().then(|| NsPick {
+            ns: v["ns"].as_str().map(String::from),
+            multi: v["multi"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+            ctx: v["ctx"].as_str().map(String::from),
+        })
+    }
+
+    fn to_json(p: &Option<NsPick>) -> Value {
+        p.as_ref().map(|p| serde_json::json!({"ns": p.ns, "multi": p.multi, "ctx": p.ctx})).unwrap_or(Value::Null)
+    }
+}
+
+/// The Argo CD page keeps a namespace of its own (where the applications usually are): going there, the
+/// choice of the other pages is put aside and the Argo CD one comes back; leaving, the other way round.
+/// Returns the choice to put in place, if one was kept.
+fn swap_ns(to_argo: bool, cur: NsPick, argo: &mut Option<NsPick>, other: &mut Option<NsPick>) -> Option<NsPick> {
+    if to_argo {
+        *other = Some(cur);
+        argo.clone()
+    } else {
+        *argo = Some(cur);
+        other.clone()
+    }
+}
+
+fn is_argo(v: View) -> bool {
+    matches!(v, View::Op(i) if powers::OPS.get(i as usize).map(|o| o.id) == Some("argo"))
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -2883,6 +2940,8 @@ fn prefs_from_json(v: &Value) -> Prefs {
             ns_ctx: v["session"]["ns_ctx"].as_str().map(String::from),
             zoom: v["session"]["zoom"].as_f64().map(|z| (z as f32).clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1])).unwrap_or(1.0),
             collapsed: v["session"]["collapsed"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+            argo_ns: NsPick::from_json(&v["session"]["argo_ns"]),
+            other_ns: NsPick::from_json(&v["session"]["other_ns"]),
         },
         first_page: v["first_page"].as_str().filter(|x| FIRST_PAGES.iter().any(|f| f.0 == *x)).map(String::from).unwrap_or(d.first_page.clone()),
         refresh_secs: v["refresh_secs"].as_u64().filter(|x| REFRESH_CHOICES.contains(x)).unwrap_or(d.refresh_secs),
@@ -3016,6 +3075,8 @@ fn prefs_to_json(p: &Prefs) -> Value {
             "ns_ctx": p.session.ns_ctx,
             "zoom": p.session.zoom,
             "collapsed": p.session.collapsed,
+            "argo_ns": NsPick::to_json(&p.session.argo_ns),
+            "other_ns": NsPick::to_json(&p.session.other_ns),
         },
         "first_page": p.first_page,
         "refresh_secs": p.refresh_secs,
@@ -3740,6 +3801,8 @@ impl KubedogApp {
             ns_ctx: self.ns_ctx.clone(),
             zoom: (ctx.zoom_factor() * 100.0).round() / 100.0,
             collapsed,
+            argo_ns: self.argo_ns.clone(),
+            other_ns: self.other_ns.clone(),
         };
         if now != self.prefs.session {
             self.prefs.session = now;
@@ -3851,6 +3914,8 @@ impl KubedogApp {
             if s.ns_multi.len() > 1 {
                 self.set_ns_choice(s.ns_multi);
             }
+            self.argo_ns = s.argo_ns;
+            self.other_ns = s.other_ns;
         }
         self.session_restored = true;
         self.back.clear();
@@ -4088,6 +4153,12 @@ impl KubedogApp {
         // Coming back to shells, none has the keyboard until one is clicked.
         if let Some(s) = self.split.as_mut() {
             s.focus = None;
+        }
+        if is_argo(self.view) != is_argo(nav.view) {
+            let cur = NsPick { ns: self.ns_filter.clone(), multi: self.ns_multi.clone(), ctx: self.ns_ctx.clone() };
+            if let Some(p) = swap_ns(is_argo(nav.view), cur, &mut self.argo_ns, &mut self.other_ns) {
+                self.set_ns_pick(p);
+            }
         }
         self.view = nav.view;
         match nav.selected {
@@ -8465,7 +8536,7 @@ mod tests {
         p.grafana.insert("c".into(), grafana::Conf { url: "https://g.example".into(), user: "me".into(), uid: "x".into(), ..Default::default() });
         p.font = "plex".into();
         p.text_size = 18;
-        p.session = Session { view: "Deployments".into(), ns: None, ns_multi: vec!["a".into(), "b".into()], ns_ctx: None, zoom: 1.2, collapsed: vec!["Helm".into()] };
+        p.session = Session { view: "Deployments".into(), ns: None, ns_multi: vec!["a".into(), "b".into()], ns_ctx: None, zoom: 1.2, collapsed: vec!["Helm".into()], argo_ns: Some(NsPick { ns: Some("argocd".into()), multi: vec![], ctx: Some("x".into()) }), other_ns: None };
         p.hide_empty_columns = true;
         let back = prefs_from_json(&prefs_to_json(&p));
         assert_eq!(back.startup, "reconnect");
@@ -8585,5 +8656,20 @@ mod tests {
             assert_eq!(super::b64_decode(&e).unwrap(), s.as_bytes(), "{s}");
         }
         assert_eq!(super::b64_encode(b"hello"), "aGVsbG8=");
+    }
+
+    #[test]
+    fn argo_keeps_its_own_namespace() {
+        use super::*;
+        let pick = |n: &str| NsPick { ns: Some(n.into()), ..Default::default() };
+        let (mut argo, mut other) = (None, None);
+        // First time on Argo CD: nothing kept yet, so the namespace stays as it was.
+        assert_eq!(swap_ns(true, pick("shop"), &mut argo, &mut other), None);
+        // Picked argocd there, then back to Pods: shop comes back.
+        assert_eq!(swap_ns(false, pick("argocd"), &mut argo, &mut other), Some(pick("shop")));
+        // Pods changed to web; going to Argo CD again brings argocd, and leaving brings web.
+        assert_eq!(swap_ns(true, pick("web"), &mut argo, &mut other), Some(pick("argocd")));
+        assert_eq!(swap_ns(false, pick("argocd"), &mut argo, &mut other), Some(pick("web")));
+        assert!(is_argo(View::Op(powers::op_index("argo").unwrap())) && !is_argo(View::Resource(Kind::Pods)));
     }
 }

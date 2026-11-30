@@ -400,7 +400,10 @@ The short version is in the [README](../README.md). This is the whole list.
 - Elasticsearch and Pulsar are read with the login in their own secret, after you allow it per
   cluster. The login is read again for every refresh, passed to curl over a pipe, never shown or
   saved, and only used for GET requests through a short-lived port forward.
-- **Namespaces:** tick several in the namespace menu to see them together (with a search box).
+- **Namespaces:** tick several in the namespace menu to see them together (with a search box). The Argo CD
+  page keeps a namespace of its own (where the applications usually are, such as `argocd`): going there brings
+  back the one last chosen there, and leaving brings back the one the other pages had. Both are kept when
+  Kubedog closes.
 - **Search (⌘K):** pages and every object read so far, across clusters. Secrets are found once the
   Secrets page has been opened: search doesn't read them by itself.
 - **References, labels and annotations** in one table of three columns on every Overview: what an object
