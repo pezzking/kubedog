@@ -42,10 +42,14 @@ pub(super) fn rules(o: &Value) -> Vec<Rule> {
 }
 
 /// A service behind an ingress: whether it exists and how many of its pods are ready, as far as that's known.
-pub(super) type Backend = (String, Option<bool>, Option<(usize, usize)>);
+/// The last says it's an ExternalName service: a name elsewhere, with no pods of its own.
+pub(super) type Backend = (String, Option<bool>, Option<(usize, usize)>, bool);
 
 /// One service's state in words. Not known is said, never shown as fine.
 pub(super) fn backend_words(b: &Backend) -> (Tone, String) {
+    if b.3 {
+        return (Tone::Normal, "an external name, no pods of its own".into());
+    }
     match (b.1, b.2) {
         (Some(false), _) => (Tone::Danger, format!("service {} not found", b.0)),
         (_, Some((0, 0))) => (Tone::Warning, "no pods".into()),
@@ -59,7 +63,7 @@ fn rank(t: Tone) -> u8 {
     match t {
         Tone::Danger => 3,
         Tone::Warning => 2,
-        Tone::Success => 0,
+        Tone::Success | Tone::Normal => 0,
         _ => 1,
     }
 }
@@ -75,11 +79,11 @@ pub(super) fn backends_words(l: &[Backend]) -> (Tone, String) {
         many_ => {
             let worst = many_.iter().max_by_key(|b| rank(backend_words(b).0)).unwrap();
             let (t, w) = backend_words(worst);
-            if t == Tone::Success {
+            if rank(t) == 0 {
                 let (r, n) = many_.iter().filter_map(|b| b.2).fold((0, 0), |a, x| (a.0 + x.0, a.1 + x.1));
                 return (Tone::Success, format!("{r} of {n} pods ready, {} services", many_.len()));
             }
-            let others = many_.iter().filter(|b| rank(backend_words(b).0) > 0).count() - 1;
+            let others = many_.iter().filter(|b| rank(backend_words(b).0) > 0).count().saturating_sub(1);
             let named = if w.starts_with("service ") { w } else { format!("{}: {w}", worst.0) };
             (t, if others > 0 { format!("{named} (and {others} more)") } else { named })
         }
@@ -131,8 +135,11 @@ pub(super) fn answers_words(l: &[&Done], now: i64) -> (Tone, String) {
     }
 }
 
+/// The hosts as they were worked out last, and from what (the lists' versions, the filter, the namespaces).
+pub(super) type Kept = Option<(String, std::rc::Rc<Vec<Host>>)>;
+
 /// A host with everything that leads to it, over all ingresses of a cluster.
-struct Host {
+pub(super) struct Host {
     ctx: String,
     host: String,
     tls: bool,
@@ -142,7 +149,7 @@ struct Host {
     targets: Vec<Target>,
 }
 
-struct Way {
+pub(super) struct Way {
     ns: String,
     ingress: String,
     rule: Rule,
@@ -176,18 +183,39 @@ impl KubedogApp {
     }
 
     fn ingress_backend(&self, ctx: &str, ns: &str, service: &str) -> Backend {
-        let exists = self.refs(ctx, Kind::Services, ns).map(|l| l.iter().any(|s| name_of(s) == service));
-        (service.to_string(), exists, self.service_ready(ctx, ns, service))
+        let svc = self.refs(ctx, Kind::Services, ns).map(|l| l.into_iter().find(|s| name_of(s) == service));
+        if svc.flatten().is_some_and(|s| s["spec"]["type"] == "ExternalName") {
+            return (service.to_string(), Some(true), None, true);
+        }
+        (service.to_string(), svc.map(|s| s.is_some()), self.service_ready(ctx, ns, service), false)
+    }
+
+    /// Why what's behind an ingress isn't known: still being read, refused, or failed. Never shown as fine.
+    pub(super) fn ingress_unknown(&self, ctx: &str) -> String {
+        self.missing(ctx, Kind::Services).or_else(|| self.missing(ctx, Kind::EndpointSlices)).unwrap_or_else(|| "not known".into())
+    }
+
+    /// "not known" with its reason in its place.
+    fn ingress_why(&self, ctx: &str, state: (Tone, String)) -> (Tone, String) {
+        if state.0 == Tone::Muted && state.1.contains("not known") { (state.0, state.1.replace("not known", &self.ingress_unknown(ctx))) } else { state }
     }
 
     /// What answers behind an ingress, in one line.
     pub(super) fn ingress_backends(&self, ctx: &str, o: &Value) -> (Tone, String) {
-        let l: Vec<Backend> = rules(o).iter().map(|r| self.ingress_backend(ctx, ns_of(o), &r.service)).collect();
-        backends_words(&l)
+        let mut seen: Vec<Backend> = vec![];
+        for r in rules(o) {
+            if !seen.iter().any(|b| b.0 == r.service) {
+                seen.push(self.ingress_backend(ctx, ns_of(o), &r.service));
+            }
+        }
+        self.ingress_why(ctx, backends_words(&seen))
     }
 
     /// Asks the addresses from this computer. Only from a click.
     pub(super) fn ingress_check(&mut self, l: Vec<Target>) {
+        if self.screenshot.is_some() || self.demo {
+            return;
+        }
         let now = kube::now_secs();
         for t in &l {
             self.ingress_asked.insert(t.label(), now);
@@ -256,14 +284,29 @@ impl KubedogApp {
         ui.add_space(6.0);
     }
 
+    /// The hosts, worked out again only when a list, the filter or the namespaces changed.
+    fn ingress_hosts_kept(&mut self) -> std::rc::Rc<Vec<Host>> {
+        let gens: Vec<u64> = self.active.iter().flat_map(|c| [Kind::Ingresses, Kind::Services, Kind::EndpointSlices, Kind::Pods].map(|k| self.lists.get(&Self::list_key(c, k)).map(|l| l.gen + l.fetched.is_some() as u64 * 7 + l.error.is_some() as u64 * 13).unwrap_or(0))).collect();
+        let key = format!("{}|{:?}|{:?}|{:?}|{:?}|{gens:?}", self.search, self.ns_filter, self.ns_multi, self.ns_ctx, self.active);
+        match &self.ingress_kept {
+            Some((k, v)) if *k == key => v.clone(),
+            _ => {
+                let v = std::rc::Rc::new(self.ingress_hosts());
+                self.ingress_kept = Some((key, v.clone()));
+                v
+            }
+        }
+    }
+
     fn ingress_hosts(&self) -> Vec<Host> {
         let q = self.search.to_lowercase();
         let mut out: Vec<Host> = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             let Some(list) = self.lists.get(&Self::list_key(c, Kind::Ingresses)) else { continue };
             let from = out.len();
+            // Each service once: many rules lead to the same one.
+            let mut states: HashMap<(String, String), (Tone, String)> = HashMap::new();
             for o in list.items.iter().filter(|o| self.ns_ok(ns_of(o))) {
-                let tg = targets(o);
                 let addr = o["status"]["loadBalancer"]["ingress"].as_array().into_iter().flatten().filter_map(|a| a["ip"].as_str().or(a["hostname"].as_str())).collect::<Vec<_>>().join(", ");
                 let class = o["spec"]["ingressClassName"].as_str().unwrap_or("");
                 let at = [addr.as_str(), class].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
@@ -271,20 +314,29 @@ impl KubedogApp {
                     let i = match out[from..].iter().position(|h| h.host == r.host) {
                         Some(i) => from + i,
                         None => {
-                            out.push(Host { ctx: c.clone(), host: r.host.clone(), tls: r.tls, at: at.clone(), ways: vec![], targets: tg.iter().filter(|t| t.host == r.host.to_lowercase()).cloned().collect() });
+                            out.push(Host { ctx: c.clone(), host: r.host.clone(), tls: r.tls, at: at.clone(), ways: vec![], targets: vec![] });
                             out.len() - 1
                         }
                     };
-                    let state = backend_words(&self.ingress_backend(c, ns_of(o), &r.service));
+                    let state = states.entry((ns_of(o).to_string(), r.service.clone())).or_insert_with(|| self.ingress_why(c, backend_words(&self.ingress_backend(c, ns_of(o), &r.service)))).clone();
                     out[i].tls |= r.tls;
                     out[i].ways.push(Way { ns: ns_of(o).to_string(), ingress: name_of(o).to_string(), rule: r, state, twins: vec![] });
                 }
             }
         }
         for h in &mut out {
-            let keys: Vec<(String, String, String)> = h.ways.iter().map(|w| (w.ns.clone(), w.ingress.clone(), w.rule.path.clone())).collect();
-            for (w, t) in h.ways.iter_mut().zip(twins(&keys)) {
-                w.twins = t;
+            // A rule for every host isn't one address: nothing clashes there.
+            if !h.host.is_empty() {
+                let keys: Vec<(String, String, String)> = h.ways.iter().map(|w| (w.ns.clone(), w.ingress.clone(), w.rule.path.clone())).collect();
+                for (w, t) in h.ways.iter_mut().zip(twins(&keys)) {
+                    w.twins = t;
+                }
+            }
+            // What's asked is what the heading says: the same http or https, at the first path that can be asked.
+            if resources::plain_host(&h.host) {
+                if let (Ok(t), Some(w)) = (nettest::read_target(&format!("{}://{}", if h.tls { "https" } else { "http" }, h.host)), h.ways.first()) {
+                    h.targets = vec![Target { path: nettest::good_path(&w.rule.path), of: format!("Ingress {}/{}", w.ns, w.ingress), ..t }];
+                }
             }
             h.ways.sort_by(|a, b| (&a.rule.path, &a.ns, &a.ingress).cmp(&(&b.rule.path, &b.ns, &b.ingress)));
         }
@@ -296,15 +348,16 @@ impl KubedogApp {
 
     /// Every host once: its address, what leads to it and what answers there.
     pub(super) fn ingress_hosts_page(&mut self, ui: &mut Ui) {
-        let hosts = self.ingress_hosts();
+        let hosts = self.ingress_hosts_kept();
         let many_ctx = self.active.len() > 1;
         let mut open: Option<Selected> = None;
         let mut ask: Vec<Target> = vec![];
         let twice = hosts.iter().filter(|h| h.ways.iter().any(|w| !w.twins.is_empty())).count();
-        let unknown = hosts.iter().any(|h| h.ways.iter().any(|w| w.state.0 == Tone::Muted));
+        // Not read yet, or refused, is said: never "none".
+        let none = self.active.iter().filter(|c| self.ctx_shown(c)).find_map(|c| self.missing(c, Kind::Ingresses)).unwrap_or_else(|| "No hosts, in the namespaces that are shown.".into());
         self.page_scroll().show(ui, |ui| {
             if hosts.is_empty() {
-                said(ui, "No hosts, in the namespaces that are shown.", TEXT_SUBTLE());
+                said(ui, &none, TEXT_SUBTLE());
                 return;
             }
             ui.horizontal_wrapped(|ui| {
@@ -320,11 +373,8 @@ impl KubedogApp {
             if twice > 0 {
                 said(ui, "The same host and path in two ingresses: which one answers depends on the controller.", TEXT_MUTED());
             }
-            if unknown {
-                said(ui, "Where it says \"not known\", the services or endpoints of that namespace couldn't be read.", TEXT_MUTED());
-            }
             ui.add_space(8.0);
-            for h in &hosts {
+            for h in hosts.iter() {
                 card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let scheme = if h.tls { "https" } else { "http" };
@@ -420,7 +470,12 @@ mod tests {
 
     #[test]
     fn backends_in_words() {
-        let b = |n: &str, e: Option<bool>, r: Option<(usize, usize)>| -> Backend { (n.to_string(), e, r) };
+        let b = |n: &str, e: Option<bool>, r: Option<(usize, usize)>| -> Backend { (n.to_string(), e, r, false) };
+        // An ExternalName service has no pods and that's as it should be: said, not warned about.
+        let ext: Backend = ("mail".into(), Some(true), None, true);
+        assert_eq!(backends_words(&[ext.clone()]), (Tone::Normal, "an external name, no pods of its own".into()));
+        assert_eq!(backends_words(&[ext.clone(), b("web", Some(true), Some((2, 2)))]).1, "2 of 2 pods ready, 2 services");
+        assert_eq!(backends_words(&[ext, b("web", Some(true), Some((0, 2)))]), (Tone::Danger, "web: 0 of 2 pods ready".into()));
         assert_eq!(backends_words(&[]), (Tone::Muted, "-".into()));
         assert_eq!(backends_words(&[b("web", Some(true), Some((3, 3)))]), (Tone::Success, "3 of 3 pods ready".into()));
         assert_eq!(backends_words(&[b("web", Some(true), Some((1, 2)))]), (Tone::Warning, "1 of 2 pods ready".into()));

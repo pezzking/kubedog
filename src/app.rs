@@ -477,6 +477,7 @@ pub struct KubedogApp {
     pending_open: Option<Selected>,
     /// Addresses of ingresses that were asked from this computer, and when (a click each).
     ingress_asked: HashMap<String, i64>,
+    ingress_kept: ingress::Kept,
     list_cache: Option<ListCache>,
     /// The start-up choice ("reconnect") has been acted on.
     startup_done: bool,
@@ -636,6 +637,7 @@ impl KubedogApp {
             claim_stats: HashMap::new(),
             pending_open: None,
             ingress_asked: HashMap::new(),
+            ingress_kept: None,
             list_cache: None,
             startup_done: false,
             chord: None,
@@ -2145,11 +2147,11 @@ fn base_column_width(h: &str) -> f32 {
         "CPU Capacity" | "Memory Capacity" => 120.0,
         "CPU Requests" | "CPU Limits" | "Memory Requests" | "Memory Limits" => 124.0,
         "TLS" => 180.0,
-        "Backends" => 190.0,
-        "Answer" => 170.0,
+        "Backends" => 175.0,
+        "Answer" => 150.0,
         "Controller" => 110.0,
         "Last Restart Reason" | "Operating System" | "Kernel Version" | "Container Runtime" => 160.0,
-        "Hosts" => 270.0,
+        "Hosts" => 250.0,
         "Ports" | "Claim" | "Keys" => 180.0,
         "Ready" | "Desired" | "Current" | "Restarts" => 72.0,
         _ => 96.0,
@@ -4679,6 +4681,8 @@ impl KubedogApp {
         let mut act_click: Option<(Selected, picks::Verb)> = None;
         let mut node_click: Option<(String, String)> = None;
         let mut ingress_ask: Vec<nettest::Target> = vec![];
+        // A link in a cell was clicked: the row itself isn't opened by it.
+        let mut link_click = false;
         let mut pick_row: Option<(picks::Key3, bool)> = None;
         let mut menu_do: Option<rowmenu::RowDo> = None;
         let mut menu_on: Option<picks::Key3> = None;
@@ -4933,6 +4937,7 @@ impl KubedogApp {
                                             }
                                             let tip = if n > 3 { format!("Open {url} in the browser\n\nAll hosts: {}", truncate(&c.text, 600)) } else { format!("Open {url} in the browser") };
                                             if l.on_hover_text(tip).clicked() {
+                                                link_click = true;
                                                 ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
                                             }
                                         }
@@ -4944,11 +4949,11 @@ impl KubedogApp {
                                 }
                             }
                             "Backends" if kind == Kind::Ingresses => {
-                                let (t, w) = self.ingress_of(ctx, &r.ns, &r.name).map(|o| self.ingress_backends(ctx, o)).unwrap_or((Tone::Muted, "not known".into()));
+                                let (t, w) = self.ingress_of(ctx, &r.ns, &r.name).map(|o| self.ingress_backends(ctx, o)).unwrap_or_else(|| (Tone::Muted, self.ingress_unknown(ctx)));
                                 let quiet = matches!(t, Tone::Muted);
                                 let l = ui.add(egui::Label::new(RichText::new(&w).color(if quiet { TEXT_SUBTLE() } else { tone_color(t) }).size(z(14.0))).truncate().selectable(false));
-                                if w.contains("not known") {
-                                    l.on_hover_text("The services or endpoints of this namespace couldn't be read, so it isn't known what answers.");
+                                if quiet {
+                                    l.on_hover_text("What answers behind it isn't known: that's in the services and their endpoints.");
                                 } else if l.hovered() {
                                     l.on_hover_text(format!("{w}\nFrom the services of its rules and their endpoints."));
                                 }
@@ -5015,7 +5020,7 @@ impl KubedogApp {
                             hot_now = Some(idx);
                         }
                     }
-                    if (row.response().clicked() || name_hit) && logs_click.is_none() && shell_click.is_none() && explain_click.is_none() && act_click.is_none() && node_click.is_none() {
+                    if (row.response().clicked() || name_hit) && logs_click.is_none() && shell_click.is_none() && explain_click.is_none() && act_click.is_none() && node_click.is_none() && ingress_ask.is_empty() && !link_click {
                         // ⌘ ticks it, ⇧ everything up to it, anywhere on the row; only its name opens it.
                         let m = row.response().ctx.input(|i| i.modifiers);
                         if pickable && (m.command || m.shift) {
