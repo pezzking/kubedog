@@ -43,7 +43,9 @@ pub(super) struct Found {
     pub(super) id: PgId,
     /// "Silo" or "MinIO", by its image.
     pub(super) what: &'static str,
+    /// All its pods, and those that are ready (only these are asked).
     pods: Vec<String>,
+    up: Vec<String>,
     port: u16,
     /// Where the root account's name and password are, most likely first.
     user: Vec<Src>,
@@ -56,7 +58,8 @@ fn ready(p: &Value) -> bool {
     p["status"]["conditions"].as_array().into_iter().flatten().any(|c| c["type"] == "Ready" && c["status"] == "True")
 }
 
-/// The server's container: by its image's name. Consoles, clients and operators aren't it.
+/// The server's container: by its image's name, or (an image kept under another name) by its root account and
+/// its `server` argument together. Consoles, clients and operators aren't it.
 fn server(p: &Value) -> Option<(&Value, &'static str)> {
     p["spec"]["containers"].as_array().into_iter().flatten().find_map(|c| {
         let img = c["image"].as_str().unwrap_or("").split('@').next().unwrap_or("");
@@ -64,7 +67,11 @@ fn server(p: &Value) -> Option<(&Value, &'static str)> {
         match repo.rsplit('/').next() {
             Some("silo") => Some((c, "Silo")),
             Some("minio") => Some((c, "MinIO")),
-            _ => None,
+            _ => {
+                let serves = c["command"].as_array().into_iter().flatten().chain(c["args"].as_array().into_iter().flatten()).any(|a| a == "server");
+                let root = c["env"].as_array().into_iter().flatten().any(|e| matches!(e["name"].as_str(), Some("MINIO_ROOT_USER" | "MINIO_ROOT_PASSWORD")));
+                (serves && root).then_some((c, if repo.contains("silo") { "Silo" } else { "MinIO" }))
+            }
         }
     })
 }
@@ -105,8 +112,10 @@ fn account(p: &Value, c: &Value) -> (Vec<Src>, Vec<Src>, bool) {
     }
     // A whole secret taken as environment: its keys are the variables' names.
     for s in c["envFrom"].as_array().into_iter().flatten().filter_map(|e| e["secretRef"]["name"].as_str()) {
-        user.push(Src::Secret(s.to_string(), "MINIO_ROOT_USER".into()));
-        pass.push(Src::Secret(s.to_string(), "MINIO_ROOT_PASSWORD".into()));
+        for (u, p) in [("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"), ("MINIO_ACCESS_KEY", "MINIO_SECRET_KEY")] {
+            user.push(Src::Secret(s.to_string(), u.into()));
+            pass.push(Src::Secret(s.to_string(), p.into()));
+        }
     }
     // The operator keeps them as lines of a file in a secret.
     for s in p["spec"]["volumes"].as_array().into_iter().flatten().filter_map(|v| v["secret"]["secretName"].as_str()).filter(|s| s.ends_with("-env-configuration")) {
@@ -118,7 +127,8 @@ fn account(p: &Value, c: &Value) -> (Vec<Src>, Vec<Src>, bool) {
 
 fn find(ctx: &str, pods: &[Value]) -> Vec<Found> {
     let mut out: Vec<Found> = vec![];
-    for p in pods.iter().filter(|p| p["status"]["phase"] == "Running") {
+    // A pod that isn't running yet still belongs to it: it's counted, and not asked.
+    for p in pods.iter().filter(|p| !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))) {
         let Some((c, what)) = server(p) else { continue };
         let m = &p["metadata"];
         let (ns, name) = (m["namespace"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""));
@@ -132,16 +142,21 @@ fn find(ctx: &str, pods: &[Value]) -> Vec<Found> {
             _ => on,
         };
         let id = PgId { ctx: ctx.into(), ns: ns.into(), name: cluster.into() };
+        let up: Vec<String> = if ready(p) { vec![name.into()] } else { vec![] };
         match out.iter_mut().find(|f| f.id == id) {
-            Some(f) => f.pods.push(name.into()),
+            Some(f) => {
+                f.pods.push(name.into());
+                f.up.extend(up);
+            }
             None => {
                 let (user, pass, public) = account(p, c);
-                out.push(Found { id, what, pods: vec![name.into()], port: port_of(c), user, pass, public });
+                out.push(Found { id, what, pods: vec![name.into()], up, port: port_of(c), user, pass, public });
             }
         }
     }
     for f in &mut out {
         f.pods.sort();
+        f.up.sort();
     }
     out.sort_by(|a, b| (&a.id.ns, &a.id.name).cmp(&(&b.id.ns, &b.id.name)));
     out
@@ -251,18 +266,33 @@ fn drives(node: &[Metric], pod: &str) -> Vec<Value> {
     names.iter().map(|d| serde_json::json!({ "pod": pod, "drive": d, "total": of("minio_node_drive_total_bytes", d), "free": of("minio_node_drive_free_bytes", d), "used": of("minio_node_drive_used_bytes", d), "errors": of("minio_node_drive_errors_ioerror", d).unwrap_or(0.0) + of("minio_node_drive_errors_timeout", d).unwrap_or(0.0) })).collect()
 }
 
-fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
+/// Reads it through one of its ready pods; the next one when that doesn't answer.
+fn fetch(k: &Kubectl, f: &Found, logged: bool) -> Result<String, String> {
+    let mut last = "none of its pods is ready".to_string();
+    for p in f.up.iter().take(3) {
+        match fetch_via(k, f, p, logged) {
+            Ok(t) => return Ok(t),
+            Err(e) => last = format!("{p}: {e}"),
+        }
+    }
+    Err(last)
+}
+
+/// `logged`: it's known to want a login, so its metrics aren't asked without one first (that would leave a refused
+/// request in its log at every refresh).
+fn fetch_via(k: &Kubectl, f: &Found, pod: &str, logged: bool) -> Result<String, String> {
     let id = &f.id;
-    let base = format!("http://{}:{}", f.pods[0], f.port);
-    let t = login::tunnel(k, &id.ctx, &id.ns, &format!("pod/{}", f.pods[0]), f.port)?;
+    let base = format!("http://{pod}:{}", f.port);
+    let t = login::tunnel(k, &id.ctx, &id.ns, &format!("pod/{pod}"), f.port)?;
     let paths: Vec<String> = ["/minio/health/live", "/minio/health/cluster", "/minio/health/cluster/read", "/minio/v2/metrics/cluster", "/minio/v2/metrics/bucket", "/minio/v2/metrics/node"].iter().map(|s| s.to_string()).collect();
-    let mut got = login::get(&login::Auth::None, &base, &t, &paths, None).map_err(|e| format!("{e}. If it serves HTTPS, Kubedog can't check its certificate yet"))?;
+    let first = if logged { &paths[..3] } else { &paths[..] };
+    let mut got = login::get(&login::Auth::None, &base, &t, first, None).map_err(|e| format!("{e}. If it serves HTTPS, Kubedog can't check its certificate yet"))?;
     let code = |g: &[(u16, String)], i: usize| g.get(i).map(|x| x.0).unwrap_or(0);
     let mut who = "no login".to_string();
     let mut auth = None;
     let mut locked = None;
     // Its metrics want a login: the root account signs a token for them.
-    if matches!(code(&got, 3), 401 | 403) {
+    if logged || matches!(code(&got, 3), 401 | 403) {
         match (resolve(k, id, &f.user), resolve(k, id, &f.pass)) {
             (Some((u, _)), Some((p, from))) => {
                 let tok = token(&u, &p, kube::now_secs());
@@ -276,20 +306,21 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
                     locked = Some(format!("its metrics refused the root account from {from} ({})", code(&again, 0)));
                 }
             }
-            _ => locked = Some(if f.user.is_empty() || f.pass.is_empty() { "its metrics want a login, and the pod doesn't say where its root account is kept".to_string() } else { "its metrics want a login, and the secret with its root account can't be read with your account".to_string() }),
+            _ => locked = Some(if f.user.is_empty() || f.pass.is_empty() { "its metrics want a login, and the pod doesn't say where its root account is kept".to_string() } else { "its metrics want a login, and its root account couldn't be read: your account may not read that secret, or the secret has no such key".to_string() }),
         }
     } else if code(&got, 3) != 200 {
         locked = Some(format!("its metrics answered {}", code(&got, 3)));
     }
     let text = |g: &[(u16, String)], i: usize| g.get(i).filter(|x| x.0 == 200).map(|x| metrics(&x.1)).unwrap_or_default();
     let mut out = if locked.is_none() { digest(&text(&got, 3), &text(&got, 4)) } else { serde_json::json!({}) };
-    let mut all = if locked.is_none() { drives(&text(&got, 5), &f.pods[0]) } else { vec![] };
+    let mut all = if locked.is_none() { drives(&text(&got, 5), pod) } else { vec![] };
     drop(t);
     // The other nodes' drives, each from its own pod.
     let mut errors: Vec<String> = vec![];
+    let others: Vec<&String> = f.up.iter().filter(|p| p.as_str() != pod).collect();
     if locked.is_none() {
         let more: Vec<Result<Vec<Value>, String>> = std::thread::scope(|sc| {
-            let hs: Vec<_> = f.pods.iter().skip(1).take(15).map(|p| {
+            let hs: Vec<_> = others.iter().take(15).map(|p| {
                 let auth = match &auth { Some(t) => login::Auth::Token(t.clone()), None => login::Auth::None };
                 sc.spawn(move || -> Result<Vec<Value>, String> {
                     let t = login::tunnel(k, &id.ctx, &id.ns, &format!("pod/{p}"), f.port)?;
@@ -303,7 +334,7 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
             }).collect();
             hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("failed".into()))).collect()
         });
-        for (p, r) in f.pods.iter().skip(1).zip(more) {
+        for (p, r) in others.iter().zip(more) {
             match r {
                 Ok(l) => all.extend(l),
                 Err(e) => errors.push(format!("{p}: {e}")),
@@ -316,6 +347,7 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
     out["read"] = (code(&got, 2) == 200).into();
     out["locked"] = locked.into();
     out["drive_list"] = all.into();
+    out["drives_unasked"] = others.len().saturating_sub(15).into();
     out["errors"] = errors.into();
     Ok(out.to_string())
 }
@@ -408,9 +440,7 @@ impl KubedogApp {
 
     /// (ready, all) of its pods.
     fn silo_pods(&self, f: &Found) -> (usize, usize) {
-        let pods = self.lists.get(&Self::list_key(&f.id.ctx, Kind::Pods)).map(|l| l.items.as_slice()).unwrap_or(&[]);
-        let mine: Vec<&Value> = pods.iter().filter(|p| p["metadata"]["namespace"].as_str() == Some(&f.id.ns) && f.pods.iter().any(|n| p["metadata"]["name"].as_str() == Some(n))).collect();
-        (mine.iter().filter(|p| ready(p)).count(), mine.len())
+        (f.up.len(), f.pods.len())
     }
 
     pub(super) fn refresh_silo(&mut self, force: bool) {
@@ -419,7 +449,9 @@ impl KubedogApp {
         }
         let Some(f) = self.silo_sel.clone().and_then(|id| self.silo_found(&id)) else { return };
         let key = Self::silo_key(&f.id);
-        self.serve(&key, force, move |k| fetch(k, &f));
+        // Once it's known to want a login, it isn't first asked without one again.
+        let logged = self.served.get(&key).and_then(|s| s.data.as_ref()).and_then(|d| d["who"].as_str()).map(|w| w.starts_with("its root account")).unwrap_or(false);
+        self.serve(&key, force, move |k| fetch(k, &f, logged));
     }
 
     pub(super) fn silo_ready(&self) -> bool {
@@ -547,7 +579,7 @@ impl KubedogApp {
 
 /// How full it is, what's in it and how busy it is.
 fn silo_space(ui: &mut Ui, v: &Value, hist: &[(i64, f64, f64)]) {
-    panel(ui, "Space", "what can be stored, after what's kept double for safety");
+    panel(ui, "Space", "what can be stored, after what it keeps extra to survive lost drives");
     let n = |k: &str| v[k].as_f64();
     if let (Some(total), Some(free)) = (n("total").filter(|t| *t > 0.0), n("free")) {
         let used = ((total - free) / total).clamp(0.0, 1.0);
@@ -622,6 +654,9 @@ fn silo_drives(ui: &mut Ui, v: &Value) {
         ui.label(RichText::new("Not known.").size(z(12.5)).color(TEXT_SUBTLE()));
         return;
     }
+    if let Some(n) = v["drives_unasked"].as_u64().filter(|n| *n > 0) {
+        ui.label(RichText::new(format!("{n} more pods weren't asked for theirs.")).size(z(12.0)).color(TEXT_PLACEHOLDER()));
+    }
     for d in all.iter().take(64) {
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(26.0)), Sense::hover());
         let p = ui.painter();
@@ -667,8 +702,19 @@ mod tests {
         ];
         let f = find("c", &pods);
         assert_eq!(f.iter().map(|f| (f.id.name.as_str(), f.what, f.pods.len(), f.port, f.public)).collect::<Vec<_>>(), vec![("old", "MinIO", 1, 9000, true), ("plain", "MinIO", 1, 9005, false), ("silo", "Silo", 2, 9100, false)]);
+        // A pod that isn't running or ready yet is counted, and not asked.
+        let mut waiting = pod("silo-2", "docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z", json!({}));
+        waiting["status"] = json!({"phase": "Pending"});
+        let mut all = pods.clone();
+        all.push(waiting);
+        let g = find("c", &all);
+        assert_eq!((g[2].pods.len(), g[2].up.clone()), (3, vec!["silo-0".to_string(), "silo-1".to_string()]));
+        // An image kept under another name: found by its root account and its "server" argument together.
+        let mirrored = pod("s3-0", "registry.example.com/mirror/object-store:1", json!({"args": ["server", "/data"], "env": [{"name": "MINIO_ROOT_USER", "value": "admin"}]}));
+        let client = pod("init-0", "registry.example.com/mirror/tools:1", json!({"args": ["mb", "x"], "env": [{"name": "MINIO_ROOT_USER", "value": "admin"}]}));
+        assert_eq!(find("c", &[mirrored, client]).iter().map(|f| f.id.name.as_str()).collect::<Vec<_>>(), vec!["s3"]);
         assert_eq!(f[2].pass, vec![Src::Secret("silo".into(), "rootPassword".into())]);
-        assert_eq!(f[0].user, vec![Src::Secret("old-env".into(), "MINIO_ROOT_USER".into())]);
+        assert_eq!(f[0].user, vec![Src::Secret("old-env".into(), "MINIO_ROOT_USER".into()), Src::Secret("old-env".into(), "MINIO_ACCESS_KEY".into())]);
         // A password written in the pod is used, and never printed.
         assert_eq!(format!("{:?}", f[1].pass), "[Plain(…)]");
         assert!(!format!("{:?}", f[1]).contains("made-up-password"));
