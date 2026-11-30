@@ -5,6 +5,7 @@ use crate::kube::{self, ContextInfo, Kubectl, Msg};
 use crate::logparse::{self, Level};
 
 mod clusters;
+mod ingress;
 mod settings;
 mod nodeview;
 mod podnet;
@@ -474,6 +475,8 @@ pub struct KubedogApp {
     claim_stats: HashMap<String, storage::ClaimStats>,
     /// An object a sub-page asked to open (applied after drawing).
     pending_open: Option<Selected>,
+    /// Addresses of ingresses that were asked from this computer, and when (a click each).
+    ingress_asked: HashMap<String, i64>,
     list_cache: Option<ListCache>,
     /// The start-up choice ("reconnect") has been acted on.
     startup_done: bool,
@@ -632,6 +635,7 @@ impl KubedogApp {
             certs: HashMap::new(),
             claim_stats: HashMap::new(),
             pending_open: None,
+            ingress_asked: HashMap::new(),
             list_cache: None,
             startup_done: false,
             chord: None,
@@ -1077,6 +1081,8 @@ impl KubedogApp {
                 }
                 v
             }
+            // Ingresses say what answers behind them: that's in the services and their endpoints.
+            View::Resource(Kind::Ingresses) => vec![Kind::Ingresses, Kind::Services, Kind::EndpointSlices],
             View::Resource(k) => vec![k],
             View::ClusterOverview => vec![Kind::Nodes, Kind::PersistentVolumes, Kind::Namespaces, Kind::CustomResourceDefinitions, Kind::Pods, Kind::Events, Kind::Deployments],
             View::WorkloadsOverview => vec![
@@ -2139,9 +2145,12 @@ fn base_column_width(h: &str) -> f32 {
         "CPU Capacity" | "Memory Capacity" => 120.0,
         "CPU Requests" | "CPU Limits" | "Memory Requests" | "Memory Limits" => 124.0,
         "TLS" => 180.0,
+        "Backends" => 190.0,
+        "Answer" => 170.0,
         "Controller" => 110.0,
         "Last Restart Reason" | "Operating System" | "Kernel Version" | "Container Runtime" => 160.0,
-        "Ports" | "Hosts" | "Claim" | "Keys" => 180.0,
+        "Hosts" => 270.0,
+        "Ports" | "Claim" | "Keys" => 180.0,
         "Ready" | "Desired" | "Current" | "Restarts" => 72.0,
         _ => 96.0,
     })
@@ -2649,6 +2658,8 @@ pub(crate) struct Prefs {
     columns: HashMap<String, Vec<String>>,
     /// Leave out columns that are empty ("-") in every row on screen.
     hide_empty_columns: bool,
+    /// Ingresses grouped by host instead of the list.
+    ingress_by_host: bool,
     /// Per list: every column in its order, hidden ones included. Missing = the standard order.
     column_order: HashMap<String, Vec<String>>,
     /// Per context: the only namespaces Kubedog reads (for accounts that can't see the whole
@@ -2747,6 +2758,7 @@ impl Default for Prefs {
             groups: vec![],
             columns: HashMap::new(),
             hide_empty_columns: false,
+            ingress_by_host: false,
             column_order: HashMap::new(),
             ctx_namespaces: HashMap::new(),
             rights: Value::Null,
@@ -2882,6 +2894,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
             })
             .unwrap_or_default(),
         hide_empty_columns: v["hide_empty_columns"].as_bool().unwrap_or(false),
+        ingress_by_host: v["ingress_by_host"].as_bool().unwrap_or(false),
         theme: crate::theme::read_look(v["theme"].as_str(), v["accent"].as_str()).0,
         logins: strs("logins"),
         netlab: nethelp::Prefs::from_json(&v["netlab"]),
@@ -2984,6 +2997,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "columns": p.columns,
         "column_order": p.column_order,
         "hide_empty_columns": p.hide_empty_columns,
+        "ingress_by_host": p.ingress_by_host,
         "ctx_namespaces": p.ctx_namespaces,
         "rights": p.rights,
         "theme": p.theme,
@@ -4530,7 +4544,7 @@ impl KubedogApp {
         if self.prefs.hide_empty_columns && !cache.rows.is_empty() {
             layout.retain(|c| {
                 columns::is_fixed(c)
-                    || matches!(*c, "CPU Usage" | "Memory Usage" | "Usage")
+                    || matches!(*c, "CPU Usage" | "Memory Usage" | "Usage" | "Backends" | "Answer")
                     || all_cols.iter().position(|x| x == c).map(|ci| cache.rows.iter().any(|(_, r)| r.cells.get(ci).map(|c| !c.text.is_empty() && c.text != "-").unwrap_or(false))).unwrap_or(false)
             });
         }
@@ -4631,6 +4645,14 @@ impl KubedogApp {
             ui.add_space(12.0);
         }
 
+        if kind == Kind::Ingresses {
+            self.ingress_switch(ui);
+            if self.prefs.ingress_by_host {
+                self.list_cache = Some(cache);
+                self.ingress_hosts_page(ui);
+                return;
+            }
+        }
         if cache.rows.is_empty() {
             self.list_cache = Some(cache);
             ui.add_space(40.0);
@@ -4656,6 +4678,7 @@ impl KubedogApp {
         let mut explain_click: Option<Selected> = None;
         let mut act_click: Option<(Selected, picks::Verb)> = None;
         let mut node_click: Option<(String, String)> = None;
+        let mut ingress_ask: Vec<nettest::Target> = vec![];
         let mut pick_row: Option<(picks::Key3, bool)> = None;
         let mut menu_do: Option<rowmenu::RowDo> = None;
         let mut menu_on: Option<picks::Key3> = None;
@@ -4920,6 +4943,20 @@ impl KubedogApp {
                                     }
                                 }
                             }
+                            "Backends" if kind == Kind::Ingresses => {
+                                let (t, w) = self.ingress_of(ctx, &r.ns, &r.name).map(|o| self.ingress_backends(ctx, o)).unwrap_or((Tone::Muted, "not known".into()));
+                                let quiet = matches!(t, Tone::Muted);
+                                let l = ui.add(egui::Label::new(RichText::new(&w).color(if quiet { TEXT_SUBTLE() } else { tone_color(t) }).size(z(14.0))).truncate().selectable(false));
+                                if w.contains("not known") {
+                                    l.on_hover_text("The services or endpoints of this namespace couldn't be read, so it isn't known what answers.");
+                                } else if l.hovered() {
+                                    l.on_hover_text(format!("{w}\nFrom the services of its rules and their endpoints."));
+                                }
+                            }
+                            "Answer" if kind == Kind::Ingresses => {
+                                let l = self.ingress_of(ctx, &r.ns, &r.name).map(ingress::targets).unwrap_or_default();
+                                ingress_ask.extend(self.ingress_answer_cell(ui, &l).unwrap_or_default());
+                            }
                             "Usage" => match self.claim_usage(ctx, &r.ns, &r.name) {
                                 Some(u) => {
                                     let frac = u.used / u.capacity.max(1.0);
@@ -5084,6 +5121,9 @@ impl KubedogApp {
             self.apply_column_action(kind, a);
         }
         self.list_cache = Some(cache);
+        if !ingress_ask.is_empty() {
+            self.ingress_check(ingress_ask);
+        }
         if let Some((ctx, node)) = node_click {
             self.open_node(&ctx, &node);
         } else if let Some(d) = menu_do {

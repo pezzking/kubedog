@@ -590,7 +590,7 @@ impl KubedogApp {
     // ---------- tests from this computer ----------
 
     /// Puts tests in line. Only from a click.
-    fn net_test(&mut self, l: Vec<Target>) {
+    pub(super) fn net_test(&mut self, l: Vec<Target>) {
         if self.screenshot.is_some() || self.demo || l.is_empty() {
             return;
         }

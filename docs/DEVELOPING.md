@@ -117,6 +117,7 @@ platform-specific.
 | `src/app/backup.rs` | Settings as a file: export (channels without secrets or who gets them) and import |
 | `src/app/workload.rs` | References (uses / used by) and deployment Revisions |
 | `src/app/search.rs` | The ⌘K search box |
+| `src/app/ingress.rs` | Ingresses: what answers behind each, the check of its addresses from this computer, the By host view |
 | `src/app/netmap.rs` | Service Map, ingress TLS certificate check |
 | `src/app/certs.rs` | Certificates: a small DER/X.509 reader, and how a secret shows them |
 | `src/app/storage.rs` | Storage usage per volume claim (kubelet stats) |

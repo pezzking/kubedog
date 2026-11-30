@@ -30,6 +30,13 @@ The short version is in the [README](../README.md). This is the whole list.
   - A pod's age is bright yellow while it's written in seconds and a soft, pale yellow while in minutes; from hours on it's plain.
   - An ingress's hosts are shown as addresses (`https://shop.example.com` when the ingress has a certificate for the host,
     `http://` when not); a click opens the page in your browser. A wildcard or a rule for every host is shown, not linked.
+  - **Ingresses** also say what answers behind them (**Backends**: `3 of 3 pods ready`, `service docs not found`, `no pods`,
+    or `not known` when the services or endpoints can't be read), from the lists of services and endpoints. **Check**
+    (the Answer column) asks the ingress's addresses from this computer when you click it, with the Network Lab's test:
+    the answer, how long it took and how many days the shown certificate still holds. Nothing is asked without a click.
+    **By host** (a switch above the list) shows every host once with all its paths, the service behind each and its
+    state, which ingress it's from, `no certificate` for plain HTTP, and a warning when two ingresses claim the same host
+    and path.
   - The Filter box at the top remembers the last ten filters you used (a filter counts when you leave the box
     with it, or press Enter). A click in the box lists them: a click takes one, its small x forgets it. They
     stay on this computer and aren't in the settings file.

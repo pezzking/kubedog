@@ -436,7 +436,7 @@ impl Kind {
             Jobs => &["Status", "Succeeded", "Failures", "Duration", "Age"],
             CronJobs => &["Schedule", "Active Jobs", "Last Schedule", "Suspended", "Age"],
             Services => &["Type", "Cluster IP", "External IP", "Ports", "Age"],
-            Ingresses => &["Class", "Hosts", "TLS", "Address", "Age"],
+            Ingresses => &["Class", "Hosts", "Backends", "Answer", "TLS", "Address", "Age"],
             EndpointSlices => &["Address Type", "Ports", "Endpoints", "Age"],
             NetworkPolicies => &["Pod Selector", "Age"],
             IngressClasses => &["Controller", "Default", "Age"],
@@ -721,7 +721,8 @@ impl Kind {
                 ]
             }
             Ingresses => {
-                // Shown as addresses, sorted by the hosts alone (not by http or https).
+                // Shown as addresses, sorted by the hosts alone (not by http or https). Backends and Answer are
+                // drawn by the app (from other lists, and from a check that was clicked): their cells carry nothing.
                 let links = ingress_links(o);
                 let hosts = Cell {
                     text: links.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(", "),
@@ -748,7 +749,7 @@ impl Kind {
                     })
                     .filter(|x| !x.is_empty())
                     .unwrap_or_else(|| "-".into());
-                vec![t(s(&spec["ingressClassName"])), hosts, toned(t(tls), Tone::Normal), toned(t(addr), Tone::Muted), age_cell(created)]
+                vec![t(s(&spec["ingressClassName"])), hosts, t(""), t(""), toned(t(tls), Tone::Normal), toned(t(addr), Tone::Muted), age_cell(created)]
             }
             EndpointSlices => vec![
                 t(s(&o["addressType"])),
@@ -1288,6 +1289,7 @@ mod tests {
         let cells = Kind::Ingresses.cells(&all);
         assert_eq!(cells[1].text, "https://web.example.com");
         assert_eq!(cells[1].sort, SortKey::Text("web.example.com".into()));
+        assert_eq!(cells.len(), Kind::Ingresses.columns().len());
     }
 
     #[test]
