@@ -482,6 +482,8 @@ pub struct KubedogApp {
     /// The namespace whose policies are shown as a grid, the cell that's clicked, and the grid as worked out last.
     /// The pod a volume claim's files are read through: (the claim's key, the pod, where it's mounted).
     claim_via: Option<(String, Selected, String)>,
+    /// Per claim that was opened: the size it had, whether it was seen to grow, and since when the node's figures are apart from it.
+    claim_watch: HashMap<String, (f64, bool, Option<Instant>)>,
     netpol_at: Option<(String, String)>,
     netpol_sel: Option<(String, String)>,
     netpol_kept: netpol::Kept,
@@ -646,6 +648,7 @@ impl KubedogApp {
             ingress_asked: HashMap::new(),
             ingress_kept: None,
             claim_via: None,
+            claim_watch: HashMap::new(),
             netpol_at: None,
             netpol_sel: None,
             netpol_kept: None,

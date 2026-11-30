@@ -496,7 +496,7 @@ impl KubedogApp {
                     if button(ui, if busy { "Adding up…" } else { "Folder sizes" }, false, false) {
                         measure = true;
                     }
-                }).response.on_hover_text("Adds up what's in each folder here, by running “du” in the container. It only reads, but on a big disk it can take a minute and keeps the disk busy.");
+                }).response.on_hover_text("Adds up what's in each folder here, by running “du” in the container. It only reads, but on a big disk it can take a minute and keeps the disk busy; when Kubedog stops waiting (90 seconds), it may go on in the container for a while. Other disks mounted below aren't counted.");
                 filter_box(ui, &mut self.pod.files.filter, "Filter", u(150.0));
             });
         }));

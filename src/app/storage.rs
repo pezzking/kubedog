@@ -10,34 +10,35 @@ const STORAGE_EVERY: Duration = Duration::from_secs(60);
 /// The same while a claim that was just made bigger is open and the node still reports its old size.
 const CATCHING_UP_EVERY: Duration = Duration::from_secs(15);
 
-/// A claim was made bigger and the node's figures aren't there yet: None when they agree. `waiting` says
-/// Kubernetes itself still has the file system to grow.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Behind {
-    /// The node's figures are read once a minute or so: they follow by themselves.
-    Figures,
-    /// The file system itself still has to grow (with some storage: when the pod starts again).
-    FileSystem,
-}
+/// How long a gap between a claim and what the node reports is treated as "just made bigger".
+const CATCHING_UP_FOR: Duration = Duration::from_secs(300);
 
-/// `claim` is what the claim says it has, `seen` what the node reports for its file system (both in bytes).
-pub(super) fn behind(claim_obj: &Value, seen: f64) -> Option<Behind> {
+/// Does the node report a clearly smaller file system than the claim says it has? `seen` in bytes. A file
+/// system is always somewhat smaller than its disk (more so on small ones), so only a wide gap counts.
+pub(super) fn behind(claim_obj: &Value, seen: f64) -> bool {
     let claim = resources::mem_bytes(claim_obj["status"]["capacity"]["storage"].as_str().unwrap_or(""));
-    // A file system is always a little smaller than its disk: only a clear gap counts.
-    if claim <= 0.0 || seen <= 0.0 || seen >= claim * 0.9 {
-        return None;
-    }
-    let waiting = claim_obj["status"]["conditions"].as_array().into_iter().flatten().any(|c| matches!(c["type"].as_str(), Some("FileSystemResizePending" | "NodeResizePending")) && c["status"] == "True")
-        || claim_obj["status"]["allocatedResourceStatuses"]["storage"].as_str().map(|x| x.starts_with("Node")).unwrap_or(false);
-    Some(if waiting { Behind::FileSystem } else { Behind::Figures })
+    claim > 0.0 && seen > 0.0 && seen < claim * 0.8
 }
 
-impl Behind {
+/// What's known about a gap between a claim's size and the node's figures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Late {
+    /// Kubedog saw the claim smaller earlier in this session.
+    pub grew: bool,
+    /// Noticed only minutes ago: the figures may still follow.
+    pub fresh: bool,
+}
+
+impl Late {
+    /// The heading while it's fresh.
+    pub(super) fn head(self, claim: &str, seen: f64) -> String {
+        if self.grew { format!("Made bigger to {claim}: the usage figures haven't followed yet") } else { format!("The claim is {claim}; the node still reports {}", gib(seen)) }
+    }
     pub(super) fn words(self, claim: &str, seen: f64) -> String {
-        match self {
-            Behind::Figures => format!("The claim is {claim} now, but the node still reports a file system of {}. Its figures are refreshed about once a minute, and a file system grows a little after its disk; Kubedog reads them again every 15 seconds until they agree. If it stays like this, the file system didn't grow.", gib(seen)),
-            Behind::FileSystem => format!("The claim is {claim} now, but the file system in the pod is still {}: Kubernetes says the node has yet to grow it. With some storage that happens when the pod starts again.", gib(seen)),
+        if !self.fresh {
+            return format!("The claim is {claim}, and the file system the node reports is {}. That hasn't changed for a while, so usage is counted against the file system.", gib(seen));
         }
+        format!("{} Kubernetes raises a claim's size only once the file system has grown, so the old figure is most likely just late: a node refreshes these about once a minute. Kubedog reads them again every 15 seconds for a few minutes.", if self.grew { format!("The node still reports a file system of {}.", gib(seen)) } else { format!("If the claim was just made bigger: the node still reports a file system of {}.", gib(seen)) })
     }
 }
 
@@ -76,7 +77,24 @@ impl KubedogApp {
             return;
         }
         // A claim that was just made bigger is open: its figures are looked at more often until they follow.
-        let catching_up = self.selected.clone().filter(|s| s.kind == Kind::PersistentVolumeClaims).and_then(|s| Some((self.object_of(&s)?, self.claim_usage(&s.ctx, &s.ns, &s.name)?.capacity))).map(|(o, seen)| behind(&o, seen).is_some()).unwrap_or(false);
+        let mut catching_up = false;
+        if let Some(s) = self.selected.clone().filter(|s| s.kind == Kind::PersistentVolumeClaims) {
+            if let Some(o) = self.object_of(&s) {
+                let cap = resources::mem_bytes(o["status"]["capacity"]["storage"].as_str().unwrap_or(""));
+                let gap = self.claim_usage(&s.ctx, &s.ns, &s.name).map(|u| behind(&o, u.capacity));
+                let w = self.claim_watch.entry(s.key()).or_insert((cap, false, None));
+                // Seen smaller before: it was made bigger while Kubedog looked.
+                if cap > w.0 {
+                    (w.0, w.1) = (cap, true);
+                }
+                match gap {
+                    Some(true) if w.2.is_none() => w.2 = Some(Instant::now()),
+                    Some(false) => (w.1, w.2) = (false, None),
+                    _ => {}
+                }
+                catching_up = w.2.map(|t| t.elapsed() < CATCHING_UP_FOR).unwrap_or(false);
+            }
+        }
         let every = if catching_up { CATCHING_UP_EVERY } else { STORAGE_EVERY };
         for c in self.active.clone() {
             let st = self.claim_stats.entry(c.clone()).or_default();
@@ -150,6 +168,15 @@ impl KubedogApp {
                 },
             );
         }
+    }
+
+    /// A claim whose size and the node's figures are apart: what's known about it. None when they agree.
+    pub(super) fn claim_late(&self, sel: &Selected, o: &Value, seen: f64) -> Option<Late> {
+        if !behind(o, seen) {
+            return None;
+        }
+        let w = self.claim_watch.get(&sel.key());
+        Some(Late { grew: w.map(|w| w.1).unwrap_or(false), fresh: w.and_then(|w| w.2).map(|t| t.elapsed() < CATCHING_UP_FOR).unwrap_or(true) })
     }
 
     pub(super) fn claim_usage(&self, ctx: &str, ns: &str, name: &str) -> Option<&ClaimUsage> {
@@ -281,7 +308,7 @@ impl KubedogApp {
                 });
                 kv(ui, "Used", gib(u.used));
                 kv(ui, "Free", gib(u.available));
-                let late = self.object_of(sel).and_then(|o| Some((behind(&o, u.capacity)?, o["status"]["capacity"]["storage"].as_str().unwrap_or("").to_string())));
+                let late = self.object_of(sel).filter(|o| behind(o, u.capacity)).map(|o| ((), o["status"]["capacity"]["storage"].as_str().unwrap_or("").to_string()));
                 kv(ui, if late.is_some() { "File system" } else { "Capacity" }, gib(u.capacity));
                 // Why they differ is said at the top of the page.
                 if let Some((_, claim)) = &late {
@@ -334,16 +361,18 @@ mod tests {
     #[test]
     fn a_claim_made_bigger() {
         let gi = 1024.0 * 1024.0 * 1024.0;
-        let claim = |cap: &str, extra: Value| { let mut c = json!({"status": {"capacity": {"storage": cap}}}); if let Some(m) = extra.as_object() { for (k, v) in m { c["status"][k] = v.clone(); } } c };
-        // The node still says 29.42Gi for a claim of 60Gi: its figures are behind.
-        assert_eq!(behind(&claim("60Gi", json!({})), 29.42 * gi), Some(Behind::Figures));
-        // Kubernetes says the file system has yet to grow.
-        assert_eq!(behind(&claim("60Gi", json!({"conditions": [{"type": "FileSystemResizePending", "status": "True"}]})), 29.42 * gi), Some(Behind::FileSystem));
-        assert_eq!(behind(&claim("60Gi", json!({"allocatedResourceStatuses": {"storage": "NodeResizePending"}})), 29.42 * gi), Some(Behind::FileSystem));
-        // A file system is a little smaller than its disk: that's not behind. Nothing known isn't either.
-        assert_eq!(behind(&claim("60Gi", json!({})), 58.8 * gi), None);
-        assert_eq!(behind(&claim("", json!({})), 29.0 * gi), None);
-        assert_eq!(behind(&claim("60Gi", json!({})), 0.0), None);
-        assert!(Behind::Figures.words("60Gi", 29.42 * gi).contains("29.4"));
+        let claim = |cap: &str| json!({"status": {"capacity": {"storage": cap}}});
+        // The node still says 29.42Gi for a claim of 60Gi.
+        assert!(behind(&claim("60Gi"), 29.42 * gi));
+        // A file system is smaller than its disk, small ones by more: that's not a gap. Nothing known isn't either.
+        assert!(!behind(&claim("60Gi"), 58.8 * gi));
+        assert!(!behind(&claim("500Mi"), 0.84 * 500.0 * 1024.0 * 1024.0));
+        assert!(!behind(&claim(""), 29.0 * gi) && !behind(&claim("60Gi"), 0.0));
+        // "Made bigger" is only said when it was seen to grow; old gaps are stated without a guess.
+        let seen = Late { grew: true, fresh: true };
+        assert_eq!(seen.head("60Gi", 29.42 * gi), "Made bigger to 60Gi: the usage figures haven't followed yet");
+        assert!(Late { grew: false, fresh: true }.head("60Gi", 29.42 * gi).starts_with("The claim is 60Gi; the node still reports 29.4"));
+        assert!(Late { grew: false, fresh: true }.words("60Gi", 29.42 * gi).starts_with("If the claim was just made bigger"));
+        assert!(Late { grew: true, fresh: false }.words("60Gi", 29.42 * gi).contains("hasn't changed for a while"));
     }
 }

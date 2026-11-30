@@ -516,20 +516,14 @@ impl KubedogApp {
                     } else if share >= 0.75 && tone == Tone::Success {
                         (tone, head) = (Tone::Warning, "Filling up".into());
                     }
-                    // Just made bigger: the node's figures are of the old size, so "nearly full" may be over.
+                    // The claim says more than the node reports: for a few minutes that's most likely figures that
+                    // are late (after it was made bigger), so "nearly full" isn't said; after that it's only noted.
                     let cap = s(&st["capacity"]["storage"]);
-                    match storage::behind(o, x.capacity) {
-                        Some(b @ storage::Behind::Figures) => {
-                            (tone, head) = (Tone::Warning, format!("Made bigger to {cap}: the usage figures haven't followed yet"));
-                            notes.push(b.words(&cap, x.capacity));
+                    if let Some(l) = self.claim_late(sel, o, x.capacity) {
+                        if l.fresh {
+                            (tone, head) = (Tone::Warning, l.head(&cap, x.capacity));
                         }
-                        Some(b) => {
-                            if tone != Tone::Danger {
-                                (tone, head) = (Tone::Warning, format!("Made bigger to {cap}: the file system has yet to grow"));
-                            }
-                            notes.push(b.words(&cap, x.capacity));
-                        }
-                        None => {}
+                        notes.push(l.words(&cap, x.capacity));
                     }
                 }
                 f.push(Fact::new("Capacity", s(&st["capacity"]["storage"])));
