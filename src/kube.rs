@@ -236,6 +236,35 @@ pub fn child_path() -> String {
     parts.join(&LIST_SEP.to_string())
 }
 
+/// Where kubectl is told to keep its cache when it should keep none: a path that can't be made a folder.
+static NO_CACHE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// kubectl keeps what a cluster offers (a few hundred small files per cluster, written again every few hours) in
+/// `~/.kube/cache`. With a place where no folder can be made it asks the cluster each time and writes nothing.
+pub fn set_no_cache(dir: Option<String>) {
+    if let Ok(mut d) = NO_CACHE.write() {
+        *d = dir;
+    }
+}
+
+fn no_cache() -> Option<String> {
+    NO_CACHE.read().ok().and_then(|d| d.clone())
+}
+
+/// The arguments with `--cache-dir`: before everything when options come first, else right after the first word
+/// (a plugin is only found when its name comes first; it takes the same option).
+pub fn without_cache(args: &[String], dir: &str) -> Vec<String> {
+    // Only kubectl's own arguments count: what follows "--" is for the container.
+    if args.iter().take_while(|a| *a != "--").any(|a| a == "--cache-dir" || a.starts_with("--cache-dir=")) {
+        return args.to_vec();
+    }
+    let at = if args.first().map(|a| a.starts_with('-')).unwrap_or(true) { 0 } else { 1 };
+    let mut v = args[..at.min(args.len())].to_vec();
+    v.extend(["--cache-dir".to_string(), dir.to_string()]);
+    v.extend_from_slice(&args[at.min(args.len())..]);
+    v
+}
+
 impl Kubectl {
     pub fn detect() -> Self {
         // Tests never start the computer's own kubectl, helm or plugin (it would read the real kubeconfig, and a
@@ -270,7 +299,10 @@ impl Kubectl {
         }
         let bin = self.bin.as_ref()?;
         let mut c = Command::new(bin);
-        c.args(args);
+        match no_cache() {
+            Some(dir) => c.args(without_cache(args, &dir)),
+            None => c.args(args),
+        };
         self.prepare(&mut c);
         Some(c)
     }
@@ -607,6 +639,18 @@ pub fn age_secs(ts: &str) -> i64 {
 
 #[cfg(test)]
 mod wsl_tests {
+    #[test]
+    fn no_cache_folder() {
+        let a = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        // Options first: before everything. A word first (a plugin, a subcommand): right after it.
+        assert_eq!(super::without_cache(&a(&["--context", "shop", "get", "pods"]), "/x/y"), a(&["--cache-dir", "/x/y", "--context", "shop", "get", "pods"]));
+        assert_eq!(super::without_cache(&a(&["cnpg", "status", "db", "--context", "shop"]), "/x/y"), a(&["cnpg", "--cache-dir", "/x/y", "status", "db", "--context", "shop"]));
+        // What follows "--" belongs to the container and is never touched.
+        assert_eq!(super::without_cache(&a(&["--context", "shop", "exec", "web-1", "--", "ls", "--cache-dir"]), "/x/y")[..2], a(&["--cache-dir", "/x/y"])[..]);
+        assert_eq!(super::without_cache(&a(&["--cache-dir=/mine", "get", "pods"]), "/x/y"), a(&["--cache-dir=/mine", "get", "pods"]));
+        assert_eq!(super::without_cache(&[], "/x/y"), a(&["--cache-dir", "/x/y"]));
+    }
+
     use super::*;
 
     #[test]

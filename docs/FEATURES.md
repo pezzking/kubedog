@@ -316,6 +316,10 @@ The short version is in the [README](../README.md). This is the whole list.
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
   off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
   Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
+- **kubectl without a cache** (Settings > About): kubectl remembers what each cluster offers in a few hundred small
+  files under `.kube/cache` in your home folder and writes them again every few hours, which a strict security agent
+  can take for something else. With the switch on, the kubectl that Kubedog starts writes none and asks the cluster
+  each time (a little slower, more so on older clusters). kubectl in a terminal, and Helm, are left as they are.
 - **Air-gapped** (Settings > About): a switch that makes Kubedog never ask the internet by itself: it doesn't
   look for a new version. Kubedog switches it on by itself after three looks, a day apart, in which
   github.com couldn't be reached, and says so there; **Look now** tries once more, and an answer switches it off again. An installation can fix it

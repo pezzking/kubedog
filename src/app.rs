@@ -753,6 +753,7 @@ impl KubedogApp {
             }
         }
         set_ctx_look(&app.prefs);
+        set_kubectl_cache(&app.prefs);
         // The theme: saved choice, or KUBEDOG_SHOT_THEME for a screenshot.
         if app.screenshot.is_some() {
             let var = |k: &str| std::env::var(k).ok();
@@ -2637,6 +2638,8 @@ pub(crate) struct Prefs {
     update_fails: u32,
     /// Kubedog itself asks the internet for nothing.
     airgapped: bool,
+    /// kubectl, as Kubedog starts it, keeps no cache on this computer.
+    kubectl_no_cache: bool,
     /// It was switched on by Kubedog, after days without an answer; an answer switches it off again.
     airgapped_auto: bool,
     /// Kubeconfig files Kubedog reads, in order (first one wins on a name clash).
@@ -2763,6 +2766,7 @@ impl Default for Prefs {
             update_tried: 0,
             update_fails: 0,
             airgapped: false,
+            kubectl_no_cache: false,
             airgapped_auto: false,
             kubeconfigs: vec![],
             hidden_contexts: vec![],
@@ -2842,6 +2846,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         update_tried: v["update_tried"].as_i64().unwrap_or(0),
         update_fails: v["update_fails"].as_u64().unwrap_or(0).min(1000) as u32,
         airgapped: v["airgapped"].as_bool().unwrap_or(false),
+        kubectl_no_cache: v["kubectl_no_cache"].as_bool().unwrap_or(false),
         airgapped_auto: v["airgapped"].as_bool().unwrap_or(false) && v["airgapped_auto"].as_bool().unwrap_or(false),
         kubeconfigs: v["kubeconfigs"]
             .as_array()
@@ -2992,6 +2997,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "update_tried": p.update_tried,
         "update_fails": p.update_fails,
         "airgapped": p.airgapped,
+        "kubectl_no_cache": p.kubectl_no_cache,
         "airgapped_auto": p.airgapped_auto,
         "kubeconfigs": p.kubeconfigs.iter().map(|f| serde_json::json!({"path": f.path, "enabled": f.enabled, "managed": f.managed})).collect::<Vec<_>>(),
         "hidden_contexts": p.hidden_contexts,
@@ -3064,6 +3070,19 @@ const CTX_PALETTE: [Color32; 8] = [
 thread_local! {
     /// Display names and colours picked in Settings (the window's thread only).
     static CTX_LOOK: std::cell::RefCell<(HashMap<String, String>, HashMap<String, usize>)> = Default::default();
+}
+
+/// Tells kubectl where (not) to keep its cache, from the setting. The place is under a plain file in Kubedog's own
+/// folder, so no folder can be made there; the file itself is one empty file, made once.
+fn set_kubectl_cache(p: &Prefs) {
+    let dir = p.kubectl_no_cache.then(|| prefs_path().and_then(|f| f.parent().map(|d| d.join("no-kubectl-cache")))).flatten().and_then(|f| {
+        if !f.is_file() {
+            let _ = std::fs::create_dir_all(f.parent()?);
+            std::fs::write(&f, "").ok()?;
+        }
+        Some(f.join("x").to_string_lossy().to_string())
+    });
+    crate::kube::set_no_cache(dir);
 }
 
 fn set_ctx_look(p: &Prefs) {
@@ -3699,6 +3718,7 @@ impl KubedogApp {
     /// Save settings (never in screenshot mode).
     fn save(&self) {
         set_ctx_look(&self.prefs);
+        set_kubectl_cache(&self.prefs);
         grafana::set_shared(&self.prefs.authorities);
         if self.screenshot.is_none() {
             save_prefs(&self.prefs);
