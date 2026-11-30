@@ -37,6 +37,12 @@ The short version is in the [README](../README.md). This is the whole list.
     **By host** (a switch above the list) shows every host once with all its paths, the service behind each and its
     state, which ingress it's from, `no certificate` for plain HTTP, and a warning when two ingresses claim the same host
     and path.
+  - **Volume claims** have a **Files** tab: the same read-only explorer as a pod's, through a running pod that has the
+    claim mounted (it says which, and where the volume is). **Folder sizes** in the explorer adds up each folder of the
+    one you're in (it runs `du` there, only on a click), draws every row as long as it weighs and can put the largest
+    first: what fills a disk is found in a few clicks. A claim that was just made bigger says so while the node still
+    reports the old size, instead of "Nearly full", shows the file system and the claim side by side, and reads the
+    figures again every 15 seconds until they agree; it also says whether its storage class lets it grow.
   - **Network policies** show how many pods each is about and what its ingress and egress let through (`all denied`,
     `2 allow rules · 5432, 53/UDP`, `not restricted`). **Who may talk to whom** (a switch above the list) reads all
     policies of one namespace together: a grid of its workloads, from each to each and to and from outside the cluster,

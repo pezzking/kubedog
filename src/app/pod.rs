@@ -16,6 +16,8 @@ pub(super) enum Ask {
     List(String),
     Open(String),
     Df(String),
+    /// The folder whose folders are added up.
+    Du(String),
     Changed,
     /// Routes of the namespace (for a context).
     Routes(String),
@@ -264,6 +266,7 @@ impl KubedogApp {
             }
             Ask::List(path) => self.pod.files.listed(&path, result),
             Ask::Open(path) => self.pod.files.opened(&path, result),
+            Ask::Du(path) => self.pod.files.measured(&path, result),
             Ask::Df(c) => {
                 self.pod.df.insert(c, Some(result.as_ref().map(|t| podfiles::parse_df(t)).map_err(|e| e.clone())));
             }

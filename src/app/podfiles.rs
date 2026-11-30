@@ -1,4 +1,5 @@
-//! A pod's Storage and Files tabs. Files are read by running `ls`, `head` and `df` in a container,
+//! A pod's Storage and Files tabs, and a volume claim's Files tab (through a pod that has it mounted). Files are
+//! read by running `ls`, `head`, `df` and `du` in a container,
 //! only after a click, with fixed options and the path as one argument (never through a shell).
 //! Nothing is written. Files that hold secrets stay blurred until clicked.
 
@@ -10,6 +11,9 @@ use std::io::Read;
 const LIST_CAP: usize = 2 * 1024 * 1024;
 const FILE_CAP: usize = 256 * 1024;
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Adding up folders reads every file's size: longer on a big disk.
+const DU_PATIENCE: Duration = Duration::from_secs(90);
+const DU_CAP: usize = 512 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Entry {
@@ -38,6 +42,10 @@ pub(super) struct Files {
     view: Option<View_>,
     filter: String,
     secret_roots: Vec<String>,
+    /// The sizes of this folder's folders, when asked for: None while they're added up.
+    sizes: Option<Option<Result<HashMap<String, u64>, String>>>,
+    /// Largest first instead of by name.
+    by_size: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +149,34 @@ fn parse_ls(text: &str) -> Vec<Entry> {
     out
 }
 
+/// `du -k -x -d 1 -- folder/`: the size in bytes of each folder right under it.
+fn parse_du(text: &str, base: &str) -> HashMap<String, u64> {
+    let base = base.trim_end_matches('/');
+    text.lines()
+        .filter_map(|l| {
+            let (kb, path) = l.split_once(|c: char| c == '\t' || c == ' ')?;
+            let name = path.trim().strip_prefix(base)?.trim_matches('/');
+            (!name.is_empty() && !name.contains('/')).then_some((name.to_string(), kb.trim().parse::<u64>().ok()? * 1024))
+        })
+        .collect()
+}
+
+/// A volume claim in the pods that have it mounted: (pod, container, path, read only), running containers only.
+pub(super) fn claim_mounts(pods: &[&Value], claim: &str) -> Vec<(String, String, String, bool)> {
+    let mut out = vec![];
+    for p in pods {
+        for v in p["spec"]["volumes"].as_array().into_iter().flatten().filter(|v| v["persistentVolumeClaim"]["claimName"].as_str() == Some(claim)) {
+            for (c, path, ro) in mounts_of(p, v["name"].as_str().unwrap_or("")) {
+                let running = pod::status_of(p, "containerStatuses", &c).map(|s| s["state"]["running"].is_object()).unwrap_or(false);
+                if running && !path.is_empty() {
+                    out.push((p["metadata"]["name"].as_str().unwrap_or("").to_string(), c, path, ro));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `df -kP`.
 pub(super) fn parse_df(text: &str) -> Vec<Df> {
     text.lines()
@@ -159,7 +195,7 @@ pub(super) fn parse_df(text: &str) -> Vec<Df> {
 /// Run one of three reading programs in a container. Bounded in time and size; the rest of the
 /// output is cut. Returns what came out and whether there was more.
 fn run_reader(k: &Kubectl, ctx: &str, ns: &str, pod: &str, container: &str, cmd: &[&str], cap: usize) -> Result<(Vec<u8>, bool), String> {
-    if !matches!(cmd.first(), Some(&"ls" | &"head" | &"df")) {
+    if !matches!(cmd.first(), Some(&"ls" | &"head" | &"df" | &"du")) {
         return Err("not a reading command".into());
     }
     let mut args: Vec<String> = ["--context", ctx, "-n", ns, "exec", pod, "-c", container, "--"].iter().map(|x| x.to_string()).collect();
@@ -180,7 +216,8 @@ fn run_reader(k: &Kubectl, ctx: &str, ns: &str, pod: &str, container: &str, cmd:
         let _ = err.take(16 * 1024).read_to_end(&mut b);
         let _ = etx.send(b);
     });
-    let got = rx.recv_timeout(PATIENCE);
+    let patience = if cmd[0] == "du" { DU_PATIENCE } else { PATIENCE };
+    let got = rx.recv_timeout(patience);
     // Full, or out of patience: end it.
     let over = got.as_ref().map(|b| b.len() > cap).unwrap_or(true);
     if over {
@@ -198,7 +235,7 @@ fn run_reader(k: &Kubectl, ctx: &str, ns: &str, pod: &str, container: &str, cmd:
             _ => std::thread::sleep(Duration::from_millis(30)),
         }
     };
-    let Ok(mut b) = got else { return Err("The container didn't answer in 20 seconds.".into()) };
+    let Ok(mut b) = got else { return Err(format!("The container didn't answer in {} seconds.", patience.as_secs())) };
     if over {
         b.truncate(cap);
         return Ok((b, true));
@@ -235,6 +272,10 @@ fn unpacked(t: &str) -> Option<(Vec<u8>, bool)> {
 }
 
 impl Files {
+    /// Still waiting for a folder or its sizes (for pictures).
+    pub fn busy(&self) -> bool {
+        self.container.is_none() || self.list.is_none() || matches!(self.sizes, Some(None))
+    }
     pub fn listed(&mut self, path: &str, r: &Result<String, String>) {
         if path != self.path {
             return;
@@ -243,6 +284,15 @@ impl Files {
             Ok(t) => unpacked(t).map(|x| parse_ls(&String::from_utf8_lossy(&x.0))).ok_or("Couldn't read the answer.".into()),
             Err(e) => Err(e.clone()),
         });
+    }
+    pub fn measured(&mut self, path: &str, r: &Result<String, String>) {
+        if path != self.path || self.sizes.is_none() {
+            return;
+        }
+        self.sizes = Some(Some(match r {
+            Ok(t) => unpacked(t).map(|x| parse_du(&String::from_utf8_lossy(&x.0), path)).ok_or("Couldn't read the answer.".into()),
+            Err(e) => Err(e.clone()),
+        }));
     }
     pub fn opened(&mut self, path: &str, r: &Result<String, String>) {
         if let Some(v) = self.view.as_mut().filter(|v| v.path == path) {
@@ -276,6 +326,7 @@ impl KubedogApp {
         self.pod.files.path = path.clone();
         self.pod.files.list = None;
         self.pod.files.view = None;
+        self.pod.files.sizes = None;
         self.pod.files.filter.clear();
         let (ctx, ns, pod) = (sel.ctx.clone(), sel.ns.clone(), sel.name.clone());
         self.pod_ask(pod::Ask::List(path.clone()), move |k| {
@@ -283,6 +334,79 @@ impl KubedogApp {
             let p = if path == "/" { path } else { format!("{path}/") };
             run_reader(k, &ctx, &ns, &pod, &c, &["ls", "-lAn", "--", &p], LIST_CAP).map(packed)
         });
+    }
+
+    /// Adds up the folders of the folder that's shown. Only from a click: it reads the size of every file below.
+    fn files_measure(&mut self, sel: &Selected) {
+        let Some(c) = self.pod.files.container.clone() else { return };
+        if !self.may_exec() {
+            return;
+        }
+        let path = self.pod.files.path.clone();
+        self.pod.files.sizes = Some(None);
+        let (ctx, ns, pod) = (sel.ctx.clone(), sel.ns.clone(), sel.name.clone());
+        self.pod_ask(pod::Ask::Du(path.clone()), move |k| {
+            let p = if path == "/" { path } else { format!("{path}/") };
+            run_reader(k, &ctx, &ns, &pod, &c, &["du", "-k", "-x", "-d", "1", "--", &p], DU_CAP).map(packed)
+        });
+    }
+
+    /// A volume claim's Files tab: the same explorer, through a pod that has the claim mounted.
+    pub(super) fn claim_files(&mut self, ui: &mut Ui, sel: &Selected) {
+        let Some(pods) = self.refs(&sel.ctx, Kind::Pods, &sel.ns) else {
+            ui.label(RichText::new(format!("Files are read through a pod that has the claim mounted, and {}.", self.missing(&sel.ctx, Kind::Pods).unwrap_or_else(|| "the pods aren't known".into()))).color(TEXT_SUBTLE()));
+            return;
+        };
+        let mounts = claim_mounts(&pods, &sel.name);
+        let via = self.claim_via.clone().filter(|v| v.0 == sel.key() && mounts.iter().any(|m| m.0 == v.1.name && m.2 == v.2));
+        let Some((_, pod_sel, mount)) = via.filter(|_| self.pod.files.container.is_some()) else {
+            let mut go = None;
+            card(ui, |ui| {
+                ui.label(RichText::new("Look at the files on this volume").size(z(16.0)).color(TEXT_DEFAULT()));
+                ui.add(egui::Label::new(RichText::new("A volume has no door of its own: Kubedog looks through a pod that has it mounted, by running “ls”, “head” and (when you ask for sizes) “du” in it. It only reads; nothing is changed, and files that may hold secrets stay blurred until you click them.").size(z(13.0)).color(TEXT_MUTED())).wrap());
+                ui.add_space(8.0);
+                if mounts.is_empty() {
+                    ui.label(RichText::new("No running pod has this claim mounted, so there's no way in right now.").color(WARNING()));
+                }
+                for m in &mounts {
+                    ui.horizontal_wrapped(|ui| {
+                        if button(ui, &format!("Open through {}", m.0), true, false) {
+                            go = Some(m.clone());
+                        }
+                        ui.label(RichText::new(format!("container {} · mounted at {}{}", m.1, m.2, if m.3 { " · read only" } else { "" })).size(z(12.5)).color(TEXT_SUBTLE()));
+                    });
+                }
+            });
+            if let (Some(m), true) = (mounts.first().filter(|_| std::env::var("KUBEDOG_SHOT_FILES").is_ok()), self.screenshot.is_some()) {
+                go = Some(m.clone());
+            }
+            if let Some((pod, c, path, _)) = go {
+                let ps = Selected { ctx: sel.ctx.clone(), kind: Kind::Pods, ns: sel.ns.clone(), name: pod };
+                self.claim_via = Some((sel.key(), ps.clone(), path.clone()));
+                self.files_start(&ps, &c);
+                self.files_go(&ps, &path);
+            }
+            return;
+        };
+        let Some(o) = self.object_of(&pod_sel) else {
+            ui.label(RichText::new("The pod it was read through is gone.").color(TEXT_SUBTLE()));
+            self.claim_via = None;
+            return;
+        };
+        let mut home = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Through pod {} · the volume is at {mount}", pod_sel.name)).size(z(12.5)).color(TEXT_SUBTLE()));
+            let outside = self.pod.files.path != mount && !self.pod.files.path.starts_with(&format!("{}/", mount.trim_end_matches('/')));
+            if outside {
+                ui.label(RichText::new("· this folder isn't on the volume").size(z(12.5)).color(WARNING()));
+                home = button(ui, "Back to the volume", false, false);
+            }
+        });
+        ui.add_space(4.0);
+        if home {
+            self.files_go(&pod_sel, &mount);
+        }
+        self.pod_files(ui, &pod_sel, &o);
     }
 
     fn files_open(&mut self, sel: &Selected, path: &str) {
@@ -340,8 +464,9 @@ impl KubedogApp {
         let mut switch: Option<String> = None;
         let mut go: Option<String> = None;
         let mut open_file: Option<String> = None;
+        let mut measure = false;
         // Container, path, refresh.
-        ui.horizontal(|ui| {
+        Frame::new().fill(BG_MUTED()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| ui.horizontal(|ui| {
             for c in &running {
                 if ui.selectable_label(*c == cur, c).clicked() && *c != cur {
                     switch = Some(c.clone());
@@ -366,9 +491,15 @@ impl KubedogApp {
                 if button(ui, "Read again", false, false) {
                     go = Some(here.clone());
                 }
+                let busy = matches!(self.pod.files.sizes, Some(None));
+                ui.add_enabled_ui(!busy, |ui| {
+                    if button(ui, if busy { "Adding up…" } else { "Folder sizes" }, false, false) {
+                        measure = true;
+                    }
+                }).response.on_hover_text("Adds up what's in each folder here, by running “du” in the container. It only reads, but on a big disk it can take a minute and keeps the disk busy.");
                 filter_box(ui, &mut self.pod.files.filter, "Filter", u(150.0));
             });
-        });
+        }));
         ui.add_space(6.0);
         let area = ui.available_rect_before_wrap();
         let places_w = u(230.0).min(area.width() * 0.24);
@@ -417,14 +548,47 @@ impl KubedogApp {
             }
             Some(Ok(entries)) => {
                 let q = self.pod.files.filter.to_lowercase();
-                let shown: Vec<&Entry> = entries.iter().filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q)).collect();
-                ui.label(RichText::new(format!("{} of {}", shown.len(), entries.len())).size(z(12.0)).color(TEXT_SUBTLE()));
+                let mut shown: Vec<&Entry> = entries.iter().filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q)).collect();
+                let sizes = match &self.pod.files.sizes { Some(Some(Ok(m))) => Some(m), _ => None };
+                // A folder weighs what was added up for it; a file what it says itself.
+                let weight = |e: &Entry| -> Option<u64> { if e.kind == 'd' { sizes.and_then(|m| m.get(&e.name).copied()) } else if e.kind == '-' { Some(e.size) } else { None } };
+                if self.pod.files.by_size {
+                    shown.sort_by_key(|e| std::cmp::Reverse(weight(e).unwrap_or(0)));
+                }
+                let most = shown.iter().filter_map(|e| weight(e)).max().unwrap_or(0).max(1);
+                let files: u64 = entries.iter().filter(|e| e.kind == '-').map(|e| e.size).sum();
+                let mut by_size = self.pod.files.by_size;
+                ui.horizontal(|ui| {
+                    let all = sizes.map(|m| format!(" · folders {}", bytes(m.values().sum::<u64>() as f64))).unwrap_or_default();
+                    ui.label(RichText::new(format!("{} of {} · files here {}{all}", shown.len(), entries.len(), bytes(files as f64))).size(z(12.0)).color(TEXT_SUBTLE()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (word, on) in [("Largest first", true), ("By name", false)] {
+                            if ui.selectable_label(by_size == on, RichText::new(word).size(z(12.0))).clicked() {
+                                by_size = on;
+                            }
+                        }
+                    });
+                });
+                match &self.pod.files.sizes {
+                    Some(Some(Err(e))) => {
+                        ui.add(egui::Label::new(RichText::new(format!("Folder sizes: {e}")).size(z(12.0)).color(WARNING())).wrap());
+                    }
+                    Some(None) => {
+                        ui.label(RichText::new("Adding up the folders…").size(z(12.0)).color(TEXT_SUBTLE()));
+                    }
+                    _ => {}
+                }
                 let h = u(25.0);
                 egui::ScrollArea::vertical().id_salt(("files", &here)).auto_shrink([false, false]).show_rows(ui, h, shown.len(), |ui, range| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for e in &shown[range] {
                         let (r, resp) = line(ui, h, true);
                         let full = join(&here, &e.name);
+                        // With sizes known, each row is as long a bar as it weighs against the heaviest.
+                        if let (Some(_), Some(w)) = (sizes, weight(e)) {
+                            let bar = egui::Rect::from_min_size(r.left_top() + egui::vec2(0.0, 2.0), egui::vec2(r.width() * (w as f32 / most as f32), r.height() - 4.0));
+                            ui.painter().rect_filled(bar, CornerRadius::same(4), PRIMARY().gamma_multiply(0.13));
+                        }
                         if self.pod.files.view.as_ref().map(|v| v.path == full).unwrap_or(false) {
                             ui.painter().rect_filled(r.expand2(egui::vec2(6.0, 0.0)), CornerRadius::same(5), BG_SELECTED());
                         }
@@ -435,8 +599,8 @@ impl KubedogApp {
                         };
                         let wide = r.width() > u(430.0);
                         label_at(ui, ui.painter(), egui::pos2(r.left() + u(26.0), r.center().y), &name, 13.0, if e.kind == 'd' { PRIMARY_TEXT() } else { TEXT_DEFAULT() }, r.width() * if wide { 0.56 } else { 0.7 } - u(26.0));
-                        if e.kind == '-' {
-                            at_end(ui, r, if wide { 0.72 } else { 1.0 }, &bytes(e.size as f64), 12.0, TEXT_MUTED());
+                        if let Some(w) = weight(e) {
+                            at_end(ui, r, if wide { 0.72 } else { 1.0 }, &bytes(w as f64), 12.0, if e.kind == 'd' { TEXT_DEFAULT() } else { TEXT_MUTED() });
                         }
                         if wide {
                             at_end(ui, r, 1.0, &e.when, 12.0, TEXT_SUBTLE());
@@ -452,6 +616,7 @@ impl KubedogApp {
                         }
                     }
                 });
+                self.pod.files.by_size = by_size;
             }
         });
         // The file.
@@ -517,6 +682,14 @@ impl KubedogApp {
         }
         if close {
             self.pod.files.view = None;
+        }
+        // Test aid: a picture with the folders added up.
+        if shot && std::env::var("KUBEDOG_SHOT_SIZES").is_ok() && self.pod.files.sizes.is_none() && matches!(self.pod.files.list, Some(Ok(_))) {
+            measure = true;
+            self.pod.files.by_size = true;
+        }
+        if measure {
+            self.files_measure(sel);
         }
         if let Some(c) = switch {
             self.files_start(sel, &c);
@@ -663,7 +836,7 @@ impl KubedogApp {
 }
 
 /// (container, path, read only) where a volume is mounted.
-fn mounts_of(o: &Value, volume: &str) -> Vec<(String, String, bool)> {
+pub(super) fn mounts_of(o: &Value, volume: &str) -> Vec<(String, String, bool)> {
     let mut out = vec![];
     for c in pod::containers(o) {
         for m in c["volumeMounts"].as_array().into_iter().flatten().filter(|m| m["name"].as_str() == Some(volume)) {
@@ -783,6 +956,21 @@ mod tests {
         assert!(explain("Error from server (Forbidden): pods is forbidden", "ls").contains("may not run"));
         let (b, m) = unpacked(&packed((vec![0, 255, 7], true))).unwrap();
         assert_eq!((b, m), (vec![0, 255, 7], true));
+    }
+
+    #[test]
+    fn folder_sizes_and_claims() {
+        let m = parse_du("12\t/data/a\n3400\t/data/big one\n8\t/data/a/deep\n3500\t/data/\nnonsense\n", "/data");
+        assert_eq!(m.len(), 2, "{m:?}");
+        assert_eq!((m["a"], m["big one"]), (12 * 1024, 3400 * 1024));
+        assert_eq!(parse_du("4 /x\n9 /\n", "/")["x"], 4096);
+        let pod = |name: &str, claim: &str, running: bool| serde_json::json!({"metadata": {"name": name}, "spec": {"volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim}}, {"name": "tmp", "emptyDir": {}}],
+            "containers": [{"name": "app", "volumeMounts": [{"name": "data", "mountPath": "/data"}, {"name": "tmp", "mountPath": "/tmp"}]}, {"name": "side", "volumeMounts": [{"name": "data", "mountPath": "/backup", "readOnly": true}]}]},
+            "status": {"containerStatuses": [{"name": "app", "state": if running { serde_json::json!({"running": {}}) } else { serde_json::json!({"waiting": {}}) }}, {"name": "side", "state": {"running": {}}}]}});
+        let (a, b, c) = (pod("web-1", "web-data", true), pod("web-2", "other", true), pod("web-3", "web-data", false));
+        let got = claim_mounts(&[&a, &b, &c], "web-data");
+        // Only containers that run; a second container's own path and read-only mark are kept.
+        assert_eq!(got, vec![("web-1".into(), "app".into(), "/data".into(), false), ("web-1".into(), "side".into(), "/backup".into(), true), ("web-3".into(), "side".into(), "/backup".into(), true)]);
     }
 
     #[test]

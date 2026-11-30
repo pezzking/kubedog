@@ -480,6 +480,8 @@ pub struct KubedogApp {
     ingress_asked: HashMap<String, i64>,
     ingress_kept: ingress::Kept,
     /// The namespace whose policies are shown as a grid, the cell that's clicked, and the grid as worked out last.
+    /// The pod a volume claim's files are read through: (the claim's key, the pod, where it's mounted).
+    claim_via: Option<(String, Selected, String)>,
     netpol_at: Option<(String, String)>,
     netpol_sel: Option<(String, String)>,
     netpol_kept: netpol::Kept,
@@ -643,6 +645,7 @@ impl KubedogApp {
             pending_open: None,
             ingress_asked: HashMap::new(),
             ingress_kept: None,
+            claim_via: None,
             netpol_at: None,
             netpol_sel: None,
             netpol_kept: None,
@@ -5926,6 +5929,12 @@ impl KubedogApp {
                 if pod_tab(self.tab) && !matches!(self.tab, Tab::Containers | Tab::Environment | Tab::Scheduling) {
                     self.tab = Tab::Overview;
                 }
+            } else if sel.kind == Kind::PersistentVolumeClaims {
+                // A claim's files are looked at through a pod that has it mounted.
+                tabs.push((Tab::Files, "Files"));
+                if pod_tab(self.tab) && self.tab != Tab::Files {
+                    self.tab = Tab::Overview;
+                }
             } else if pod_tab(self.tab) {
                 self.tab = Tab::Overview;
             }
@@ -5968,6 +5977,7 @@ impl KubedogApp {
         match self.tab {
             Tab::Overview if work::is_work(sel.kind) && obj.is_some() => self.work_overview(ui, &sel, obj.as_ref().unwrap_or(&Value::Null)),
             Tab::Overview if sel.kind == Kind::Pods && obj.is_some() => self.pod_overview(ui, &sel, obj.as_ref().unwrap_or(&Value::Null)),
+            Tab::Files if sel.kind == Kind::PersistentVolumeClaims => self.claim_files(ui, &sel),
             Tab::Containers | Tab::Environment | Tab::Network | Tab::Scheduling | Tab::Storage | Tab::Files | Tab::WhatIf => match (self.tab, shown) {
                 (_, None) => {
                     ui.label(RichText::new("This object is no longer in the list.").color(TEXT_SUBTLE()));
@@ -7493,6 +7503,7 @@ impl KubedogApp {
                                 Ok("environment") => self.set_tab(Tab::Environment, &sel),
                                 Ok("scheduling") => self.set_tab(Tab::Scheduling, &sel),
                                 Ok("revisions") => self.set_tab(Tab::Revisions, &sel),
+                                Ok("files") => self.set_tab(Tab::Files, &sel),
                                 _ => {}
                             }
                         }
@@ -7602,6 +7613,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(self.wants_storage() && self.active.iter().any(|c| !self.claim_stats_state(c).0));
         let data_ready = data_ready && !(page.as_deref() == Some("ingressdetail") && (self.selected.is_none() || self.certs.is_empty() || self.certs.values().any(|c| c.0)));
         let data_ready = data_ready && !(page.as_deref() == Some("terminal") && self.frames < 200);
+        let data_ready = data_ready && !(std::env::var("KUBEDOG_SHOT_FILES").is_ok() && self.tab == Tab::Files && self.pod.files.busy() && elapsed < Duration::from_secs(25));
         // A secret's page waits for the one read of that secret.
         let data_ready = data_ready && !(page.as_deref() == Some("secret") && std::env::var("KUBEDOG_SHOT_OBJ").is_ok() && (self.selected.is_none() || self.secret_open.got.is_none()));
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("postgres") | Some("pgcluster")) && !self.pg_ready());

@@ -25,7 +25,10 @@ pub(super) fn needs(k: Kind) -> Vec<Kind> {
             v.extend(users);
             v.extend([Kind::RoleBindings, Kind::ClusterRoleBindings]);
         }
-        Kind::PersistentVolumeClaims => v.extend(users),
+        Kind::PersistentVolumeClaims => {
+            v.extend(users);
+            v.push(Kind::StorageClasses);
+        }
         Kind::StorageClasses => v.extend([Kind::PersistentVolumeClaims, Kind::PersistentVolumes]),
         Kind::Namespaces => v.extend([Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs, Kind::ResourceQuotas, Kind::LimitRanges, Kind::PersistentVolumeClaims, Kind::Services]),
         Kind::Roles => v.push(Kind::RoleBindings),
@@ -513,6 +516,21 @@ impl KubedogApp {
                     } else if share >= 0.75 && tone == Tone::Success {
                         (tone, head) = (Tone::Warning, "Filling up".into());
                     }
+                    // Just made bigger: the node's figures are of the old size, so "nearly full" may be over.
+                    let cap = s(&st["capacity"]["storage"]);
+                    match storage::behind(o, x.capacity) {
+                        Some(b @ storage::Behind::Figures) => {
+                            (tone, head) = (Tone::Warning, format!("Made bigger to {cap}: the usage figures haven't followed yet"));
+                            notes.push(b.words(&cap, x.capacity));
+                        }
+                        Some(b) => {
+                            if tone != Tone::Danger {
+                                (tone, head) = (Tone::Warning, format!("Made bigger to {cap}: the file system has yet to grow"));
+                            }
+                            notes.push(b.words(&cap, x.capacity));
+                        }
+                        None => {}
+                    }
                 }
                 f.push(Fact::new("Capacity", s(&st["capacity"]["storage"])));
                 let want = s(&spec["resources"]["requests"]["storage"]);
@@ -522,6 +540,10 @@ impl KubedogApp {
                 }
                 let class = s(&spec["storageClassName"]);
                 f.push(if class.is_empty() { Fact::new("Storage class", "-") } else { Fact::new("Storage class", class.clone()).to(lk(Kind::StorageClasses, &class)) });
+                // Whether it can be made bigger is the storage class's to say; not known is left out.
+                if let Some(sc) = self.refs(&sel.ctx, Kind::StorageClasses, "").and_then(|l| l.into_iter().find(|x| name_of(x) == class)) {
+                    f.push(Fact::new("Can grow", if sc["allowVolumeExpansion"] == true { "yes, by asking for more" } else { "no: its storage class doesn't allow it" }));
+                }
                 let vol = s(&spec["volumeName"]);
                 if !vol.is_empty() {
                     f.push(Fact::new("Volume", vol.clone()).to(lk(Kind::PersistentVolumes, &vol)));
@@ -541,6 +563,10 @@ impl KubedogApp {
                 }
                 let class = s(&spec["storageClassName"]);
                 f.push(if class.is_empty() { Fact::new("Storage class", "-") } else { Fact::new("Storage class", class.clone()).to(lk(Kind::StorageClasses, &class)) });
+                // Whether it can be made bigger is the storage class's to say; not known is left out.
+                if let Some(sc) = self.refs(&sel.ctx, Kind::StorageClasses, "").and_then(|l| l.into_iter().find(|x| name_of(x) == class)) {
+                    f.push(Fact::new("Can grow", if sc["allowVolumeExpansion"] == true { "yes, by asking for more" } else { "no: its storage class doesn't allow it" }));
+                }
                 f.push(Fact::new("Access modes", access_words(&spec["accessModes"])));
                 f.push(Fact::new("Reclaim policy", spec["persistentVolumeReclaimPolicy"].as_str().unwrap_or("Delete")));
                 let from = spec["csi"]["driver"].as_str().map(String::from).or_else(|| ["nfs", "local", "hostPath", "iscsi", "fc", "cephfs", "rbd"].iter().find(|k| spec[**k].is_object()).map(|k| k.to_string())).unwrap_or_default();
