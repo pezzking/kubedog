@@ -117,6 +117,55 @@ fn n(v: i64) -> Cell {
         tone: Tone::Normal,
     }
 }
+/// Whether an ingress serves this host over HTTPS: a TLS entry names it, covers it with a wildcard
+/// (`*.example.com` covers one more label, as Kubernetes has it), or names no hosts at all (then it's for every host).
+pub fn ingress_tls(o: &Value, host: &str) -> bool {
+    o["spec"]["tls"].as_array().into_iter().flatten().any(|t| {
+        let hosts: Vec<&str> = t["hosts"].as_array().into_iter().flatten().filter_map(|h| h.as_str()).collect();
+        hosts.is_empty()
+            || hosts.iter().any(|h| {
+                h.eq_ignore_ascii_case(host)
+                    || h.strip_prefix("*.").is_some_and(|rest| host.split_once('.').is_some_and(|(first, tail)| !first.is_empty() && tail.eq_ignore_ascii_case(rest)))
+            })
+    })
+}
+
+/// A host that can be opened as it stands: a name, no wildcard, nothing else that would change the address.
+pub fn plain_host(h: &str) -> bool {
+    !h.is_empty() && !h.starts_with(['.', '-']) && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+/// A host of an ingress as the list shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostLink {
+    pub host: String,
+    /// What's shown: the address, or the host's own words when it can't be opened.
+    pub text: String,
+    /// The address to open; `None` for a wildcard or a rule for every host.
+    pub url: Option<String>,
+}
+
+/// The hosts of an ingress's rules, each once, as addresses starting with http or https.
+pub fn ingress_links(o: &Value) -> Vec<HostLink> {
+    let mut out: Vec<HostLink> = vec![];
+    for r in o["spec"]["rules"].as_array().into_iter().flatten() {
+        let host = r["host"].as_str().unwrap_or("");
+        if out.iter().any(|l| l.host == host) {
+            continue;
+        }
+        let scheme = if ingress_tls(o, host) { "https" } else { "http" };
+        let (text, url) = if host.is_empty() {
+            ("any host".to_string(), None)
+        } else if plain_host(host) {
+            (format!("{scheme}://{host}"), Some(format!("{scheme}://{host}")))
+        } else {
+            (format!("{scheme}://{host}"), None)
+        };
+        out.push(HostLink { host: host.to_string(), text, url });
+    }
+    out
+}
+
 fn toned(mut c: Cell, tone: Tone) -> Cell {
     c.tone = tone;
     c
@@ -672,10 +721,13 @@ impl Kind {
                 ]
             }
             Ingresses => {
-                let hosts = spec["rules"]
-                    .as_array()
-                    .map(|a| a.iter().map(|r| s(&r["host"])).collect::<Vec<_>>().join(", "))
-                    .unwrap_or_default();
+                // Shown as addresses, sorted by the hosts alone (not by http or https).
+                let links = ingress_links(o);
+                let hosts = Cell {
+                    text: links.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(", "),
+                    sort: SortKey::Text(links.iter().map(|l| l.host.to_lowercase()).collect::<Vec<_>>().join(", ")),
+                    tone: Tone::Normal,
+                };
                 let addr = st["loadBalancer"]["ingress"]
                     .as_array()
                     .map(|a| {
@@ -696,7 +748,7 @@ impl Kind {
                     })
                     .filter(|x| !x.is_empty())
                     .unwrap_or_else(|| "-".into());
-                vec![t(s(&spec["ingressClassName"])), t(hosts), toned(t(tls), Tone::Normal), toned(t(addr), Tone::Muted), age_cell(created)]
+                vec![t(s(&spec["ingressClassName"])), hosts, toned(t(tls), Tone::Normal), toned(t(addr), Tone::Muted), age_cell(created)]
             }
             EndpointSlices => vec![
                 t(s(&o["addressType"])),
@@ -1204,6 +1256,39 @@ pub fn requests(kind: Kind, o: &Value) -> [f64; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingress_hosts_as_addresses() {
+        let o = serde_json::json!({"spec": {
+            "tls": [{"hosts": ["shop.example.com", "*.apps.example.com"], "secretName": "shop-tls"}],
+            "rules": [
+                {"host": "shop.example.com"}, {"host": "shop.example.com"}, {"host": "a.apps.example.com"}, {"host": "b.a.apps.example.com"},
+                {"host": "plain.example.com"}, {"host": "*.wild.example.com"}, {}, {"host": "bad host/x"},
+            ]}});
+        let l = ingress_links(&o);
+        let got: Vec<(&str, Option<&str>)> = l.iter().map(|h| (h.text.as_str(), h.url.as_deref())).collect();
+        assert_eq!(got, vec![
+            ("https://shop.example.com", Some("https://shop.example.com")),
+            ("https://a.apps.example.com", Some("https://a.apps.example.com")),
+            // A wildcard covers one label, not two.
+            ("http://b.a.apps.example.com", Some("http://b.a.apps.example.com")),
+            ("http://plain.example.com", Some("http://plain.example.com")),
+            ("http://*.wild.example.com", None),
+            ("any host", None),
+            ("http://bad host/x", None),
+        ]);
+        // A TLS entry without hosts is for every host; no TLS at all is plain HTTP.
+        let all = serde_json::json!({"spec": {"tls": [{"secretName": "x"}], "rules": [{"host": "web.example.com"}]}});
+        assert_eq!(ingress_links(&all)[0].text, "https://web.example.com");
+        let none = serde_json::json!({"spec": {"rules": [{"host": "web.example.com"}]}});
+        assert_eq!(ingress_links(&none)[0].text, "http://web.example.com");
+        assert!(ingress_links(&Value::Null).is_empty());
+        assert!(!plain_host("") && !plain_host("-x.example.com") && !plain_host("a_b") && plain_host("web-1.example.com"));
+        // The list sorts by host, not by http or https.
+        let cells = Kind::Ingresses.cells(&all);
+        assert_eq!(cells[1].text, "https://web.example.com");
+        assert_eq!(cells[1].sort, SortKey::Text("web.example.com".into()));
+    }
 
     #[test]
     fn why_a_pod_is_over() {

@@ -50,9 +50,7 @@ impl Entry {
     }
 }
 
-fn plain_host(h: &str) -> bool {
-    !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-}
+use crate::resources::{ingress_tls, plain_host};
 
 fn plain_path(p: &str) -> bool {
     p.starts_with('/') && p.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.~".contains(c))
@@ -94,13 +92,12 @@ pub(super) fn pick_http(o: &Value) -> Vec<Entry> {
 
 pub(super) fn pick_ingress(o: &Value) -> Vec<Entry> {
     let name = o["metadata"]["name"].as_str().unwrap_or("").to_string();
-    let tls: Vec<&str> = o["spec"]["tls"].as_array().into_iter().flatten().flat_map(|t| t["hosts"].as_array().into_iter().flatten().filter_map(|h| h.as_str())).collect();
     // Many controllers never say whether they took an ingress on, so no warning is drawn from that.
     let taken = true;
     let mut out = vec![];
     let mut add = |host: &str, path: &str, svc: Option<&str>| {
         if let Some(s) = svc {
-            out.push(Entry { way: Way::Ingress, name: name.clone(), host: if host.is_empty() { "any host".into() } else { host.to_string() }, path: path.to_string(), tls: tls.contains(&host), service: s.to_string(), taken, plain: plain_host(host) && plain_path(path) });
+            out.push(Entry { way: Way::Ingress, name: name.clone(), host: if host.is_empty() { "any host".into() } else { host.to_string() }, path: path.to_string(), tls: ingress_tls(o, host), service: s.to_string(), taken, plain: plain_host(host) && plain_path(path) });
         }
     };
     add("", "/", o["spec"]["defaultBackend"]["service"]["name"].as_str());

@@ -4890,6 +4890,36 @@ impl KubedogApp {
                                     node_click = Some((ctx.clone(), c.text.clone()));
                                 }
                             }
+                            "Hosts" if kind == Kind::Ingresses => {
+                                // Each host is its address; one that can be opened is a link to the page itself.
+                                let o = self.lists.get(&Self::list_key(ctx, kind)).and_then(|x| x.items.iter().find(|o| o["metadata"]["name"].as_str() == Some(&r.name) && o["metadata"]["namespace"].as_str() == Some(&r.ns)));
+                                let links = o.map(resources::ingress_links).unwrap_or_default();
+                                if links.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(&c.text).color(TEXT_SUBTLE()).size(z(14.0))).truncate().selectable(false));
+                                    return;
+                                }
+                                let n = links.len();
+                                for (i, h) in links.iter().enumerate() {
+                                    let shown = if i + 1 < n { format!("{},", h.text) } else { h.text.clone() };
+                                    match &h.url {
+                                        Some(url) => {
+                                            let l = ui.add(egui::Label::new(RichText::new(shown).color(PRIMARY_TEXT()).size(z(14.0))).truncate().selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            if l.hovered() {
+                                                let y = l.rect.bottom() - 1.0;
+                                                ui.painter().hline(l.rect.x_range(), y, Stroke::new(1.0, PRIMARY_TEXT()));
+                                            }
+                                            let tip = if n > 3 { format!("Open {url} in the browser\n\nAll hosts: {}", truncate(&c.text, 600)) } else { format!("Open {url} in the browser") };
+                                            if l.on_hover_text(tip).clicked() {
+                                                ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+                                            }
+                                        }
+                                        None => {
+                                            let why = if h.host.is_empty() { "A rule for every host: there is no one address to open." } else { "A wildcard: there is no one address to open." };
+                                            ui.add(egui::Label::new(RichText::new(shown).color(TEXT_MUTED()).size(z(14.0))).truncate().selectable(false)).on_hover_text(why);
+                                        }
+                                    }
+                                }
+                            }
                             "Usage" => match self.claim_usage(ctx, &r.ns, &r.name) {
                                 Some(u) => {
                                     let frac = u.used / u.capacity.max(1.0);

@@ -28,6 +28,8 @@ The short version is in the [README](../README.md). This is the whole list.
   CRDs.
   - CPU and memory bars, a filter box and sorting.
   - A pod's age is bright yellow while it's written in seconds and a soft, pale yellow while in minutes; from hours on it's plain.
+  - An ingress's hosts are shown as addresses (`https://shop.example.com` when the ingress has a certificate for the host,
+    `http://` when not); a click opens the page in your browser. A wildcard or a rule for every host is shown, not linked.
   - The Filter box at the top remembers the last ten filters you used (a filter counts when you leave the box
     with it, or press Enter). A click in the box lists them: a click takes one, its small x forgets it. They
     stay on this computer and aren't in the settings file.
