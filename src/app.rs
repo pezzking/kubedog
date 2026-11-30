@@ -18,6 +18,7 @@ mod pg;
 mod login;
 mod elastic;
 mod pulsar;
+mod silo;
 mod hive;
 mod grafana;
 mod pod;
@@ -139,6 +140,8 @@ enum View {
     Postgres,
     Elastic,
     Pulsar,
+    /// Silo and MinIO: S3 storage in the cluster.
+    Silo,
     /// A honeycomb of pods.
     Hive,
     /// Nodes as a Grafana sees them.
@@ -541,6 +544,7 @@ pub struct KubedogApp {
     pg_state: HashMap<String, pg::PgState>,
     es_sel: Option<pg::PgId>,
     pu_sel: Option<pg::PgId>,
+    silo_sel: Option<pg::PgId>,
     hive: hive::Hive,
     pod: pod::PodPage,
     grafana: grafana::Grafana,
@@ -548,6 +552,7 @@ pub struct KubedogApp {
     served: HashMap<String, login::Served>,
     /// Whether there's a Pulsar, for a state of the pod lists.
     pulsar_seen: std::cell::Cell<(u64, bool)>,
+    silo_seen: std::cell::Cell<(u64, bool)>,
     /// What's being typed in a cluster's namespaces box (context -> text).
     ns_edit: HashMap<String, String>,
     /// The column picker was asked for from the menu.
@@ -692,11 +697,13 @@ impl KubedogApp {
             pg_state: HashMap::new(),
             es_sel: None,
             pu_sel: None,
+            silo_sel: None,
             hive: hive::Hive::default(),
             pod: pod::PodPage::default(),
             grafana: grafana::Grafana::default(),
             served: HashMap::new(),
             pulsar_seen: std::cell::Cell::new((0, false)),
+            silo_seen: std::cell::Cell::new((0, false)),
             open_columns: false,
             system_light: false,
             shot_mouse: None,
@@ -1116,7 +1123,7 @@ impl KubedogApp {
                 Kind::Events,
             ],
             View::PortForwards | View::Helm | View::Settings | View::Custom(_) => vec![],
-            View::Postgres | View::Elastic | View::Pulsar => vec![Kind::Pods],
+            View::Postgres | View::Elastic | View::Pulsar | View::Silo => vec![Kind::Pods],
             View::Hive => vec![Kind::Pods, Kind::Events, Kind::ResourceQuotas],
             View::Observatory => vec![Kind::Pods],
             View::Proxmox => vec![Kind::Pods, Kind::Nodes],
@@ -1162,6 +1169,7 @@ impl KubedogApp {
         self.refresh_pg(force);
         self.refresh_elastic(force);
         self.refresh_pulsar(force);
+        self.refresh_silo(force);
         self.refresh_grafana(force);
         self.refresh_proxmox(force);
         self.refresh_netlab(force);
@@ -2534,6 +2542,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::Postgres,
         View::Elastic,
         View::Pulsar,
+        View::Silo,
         View::Hive,
         View::Observatory,
         View::Proxmox,
@@ -4075,6 +4084,7 @@ impl KubedogApp {
             View::Postgres => self.pg_sel.as_ref().map(|s| format!("{s:?}")),
             View::Elastic => self.es_sel.as_ref().map(|s| format!("{s:?}")),
             View::Pulsar => self.pu_sel.as_ref().map(|s| format!("{s:?}")),
+            View::Silo => self.silo_sel.as_ref().map(|s| format!("{s:?}")),
             View::Observatory => self.grafana.sel.as_ref().map(|s| format!("{s:?}")),
             View::Proxmox => self.proxmox.sel.as_ref().map(|s| format!("{s:?}")),
             View::NetLab => self.netlab_sub(),
@@ -4094,6 +4104,7 @@ impl KubedogApp {
             View::Postgres => self.pg_sel = None,
             View::Elastic => self.es_sel = None,
             View::Pulsar => self.pu_sel = None,
+            View::Silo => self.silo_sel = None,
             View::Observatory => self.grafana.sel = None,
             View::Proxmox => self.proxmox.sel = None,
             View::NetLab => self.netlab_close(),
@@ -7376,6 +7387,7 @@ impl KubedogApp {
                         "postgres" | "pgcluster" => View::Postgres,
                         "elastic" | "escluster" => View::Elastic,
                         "pulsar" | "pucluster" => View::Pulsar,
+                        "silo" | "silocluster" => View::Silo,
                         "hive" => View::Hive,
                         "incident" => View::Incident,
                         "agent" => View::Agent,
@@ -7448,6 +7460,11 @@ impl KubedogApp {
                 if let Some(ctx) = self.active.first().cloned() {
                     let id = Some(pg::PgId { ctx, ns: self.ns_filter.clone().unwrap_or_default(), name: std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default() });
                     if page == "escluster" { self.es_sel = id } else { self.pu_sel = id }
+                }
+            }
+            if self.connected && page == "silocluster" && self.silo_sel.is_none() {
+                if let Some(ctx) = self.active.first().cloned() {
+                    self.silo_sel = Some(pg::PgId { ctx, ns: self.ns_filter.clone().unwrap_or_default(), name: std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default() });
                 }
             }
             // A Postgres cluster's page (KUBEDOG_SHOT_OBJ=name, in KUBEDOG_SHOT_NS).
@@ -7622,6 +7639,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("postgres") | Some("pgcluster")) && !self.pg_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("elastic") | Some("escluster")) && !self.elastic_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("pulsar") | Some("pucluster")) && !self.pulsar_ready());
+        let data_ready = data_ready && !(matches!(page.as_deref(), Some("silo") | Some("silocluster")) && !self.silo_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("hive") && !self.hive_ready());
         // Custom resource pages wait for their list (and an object's page for its YAML).
         let data_ready = data_ready
@@ -7888,6 +7906,7 @@ impl eframe::App for KubedogApp {
                             View::Postgres => self.postgres_view(ui),
                             View::Elastic => self.elastic_view(ui),
                             View::Pulsar => self.pulsar_view(ui),
+                            View::Silo => self.silo_view(ui),
                             View::Hive => self.hive_view(ui),
                             View::Observatory => self.observatory_view(ui),
                             View::Proxmox => self.proxmox_view(ui),

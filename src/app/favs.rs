@@ -54,6 +54,7 @@ impl KubedogApp {
                 self.pg_sel = None;
                 self.es_sel = None;
                 self.pu_sel = None;
+                self.silo_sel = None;
                 self.hive.node = None;
                 self.grafana.sel = None;
                 self.set_view(v);

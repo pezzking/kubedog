@@ -354,7 +354,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar.
+  Postgres, Elasticsearch, Pulsar, Silo.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
   than they use, quotas, and what your account may do.
@@ -385,6 +385,14 @@ The short version is in the [README](../README.md). This is the whole list.
   copies, rejected work, licence), activity, a map of where the space goes, the biggest indices.
 - **Pulsar:** topics with their writers and readers, waiting messages, brokers, health checks. Found by
   its pods (the Helm chart, or a standalone pod).
+- **Silo and MinIO** (S3 storage in the cluster; Silo is MinIO's community-kept continuation and answers the same
+  way): whether it can be written to and read (its quorum), nodes and drives that don't answer, healing, how full it
+  is, its buckets with size, objects and quota (largest first, near their quota marked), each pod's drives, and the
+  traffic over S3. Found by pods that run a `silo` or `minio` image, also the MinIO operator's tenants. Health is
+  asked without a login; sizes and buckets come from its metrics, which want a token signed with its root account.
+  Kubedog finds where that account is kept from the pod's own settings, reads it only after you allow it for that
+  storage, and only ever makes a five-minute token for reading the metrics with it. Where the metrics are set to
+  answer without a login, none is used. Storage that only serves HTTPS can't be looked into yet.
 - Elasticsearch and Pulsar are read with the login in their own secret, after you allow it per
   cluster. The login is read again for every refresh, passed to curl over a pipe, never shown or
   saved, and only used for GET requests through a short-lived port forward.

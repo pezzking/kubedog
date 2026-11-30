@@ -124,6 +124,7 @@ impl KubedogApp {
             View::Postgres => sub(&self.pg_sel, "Postgres cluster"),
             View::Elastic => sub(&self.es_sel, "Elasticsearch"),
             View::Pulsar => sub(&self.pu_sel, "Pulsar"),
+            View::Silo => sub(&self.silo_sel, "S3 storage"),
             View::Incident => self.incident.sel.as_ref().filter(|_| self.incident.tab == 1).map(|s| format!("Why is {} {} broken", s.kind.singular(), s.name)),
             _ => None,
         };
@@ -143,6 +144,7 @@ impl KubedogApp {
             View::Postgres => "Postgres Clusters".into(),
             View::Elastic => "Elasticsearch".into(),
             View::Pulsar => "Pulsar".into(),
+            View::Silo => "Silo".into(),
             View::Hive => "Pod Hive".into(),
             View::Observatory => "Nodes from Grafana".into(),
             View::Proxmox => "Proxmox".into(),
@@ -182,6 +184,7 @@ impl KubedogApp {
             View::Postgres => if self.pg_sel.is_some() { "this Postgres cluster".into() } else { "these Postgres clusters".into() },
             View::Elastic => if self.es_sel.is_some() { "this Elasticsearch".into() } else { "Elasticsearch".into() },
             View::Pulsar => if self.pu_sel.is_some() { "this Pulsar".into() } else { "Pulsar".into() },
+            View::Silo => if self.silo_sel.is_some() { "this S3 storage".into() } else { "S3 storage".into() },
             View::Hive => "these pods".into(),
             View::Observatory => "these nodes".into(),
             View::Proxmox => "these nodes".into(),
@@ -285,6 +288,20 @@ impl KubedogApp {
                     f.ctxs = vec![id.ctx.clone()];
                 }
                 self.pods_near(&mut f, self.pu_sel.clone());
+            }
+            // Only which storages there are and their pods: bucket names and sizes stay out.
+            View::Silo => {
+                for c in &shown {
+                    for x in self.silos(c) {
+                        if self.ns_ok(&x.id.ns) && self.silo_sel.as_ref().map(|i| *i == x.id).unwrap_or(true) {
+                            f.add(Class::State, format!("{} {} in {}", x.what, x.id.name, x.id.ns), None);
+                        }
+                    }
+                }
+                if let Some(id) = &self.silo_sel {
+                    f.ctxs = vec![id.ctx.clone()];
+                }
+                self.pods_near(&mut f, self.silo_sel.clone());
             }
             View::Hive => self.hungry_facts(&mut f),
             View::Observatory | View::Proxmox => {

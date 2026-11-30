@@ -80,6 +80,7 @@ platform-specific.
 | `src/app/grafana.rs` | The Grafana option: its settings, certificates, queries and pages |
 | `src/app/login.rs` | Reading from services with the login in their secret (port forward + curl), the Superpowers sidebar section |
 | `src/app/elastic.rs`, `src/app/pulsar.rs` | The Elasticsearch and Pulsar pages |
+| `src/app/silo.rs` | Silo and MinIO: health, space, buckets and drives, read from its health addresses and its metrics |
 | `src/app/face.rs` | The top of every object's page: health in a sentence, conditions, facts |
 | `src/app/work.rs` | Workload pages |
 | `src/app/objects.rs` | Pages of all other kinds, and the workloads summary and map |
