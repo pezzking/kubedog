@@ -130,6 +130,58 @@ pub fn ingress_tls(o: &Value, host: &str) -> bool {
     })
 }
 
+/// Is a network policy about traffic in this direction? As Kubernetes has it: by its policy types, and without
+/// those, ingress always and egress when it has egress rules.
+pub fn policy_on(o: &Value, inward: bool) -> bool {
+    let (key, ty) = if inward { ("ingress", "Ingress") } else { ("egress", "Egress") };
+    match o["spec"]["policyTypes"].as_array() {
+        Some(t) => t.iter().any(|x| x == ty),
+        None => inward || o["spec"][key].is_array(),
+    }
+}
+
+/// One direction of a network policy in a few words: not restricted, all denied, all allowed, or its allow rules
+/// with their ports.
+pub fn policy_side(o: &Value, inward: bool) -> (Tone, String) {
+    if !policy_on(o, inward) {
+        return (Tone::Muted, "not restricted".into());
+    }
+    let (key, side) = if inward { ("ingress", "from") } else { ("egress", "to") };
+    let rules: Vec<&Value> = o["spec"][key].as_array().into_iter().flatten().collect();
+    if rules.is_empty() {
+        return (Tone::Warning, "all denied".into());
+    }
+    let none = |v: &Value| v.as_array().map(|a| a.is_empty()).unwrap_or(true);
+    if rules.iter().any(|r| none(&r[side]) && none(&r["ports"])) {
+        return (Tone::Normal, "all allowed".into());
+    }
+    let mut ports: Vec<String> = vec![];
+    let mut any = false;
+    for r in &rules {
+        if none(&r["ports"]) {
+            any = true;
+        }
+        for p in r["ports"].as_array().into_iter().flatten() {
+            let n = p["port"].as_str().map(String::from).or_else(|| p["port"].as_i64().map(|n| n.to_string())).unwrap_or_else(|| "any".into());
+            let end = p["endPort"].as_i64().map(|e| format!("–{e}")).unwrap_or_default();
+            let proto = p["protocol"].as_str().filter(|p| *p != "TCP").map(|p| format!("/{p}")).unwrap_or_default();
+            let w = format!("{n}{end}{proto}");
+            if !ports.contains(&w) {
+                ports.push(w);
+            }
+        }
+    }
+    let n = rules.len();
+    let what = if any {
+        "any port".to_string()
+    } else if ports.len() > 3 {
+        format!("{} and {} more", ports[..3].join(", "), ports.len() - 3)
+    } else {
+        ports.join(", ")
+    };
+    (Tone::Normal, format!("{n} allow rule{} · {what}", if n == 1 { "" } else { "s" }))
+}
+
 /// A host that can be opened as it stands: a name, no wildcard, nothing else that would change the address.
 pub fn plain_host(h: &str) -> bool {
     !h.is_empty() && !h.starts_with(['.', '-']) && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
@@ -438,7 +490,7 @@ impl Kind {
             Services => &["Type", "Cluster IP", "External IP", "Ports", "Age"],
             Ingresses => &["Class", "Hosts", "Backends", "Answer", "TLS", "Address", "Age"],
             EndpointSlices => &["Address Type", "Ports", "Endpoints", "Age"],
-            NetworkPolicies => &["Pod Selector", "Age"],
+            NetworkPolicies => &["Applies to", "Ingress", "Egress", "Pod Selector", "Age"],
             IngressClasses => &["Controller", "Default", "Age"],
             ConfigMaps => &["Count", "Keys", "Age"],
             Secrets => &["Type", "Count", "Keys", "Age"],
@@ -760,7 +812,14 @@ impl Kind {
                 n(o["endpoints"].as_array().map(|a| a.len() as i64).unwrap_or(0)),
                 age_cell(created),
             ],
-            NetworkPolicies => vec![t(selector(&spec["podSelector"]["matchLabels"])), age_cell(created)],
+            NetworkPolicies => {
+                // "Applies to" is drawn by the app, from the list of pods: its cell carries nothing.
+                let side = |inward: bool| {
+                    let (tone, text) = policy_side(o, inward);
+                    toned(t(text), tone)
+                };
+                vec![t(""), side(true), side(false), t(selector(&spec["podSelector"]["matchLabels"])), age_cell(created)]
+            }
             ConfigMaps => vec![n(count_keys(&o["data"]) + count_keys(&o["binaryData"])), toned(t(key_names(&o["data"])), Tone::Muted), age_cell(created)],
             Secrets => {
                 // Listed without values: the names are under `keys` (see app/secrets.rs).
@@ -1257,6 +1316,23 @@ pub fn requests(kind: Kind, o: &Value) -> [f64; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_policy_side_in_words() {
+        let p = |spec: Value| serde_json::json!({"spec": spec});
+        let say = |spec: Value, inward: bool| policy_side(&p(spec), inward).1;
+        // Without policy types: ingress always, egress only with egress rules.
+        assert_eq!(say(serde_json::json!({"podSelector": {}}), true), "all denied");
+        assert_eq!(say(serde_json::json!({"podSelector": {}}), false), "not restricted");
+        assert_eq!(say(serde_json::json!({"policyTypes": ["Egress"]}), true), "not restricted");
+        assert_eq!(policy_side(&p(serde_json::json!({"policyTypes": ["Egress"]})), false), (Tone::Warning, "all denied".into()));
+        assert_eq!(say(serde_json::json!({"ingress": [{}]}), true), "all allowed");
+        assert_eq!(say(serde_json::json!({"ingress": [{"from": [{"podSelector": {}}]}]}), true), "1 allow rule · any port");
+        assert_eq!(say(serde_json::json!({"ingress": [{"ports": [{"port": 5432}]}, {"ports": [{"port": 53, "protocol": "UDP"}, {"port": "http"}, {"port": 8000, "endPort": 8100}, {"port": 5432}]}]}), true), "2 allow rules · 5432, 53/UDP, http and 1 more");
+        let cells = Kind::NetworkPolicies.cells(&p(serde_json::json!({"podSelector": {"matchLabels": {"app": "db"}}})));
+        assert_eq!(cells.len(), Kind::NetworkPolicies.columns().len());
+        assert_eq!((cells[1].text.as_str(), cells[2].text.as_str(), cells[3].text.as_str()), ("all denied", "not restricted", "app=db"));
+    }
 
     #[test]
     fn ingress_hosts_as_addresses() {

@@ -6,6 +6,7 @@ use crate::logparse::{self, Level};
 
 mod clusters;
 mod ingress;
+mod netpol;
 mod settings;
 mod nodeview;
 mod podnet;
@@ -478,6 +479,10 @@ pub struct KubedogApp {
     /// Addresses of ingresses that were asked from this computer, and when (a click each).
     ingress_asked: HashMap<String, i64>,
     ingress_kept: ingress::Kept,
+    /// The namespace whose policies are shown as a grid, the cell that's clicked, and the grid as worked out last.
+    netpol_at: Option<(String, String)>,
+    netpol_sel: Option<(String, String)>,
+    netpol_kept: netpol::Kept,
     list_cache: Option<ListCache>,
     /// The start-up choice ("reconnect") has been acted on.
     startup_done: bool,
@@ -638,6 +643,9 @@ impl KubedogApp {
             pending_open: None,
             ingress_asked: HashMap::new(),
             ingress_kept: None,
+            netpol_at: None,
+            netpol_sel: None,
+            netpol_kept: None,
             list_cache: None,
             startup_done: false,
             chord: None,
@@ -1085,6 +1093,9 @@ impl KubedogApp {
             }
             // Ingresses say what answers behind them: that's in the services and their endpoints.
             View::Resource(Kind::Ingresses) => vec![Kind::Ingresses, Kind::Services, Kind::EndpointSlices],
+            // Policies say which pods they're about; read together they also need the namespaces' labels and the network.
+            View::Resource(Kind::NetworkPolicies) if self.prefs.netpol_grid => vec![Kind::NetworkPolicies, Kind::Pods, Kind::Namespaces, Kind::DaemonSets],
+            View::Resource(Kind::NetworkPolicies) => vec![Kind::NetworkPolicies, Kind::Pods],
             View::Resource(k) => vec![k],
             View::ClusterOverview => vec![Kind::Nodes, Kind::PersistentVolumes, Kind::Namespaces, Kind::CustomResourceDefinitions, Kind::Pods, Kind::Events, Kind::Deployments],
             View::WorkloadsOverview => vec![
@@ -1148,6 +1159,7 @@ impl KubedogApp {
         self.refresh_grafana(force);
         self.refresh_proxmox(force);
         self.refresh_netlab(force);
+        self.refresh_netpol(force);
         self.refresh_pod(force);
         let ctxs = self.active.clone();
         if self.view == View::Helm {
@@ -2148,6 +2160,8 @@ fn base_column_width(h: &str) -> f32 {
         "CPU Requests" | "CPU Limits" | "Memory Requests" | "Memory Limits" => 124.0,
         "TLS" => 180.0,
         "Backends" => 175.0,
+        "Applies to" => 130.0,
+        "Ingress" | "Egress" => 210.0,
         "Answer" => 150.0,
         "Controller" => 110.0,
         "Last Restart Reason" | "Operating System" | "Kernel Version" | "Container Runtime" => 160.0,
@@ -2662,6 +2676,8 @@ pub(crate) struct Prefs {
     hide_empty_columns: bool,
     /// Ingresses grouped by host instead of the list.
     ingress_by_host: bool,
+    /// Network policies as a grid of who may talk to whom instead of the list.
+    netpol_grid: bool,
     /// Per list: every column in its order, hidden ones included. Missing = the standard order.
     column_order: HashMap<String, Vec<String>>,
     /// Per context: the only namespaces Kubedog reads (for accounts that can't see the whole
@@ -2761,6 +2777,7 @@ impl Default for Prefs {
             columns: HashMap::new(),
             hide_empty_columns: false,
             ingress_by_host: false,
+            netpol_grid: false,
             column_order: HashMap::new(),
             ctx_namespaces: HashMap::new(),
             rights: Value::Null,
@@ -2897,6 +2914,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
             .unwrap_or_default(),
         hide_empty_columns: v["hide_empty_columns"].as_bool().unwrap_or(false),
         ingress_by_host: v["ingress_by_host"].as_bool().unwrap_or(false),
+        netpol_grid: v["netpol_grid"].as_bool().unwrap_or(false),
         theme: crate::theme::read_look(v["theme"].as_str(), v["accent"].as_str()).0,
         logins: strs("logins"),
         netlab: nethelp::Prefs::from_json(&v["netlab"]),
@@ -3000,6 +3018,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "column_order": p.column_order,
         "hide_empty_columns": p.hide_empty_columns,
         "ingress_by_host": p.ingress_by_host,
+        "netpol_grid": p.netpol_grid,
         "ctx_namespaces": p.ctx_namespaces,
         "rights": p.rights,
         "theme": p.theme,
@@ -4546,7 +4565,7 @@ impl KubedogApp {
         if self.prefs.hide_empty_columns && !cache.rows.is_empty() {
             layout.retain(|c| {
                 columns::is_fixed(c)
-                    || matches!(*c, "CPU Usage" | "Memory Usage" | "Usage" | "Backends" | "Answer")
+                    || matches!(*c, "CPU Usage" | "Memory Usage" | "Usage" | "Backends" | "Answer" | "Applies to")
                     || all_cols.iter().position(|x| x == c).map(|ci| cache.rows.iter().any(|(_, r)| r.cells.get(ci).map(|c| !c.text.is_empty() && c.text != "-").unwrap_or(false))).unwrap_or(false)
             });
         }
@@ -4647,6 +4666,14 @@ impl KubedogApp {
             ui.add_space(12.0);
         }
 
+        if kind == Kind::NetworkPolicies {
+            self.netpol_switch(ui);
+            if self.prefs.netpol_grid {
+                self.list_cache = Some(cache);
+                self.netpol_page(ui);
+                return;
+            }
+        }
         if kind == Kind::Ingresses {
             self.ingress_switch(ui);
             if self.prefs.ingress_by_host {
@@ -4947,6 +4974,11 @@ impl KubedogApp {
                                         }
                                     }
                                 }
+                            }
+                            "Applies to" if kind == Kind::NetworkPolicies => {
+                                let (t, w) = self.netpol_applies(ctx, &r.ns, &r.name);
+                                let col = match t { Tone::Muted => TEXT_SUBTLE(), Tone::Normal => TEXT_DEFAULT(), t => tone_color(t) };
+                                ui.add(egui::Label::new(RichText::new(&w).color(col).size(z(14.0))).truncate().selectable(false)).on_hover_text("The running pods in its namespace that its selector finds.");
                             }
                             "Backends" if kind == Kind::Ingresses => {
                                 let (t, w) = self.ingress_of(ctx, &r.ns, &r.name).map(|o| self.ingress_backends(ctx, o)).unwrap_or_else(|| (Tone::Muted, self.ingress_unknown(ctx)));
@@ -7324,6 +7356,7 @@ impl KubedogApp {
                         "settings" => View::Settings,
                         "pvcs" => View::Resource(Kind::PersistentVolumeClaims),
                         "ingresses" | "ingressdetail" => View::Resource(Kind::Ingresses),
+                        "netpol" => View::Resource(Kind::NetworkPolicies),
                         "secret" => View::Resource(Kind::Secrets),
                         "configmap" => View::Resource(Kind::ConfigMaps),
                         "deploylogs" | "deploy" => View::Resource(Kind::Deployments),

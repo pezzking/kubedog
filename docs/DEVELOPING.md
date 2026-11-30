@@ -118,6 +118,7 @@ platform-specific.
 | `src/app/workload.rs` | References (uses / used by) and deployment Revisions |
 | `src/app/search.rs` | The ⌘K search box |
 | `src/app/ingress.rs` | Ingresses: what answers behind each, the check of its addresses from this computer, the By host view |
+| `src/app/netpol.rs` | Network policies of a namespace read together: the grid of who may talk to whom, and what to look at |
 | `src/app/netmap.rs` | Service Map, ingress TLS certificate check |
 | `src/app/certs.rs` | Certificates: a small DER/X.509 reader, and how a secret shows them |
 | `src/app/storage.rs` | Storage usage per volume claim (kubelet stats) |

@@ -37,6 +37,17 @@ The short version is in the [README](../README.md). This is the whole list.
     **By host** (a switch above the list) shows every host once with all its paths, the service behind each and its
     state, which ingress it's from, `no certificate` for plain HTTP, and a warning when two ingresses claim the same host
     and path.
+  - **Network policies** show how many pods each is about and what its ingress and egress let through (`all denied`,
+    `2 allow rules · 5432, 53/UDP`, `not restricted`). **Who may talk to whom** (a switch above the list) reads all
+    policies of one namespace together: a grid of its workloads, from each to each and to and from outside the cluster,
+    with `no`, the ports that are let through, `open` where no policy is about it, `depends` where it hangs on
+    addresses or labels that can't be read, and `not known`. A click on a cell says why, out of the one and into the
+    other, with the policies that decide. It uses the same rules as "Can A reach B" in the Network Lab, admin policies
+    included; it's what the policies say, nothing is sent to try it, and it says when the cluster's network doesn't keep
+    to policies or has kinds of its own (Cilium, Calico, Istio) that aren't looked at. **What to look at** lists
+    workloads without any policy, workloads whose egress is limited without port 53 for DNS, policies that select no
+    pod right now and rules for a label no pod has, with the nearest label that pods do have. Rules about other
+    namespaces and address ranges are listed in words below the grid.
   - The Filter box at the top remembers the last ten filters you used (a filter counts when you leave the box
     with it, or press Enter). A click in the box lists them: a click takes one, its small x forgets it. They
     stay on this computer and aren't in the settings file.
