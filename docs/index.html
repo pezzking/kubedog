@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kubedog: a desktop app for Kubernetes clusters</title>
+<meta name="description" content="A fast desktop app for Kubernetes clusters, for macOS, Windows and Linux. It says what's wrong first and never changes a cluster without asking.">
+<link rel="icon" type="image/png" href="images/icon.png">
+<style>
+  :root {
+    --bg: #17181c; --panel: #202228; --line: #32353d; --text: #e8e9ec; --muted: #9a9ea8;
+    --accent: #f08a3c; --accent-text: #1a1206; --good: #4fbf8b; --code: #111216;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f7f6f3; --panel: #ffffff; --line: #dedbd4; --text: #1d1e22; --muted: #62656d;
+      --accent: #c9631a; --accent-text: #ffffff; --good: #1f8a5a; --code: #efede8;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Ubuntu, Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  img { max-width: 100%; height: auto; display: block; }
+  code, kbd {
+    font: 0.88em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: var(--code); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+
+  header { border-bottom: 1px solid var(--line); }
+  header .wrap { display: flex; align-items: center; gap: 12px; padding-top: 12px; padding-bottom: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 19px; color: var(--text); }
+  .brand img { width: 32px; height: 32px; }
+  nav { margin-left: auto; display: flex; gap: 18px; flex-wrap: wrap; font-size: 15px; }
+  nav a { color: var(--muted); }
+
+  .hero { text-align: center; padding: 56px 0 28px; }
+  h1 { font-size: clamp(30px, 5vw, 48px); line-height: 1.12; margin: 0 0 14px; letter-spacing: -0.02em; }
+  .hero p { color: var(--muted); max-width: 660px; margin: 0 auto 24px; font-size: 19px; }
+  .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 11px 20px; border-radius: 9px; font-weight: 600;
+    border: 1px solid var(--line); color: var(--text); background: var(--panel);
+  }
+  .btn.main { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .btn:hover { text-decoration: none; filter: brightness(1.08); }
+  .small { font-size: 14px; color: var(--muted); }
+  .shot { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
+  .hero .shot { margin-top: 36px; box-shadow: 0 18px 50px rgba(0,0,0,.28); }
+
+  section { padding: 44px 0; }
+  h2 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .lead { color: var(--muted); margin: 0 0 24px; max-width: 720px; }
+  .grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .card .body { padding: 14px 16px 16px; }
+  .card h3, .point h3 { margin: 0 0 4px; font-size: 18px; }
+  .card p, .point p { margin: 0; color: var(--muted); font-size: 15.5px; }
+  .card a.pic { display: block; border-bottom: 1px solid var(--line); }
+
+  .points { display: grid; gap: 18px 28px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .point { border-left: 3px solid var(--accent); padding-left: 14px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .chips span { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 12px; font-size: 14.5px; }
+
+  .tips { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px 28px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .tips li { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 15.5px; color: var(--muted); }
+  .tips b { color: var(--text); }
+
+  .install pre {
+    margin: 8px 0 0; padding: 10px 12px; background: var(--code); border: 1px solid var(--line);
+    border-radius: 8px; overflow-x: auto; font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  footer { border-top: 1px solid var(--line); padding: 24px 0 40px; color: var(--muted); font-size: 14.5px; }
+  footer .wrap { display: flex; gap: 8px 22px; flex-wrap: wrap; }
+  @media (max-width: 560px) { nav a.hide { display: none; } .hero { padding-top: 36px; } }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="images/icon.png" alt="" width="32" height="32">Kubedog</a>
+    <nav>
+      <a class="hide" href="#look">A look around</a>
+      <a class="hide" href="#tips">Tips</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/pezzking/kubedog">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div class="hero">
+    <h1>See what's wrong in your cluster first</h1>
+    <p>A fast desktop app for Kubernetes clusters, for macOS, Windows and Linux. It works through your own
+      <code>kubectl</code>, and it never changes a cluster without asking.</p>
+    <div class="buttons">
+      <a class="btn main" href="https://github.com/pezzking/kubedog/releases/latest">Download</a>
+      <a class="btn" href="https://github.com/pezzking/kubedog">Source on GitHub</a>
+    </div>
+    <p class="small" style="margin-top:14px">Free and open source (Apache 2.0). No account, no statistics.</p>
+    <a class="shot" href="images/workloads.png" style="display:block">
+      <img src="images/workloads.png" width="1800" height="897" alt="Workloads at a glance: what runs, what fails and why">
+    </a>
+  </div>
+
+  <section>
+    <div class="points">
+      <div class="point"><h3>What is, why, what to do</h3><p>Every page starts with a sentence: "1 workload failing", "No node found for it yet".</p></div>
+      <div class="point"><h3>Every change asks first</h3><p>The confirmation says what will happen and on which cluster. A protected cluster refuses changes.</p></div>
+      <div class="point"><h3>Works with a limited account</h3><p>Rights to a few namespaces are enough, and pages say what your account can't read.</p></div>
+      <div class="point"><h3>Works without internet</h3><p>Nothing is downloaded after installing. An Air-gapped switch makes it never ask the internet.</p></div>
+    </div>
+  </section>
+
+  <section id="look">
+    <h2>A look around</h2>
+    <p class="lead">Lists of every kind, and "superpowers": pages that answer a question instead of listing objects. Click a picture to see it full size.</p>
+    <div class="grid">
+      <div class="card">
+        <a class="pic" href="images/incident.png"><img loading="lazy" src="images/incident.png" width="1800" height="897" alt="Incident Room"></a>
+        <div class="body"><h3>Incident Room</h3><p>What changed, why it's broken, the same errors across logs, and whether A can reach B.</p></div>
+      </div>
+      <div class="card">
+        <a class="pic" href="images/netpol.png"><img loading="lazy" src="images/netpol.png" width="1800" height="1029" alt="Network policies: who may talk to whom"></a>
+        <div class="body"><h3>Who may talk to whom</h3><p>All network policies of a namespace as one grid, with what to look at: no policy, forgotten DNS, labels no pod has.</p></div>
+      </div>
+      <div class="card">
+        <a class="pic" href="images/ingress.png"><img loading="lazy" src="images/ingress.png" width="1800" height="1029" alt="Ingresses by host"></a>
+        <div class="body"><h3>Ingresses by host</h3><p>Every host once, as a link, with what answers behind it and a warning when two ingresses claim the same path.</p></div>
+      </div>
+      <div class="card">
+        <a class="pic" href="images/hive.png"><img loading="lazy" src="images/hive.png" width="1800" height="897" alt="Pod Hive"></a>
+        <div class="body"><h3>Pod Hive</h3><p>A honeycomb of pods, filled as far as each uses its memory or CPU limit. What's close to the edge stands out.</p></div>
+      </div>
+      <div class="card">
+        <a class="pic" href="images/pod.png"><img loading="lazy" src="images/pod.png" width="1800" height="897" alt="A pod's page"></a>
+        <div class="body"><h3>A pod's page</h3><p>Whether it's well, what it talks to, its containers, files and environment, and what happens if it's gone.</p></div>
+      </div>
+      <div class="card">
+        <a class="pic" href="images/shell.png"><img loading="lazy" src="images/shell.png" width="1800" height="897" alt="Shell"></a>
+        <div class="body"><h3>Shell</h3><p>Full-size terminals, each set up for one cluster, with ready commands for the tools you have.</p></div>
+      </div>
+    </div>
+    <p class="small" style="margin-top:14px">The pictures show a made-up cluster.</p>
+
+    <h3 style="margin:34px 0 0">Found by themselves when a cluster has them</h3>
+    <div class="chips">
+      <span>Argo CD</span><span>Flux</span><span>Tekton</span><span>OpenShift</span><span>Postgres (CloudNativePG)</span>
+      <span>Elasticsearch (ECK)</span><span>Pulsar</span><span>Silo and MinIO</span><span>cert-manager</span>
+      <span>External Secrets and Vault</span><span>KEDA</span><span>Kyverno and Gatekeeper</span><span>Rook Ceph</span>
+      <span>Longhorn</span><span>Velero and Kasten</span><span>Prometheus</span><span>Strimzi</span><span>and more</span>
+    </div>
+    <p class="small" style="margin-top:14px">Each can be set to Auto, On or Off; Off reads nothing for it.
+      <a href="https://github.com/pezzking/kubedog/blob/main/docs/FEATURES.md">Everything Kubedog does</a></p>
+  </section>
+
+  <section id="tips">
+    <h2>Tips and tricks</h2>
+    <p class="lead">Small things that are easy to miss.</p>
+    <ul class="tips">
+      <li><b>Search everything.</b> <kbd>⌘K</kbd> (<kbd>Ctrl+K</kbd> on Windows and Linux) finds pages and every object read so far, across all open clusters.</li>
+      <li><b>Logs of several pods side by side.</b> Tick 2 to 4 pods and choose Logs. They scroll together by time, or merge into one list.</li>
+      <li><b>Protect a cluster.</b> Click the lock next to its name and it refuses changes until you allow them. Settings > Clusters can make it start that way.</li>
+      <li><b>Find what fills a disk.</b> Open a volume claim, go to Files and click Folder sizes: the largest folders come first.</li>
+      <li><b>Right-click a row</b> for logs, shell, port forward, YAML, restart and scale. With several ticked, the menu acts on all of them.</li>
+      <li><b>Your own columns.</b> The sliders icon at the top right shows, hides and reorders columns, such as requests, limits, images and labels.</li>
+      <li><b>Switch per shell.</b> On the Shell page, <code>kx</code> and <code>kn</code> change the cluster and namespace for that shell only. Your kubeconfig isn't touched.</li>
+      <li><b>No cluster at hand?</b> The start page offers a made-up sample cluster to look around in.</li>
+      <li><b>Take your settings along.</b> Settings > General writes everything to one file for another computer. No password or key is in it.</li>
+    </ul>
+  </section>
+
+  <section id="install" class="install">
+    <h2>Install</h2>
+    <p class="lead">You need <code>kubectl</code> (or OpenShift's <code>oc</code>); the Windows installer brings one along.</p>
+    <div class="grid">
+      <div class="card"><div class="body">
+        <h3>macOS (Apple silicon)</h3>
+        <p>The <code>.dmg</code> from the download page, signed and checked by Apple. Or with Homebrew:</p>
+        <pre>brew install --cask pezzking/tap/kubedog-app</pre>
+      </div></div>
+      <div class="card"><div class="body">
+        <h3>Windows</h3>
+        <p>One <code>windows-setup.exe</code> for every 64-bit PC, no administrator needed. It isn't signed yet, so Windows asks: "More info", then "Run anyway".</p>
+      </div></div>
+      <div class="card"><div class="body">
+        <h3>Linux</h3>
+        <p>The <code>.tar.gz</code> for amd64 or arm64:</p>
+        <pre>tar xzf kubedog-*-linux-*.tar.gz
+sudo install kubedog-*/kubedog /usr/local/bin/</pre>
+      </div></div>
+    </div>
+    <p style="margin-top:22px"><a class="btn main" href="https://github.com/pezzking/kubedog/releases/latest">Go to the downloads</a></p>
+    <p class="small">macOS is used daily; Linux and Windows are less tried.
+      <a href="https://github.com/pezzking/kubedog#install">All install notes</a>, also for computers without internet.</p>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Kubedog, Apache License 2.0</span>
+    <a href="https://github.com/pezzking/kubedog">GitHub</a>
+    <a href="https://github.com/pezzking/kubedog/releases">Releases</a>
+    <a href="https://github.com/pezzking/kubedog/blob/main/docs/FEATURES.md">All features</a>
+    <a href="https://github.com/pezzking/kubedog/blob/main/THIRD-PARTY.md">Third-party components</a>
+  </div>
+</footer>
+
+</body>
+</html>

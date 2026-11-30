@@ -5,6 +5,8 @@
 A fast desktop app for Kubernetes clusters, for macOS, Windows and Linux. It talks to clusters through your own
 `kubectl`, so it works with whatever your kubeconfig can reach, and it never changes a cluster without asking.
 
+A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzking.github.io/kubedog/).
+
 ![Workloads at a glance: what runs, what fails and why](docs/images/workloads.png)
 
 ## Why Kubedog
