@@ -16,9 +16,8 @@ use resources::policy_on;
 
 /// Workloads in one grid; more are reached with the filter.
 pub(super) const MOST: usize = 30;
-/// Ports tried for one pair, and label sets of one workload.
-const PORTS: usize = 24;
-const SETS: usize = 3;
+/// Label sets of one workload that are looked at; with more, it's said to differ.
+const SETS: usize = 6;
 
 /// The pods of one workload (or a pod on its own), as policies see them.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,8 +31,10 @@ pub(super) struct Group {
 }
 
 /// Pods by what runs them. Finished pods and pods on their node's own network are left out: policies aren't about them.
-pub(super) fn groups(pods: &[&Value]) -> Vec<Group> {
+pub(super) fn groups(pods: &[&Value], policies: &[&Value]) -> Vec<Group> {
     let mut out: Vec<Group> = vec![];
+    // A label that a policy names is who the pod is, whatever it's called.
+    let named: String = policies.iter().map(|p| p["spec"].to_string()).collect();
     for p in pods {
         if p["spec"]["hostNetwork"] == true || matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed")) {
             continue;
@@ -44,7 +45,9 @@ pub(super) fn groups(pods: &[&Value]) -> Vec<Group> {
         let mut labels = p["metadata"]["labels"].clone();
         if let Some(m) = labels.as_object_mut() {
             for k in ["pod-template-hash", "controller-revision-hash", "statefulset.kubernetes.io/pod-name", "apps.kubernetes.io/pod-index", "batch.kubernetes.io/controller-uid", "controller-uid", "batch.kubernetes.io/job-name", "job-name", "pod-template-generation"] {
-                m.remove(k);
+                if !named.contains(&format!("\"{k}\"")) {
+                    m.remove(k);
+                }
             }
         } else {
             labels = serde_json::json!({});
@@ -146,7 +149,7 @@ impl Verdict {
     /// In a sentence, after "a → b: ".
     pub fn words(&self) -> String {
         match self {
-            Verdict::Open => "open: no policy is about it, either way".into(),
+            Verdict::Open => "open: no network policy is about it, either way".into(),
             Verdict::Any => "allowed, on every port".into(),
             Verdict::Ports(l) => format!("allowed on {}", l.join(", ")),
             Verdict::No => "not allowed".into(),
@@ -171,11 +174,15 @@ fn port_word(n: i64, proto: &str) -> String {
     if proto == "TCP" { n.to_string() } else { format!("{n}/{proto}") }
 }
 
-/// The single ports the policies name, in one direction or both.
-fn named_ports(policies: &[&Value]) -> Vec<(i64, String)> {
+/// The ports named by the policies that are about this pair: out of the one, into the other. A range counts by
+/// its first port.
+fn named_ports(policies: &[&Value], a: Option<&Value>, b: Option<&Value>) -> Vec<(i64, String)> {
     let mut v = vec![];
     for p in policies {
-        for key in ["ingress", "egress"] {
+        for (key, me) in [("ingress", b), ("egress", a)] {
+            if !me.map(|l| selects(p, l)).unwrap_or(false) {
+                continue;
+            }
             for x in p["spec"][key].as_array().into_iter().flatten().flat_map(|r| r["ports"].as_array().into_iter().flatten()) {
                 if let Some(n) = x["port"].as_i64() {
                     let e = (n, x["protocol"].as_str().unwrap_or("TCP").to_string());
@@ -231,15 +238,23 @@ fn pair(w: &World, a: Option<&Value>, b: Option<&Value>, b_ports: &[(String, i64
         return cell(if first.1 { Verdict::Open } else { Verdict::Any }, first);
     }
     let mut tries: Vec<(i64, String)> = b_ports.iter().map(|p| (p.1, p.2.clone())).collect();
-    for p in named_ports(w.policies) {
+    for p in named_ports(w.policies, a, b) {
         if !tries.contains(&p) {
             tries.push(p);
         }
     }
     tries.sort();
-    tries.truncate(PORTS);
     let mut yes: Vec<String> = vec![];
     let mut why = None;
+    // Every port of another protocol than TCP.
+    for proto in ["UDP", "SCTP"] {
+        let r = pair_on(w, a, b, &names, probe(w.policies), proto);
+        if r.0 == Say::Yes {
+            yes.push(format!("any/{proto}"));
+            tries.retain(|t| t.1 != proto);
+            why.get_or_insert(r);
+        }
+    }
     let mut worst = first.0;
     let mut kept = first;
     for (n, proto) in &tries {
@@ -271,13 +286,17 @@ fn pair(w: &World, a: Option<&Value>, b: Option<&Value>, b_ports: &[(String, i64
 fn between(w: &World, a: Option<&Group>, b: Option<&Group>) -> Cell {
     let sets = |g: Option<&Group>| -> Vec<Option<Value>> { g.map(|g| g.labels.iter().take(SETS).cloned().map(Some).collect()).unwrap_or_else(|| vec![None]) };
     let ports = b.map(|g| g.ports.as_slice()).unwrap_or(&[]);
+    let differs = Cell { verdict: Verdict::Differs, out: String::new(), inn: String::new(), by: vec![] };
+    if a.map(|g| g.labels.len() > SETS).unwrap_or(false) || b.map(|g| g.labels.len() > SETS).unwrap_or(false) {
+        return differs;
+    }
     let mut first: Option<Cell> = None;
     for x in sets(a) {
         for y in sets(b) {
             let c = pair(w, x.as_ref(), y.as_ref(), ports);
             match &first {
                 None => first = Some(c),
-                Some(f) if f.verdict != c.verdict => return Cell { verdict: Verdict::Differs, out: String::new(), inn: String::new(), by: vec![] },
+                Some(f) if f.verdict != c.verdict => return differs,
                 _ => {}
             }
         }
@@ -362,7 +381,7 @@ pub(super) fn findings(policies: &[&Value], pods: &[&Value], g: &[Group]) -> Vec
     for x in g {
         let (i, e) = (about(x, true), about(x, false));
         if i.is_empty() && e.is_empty() {
-            out.push((Tone::Warning, format!("{} has no policy at all", x.name), format!("Everything may reach it and it may reach everything. {}.", many(x.pods as i64, "pod"))));
+            out.push((Tone::Warning, format!("{} has no network policy", x.name), format!("Everything may reach it and it may reach everything. {}.", many(x.pods as i64, "pod"))));
         } else if !e.is_empty() && !e.iter().any(|p| p["spec"]["egress"].as_array().into_iter().flatten().any(lets_dns)) {
             out.push((Tone::Warning, format!("{} can't look up names", x.name), format!("What it may send is limited by {}, and no rule lets port 53 (DNS) through.", e.iter().map(|p| name_of(p)).collect::<Vec<_>>().join(", "))));
         }
@@ -494,14 +513,20 @@ impl KubedogApp {
         let policies = self.refs(ctx, Kind::NetworkPolicies, ns).unwrap_or_default();
         let pods = self.refs(ctx, Kind::Pods, ns).unwrap_or_default();
         let live: Vec<&Value> = pods.iter().filter(|x| !matches!(x["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))).copied().collect();
-        let all = groups(&live);
+        let all = groups(&live, &policies);
         let q = self.search.to_lowercase();
         let mut shown: Vec<Group> = all.iter().filter(|g| q.is_empty() || g.name.to_lowercase().contains(&q)).cloned().collect();
         let more = all.len() - shown.len().min(MOST);
         shown.truncate(MOST);
         let ns_labels = self.refs(ctx, Kind::Namespaces, "").and_then(|l| l.into_iter().find(|o| name_of(o) == ns).map(|o| o["metadata"]["labels"].clone()));
-        let w = World { ns, policies: &policies, adm: self.kind_known(ctx, ANP), base: self.kind_known(ctx, BANP), ns_labels };
         let mut notes = vec![];
+        // Admin policies go before network policies. Where they can't be seen (a limited account, mostly), the grid
+        // would say "not known" everywhere: it shows what the network policies say, and says so.
+        let (adm, base) = (self.kind_known(ctx, ANP), self.kind_known(ctx, BANP));
+        if let Some(e) = adm.as_ref().err().or(base.as_ref().err()) {
+            notes.push(if e == netlab::READING { "Admin policies are still being read: this is only what the network policies say.".into() } else { format!("Admin policies go before network policies, and {e}: this is only what the network policies say.") });
+        }
+        let w = World { ns, policies: &policies, adm: Ok(adm.unwrap_or(&[])), base: Ok(base.unwrap_or(&[])), ns_labels };
         let net = self.net_name(ctx);
         match netlab::keeps_policies(net.as_deref()) {
             Some(false) => notes.push(format!("{} doesn't keep to network policies: this is what they say, not what happens.", net.as_deref().unwrap_or("This network"))),
@@ -524,8 +549,8 @@ impl KubedogApp {
                 Err(e) => notes.push(format!("{what}: {e}.")),
             }
         }
-        if self.kind_known(ctx, ANP).is_err_and(|e| e.contains("which kinds")) {
-            notes.push("Whether the cluster has admin policies, or policies of its network, can't be seen with your account.".into());
+        if self.kind_known(ctx, CILIUM).is_err_and(|e| e.contains("which kinds")) {
+            notes.push("Whether the network has policies of its own kind (Cilium, Calico, Istio) can't be seen with your account either.".into());
         }
         Page { ctx: ctx.into(), ns: ns.into(), cells: grid(&w, &shown), findings: findings(&policies, &live, &all), beyond: beyond(&policies), groups: shown, more, notes, policies: policies.len() }
     }
@@ -678,7 +703,7 @@ impl KubedogApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    for (v, what) in [(Verdict::Any, "allowed (its ports)"), (Verdict::No, "not allowed"), (Verdict::Open, "open: no policy is about it"), (Verdict::Unsure, "depends, or differs per pod"), (Verdict::Unknown, "not known")] {
+                    for (v, what) in [(Verdict::Any, "allowed (its ports)"), (Verdict::No, "not allowed"), (Verdict::Open, "open: no network policy is about it"), (Verdict::Unsure, "depends, or differs per pod"), (Verdict::Unknown, "not known")] {
                         pill(ui, what, if v == Verdict::Unknown { TEXT_SUBTLE() } else { tone_color(v.tone()) });
                     }
                 });
@@ -774,7 +799,7 @@ mod tests {
         l.push(json!({"metadata": {"name": "done", "labels": {"app": "job"}}, "status": {"phase": "Succeeded"}}));
         l.push(json!({"metadata": {"name": "agent", "labels": {"app": "agent"}}, "spec": {"hostNetwork": true}}));
         l.push(json!({"metadata": {"name": "lonely"}, "spec": {}}));
-        let g = groups(&l.iter().collect::<Vec<_>>());
+        let g = groups(&l.iter().collect::<Vec<_>>(), &[]);
         assert_eq!(g.iter().map(|g| (g.name.as_str(), g.pods)).collect::<Vec<_>>(), vec![("api", 1), ("db", 1), ("lonely", 1), ("web", 2), ("worker", 1)]);
         // The template's hash isn't who a pod is: two pods of one workload are one set of labels.
         assert_eq!(g[3].labels, vec![json!({"app": "web"})]);
@@ -785,7 +810,7 @@ mod tests {
     fn who_may_talk_to_whom() {
         let (pods, policies) = shop();
         let (pods, policies): (Vec<&Value>, Vec<&Value>) = (pods.iter().collect(), policies.iter().collect());
-        let g = groups(&pods);
+        let g = groups(&pods, &policies);
         let w = world(&policies);
         let cells = grid(&w, &g);
         let at = |a: &str, b: &str| {
@@ -824,7 +849,7 @@ mod tests {
     fn the_same_as_the_path() {
         let (pods, policies) = shop();
         let (pods, policies): (Vec<&Value>, Vec<&Value>) = (pods.iter().collect(), policies.iter().collect());
-        let g = groups(&pods);
+        let g = groups(&pods, &policies);
         let w = world(&policies);
         let nsl = json!({"kubernetes.io/metadata.name": "shop"});
         for a in &g {
@@ -846,7 +871,7 @@ mod tests {
     fn not_known_is_never_fine() {
         let pods = [pod("web-1", "web", 8080), pod("db-1", "db", 5432)];
         let pods: Vec<&Value> = pods.iter().collect();
-        let g = groups(&pods);
+        let g = groups(&pods, &[]);
         // A rule that names namespaces by a label, and the namespace's labels can't be read: it depends.
         let p = [np("db-in", json!({"podSelector": {"matchLabels": {"app": "db"}}, "ingress": [{"from": [{"namespaceSelector": {"matchLabels": {"team": "shop"}}}]}]}))];
         let p: Vec<&Value> = p.iter().collect();
@@ -870,7 +895,7 @@ mod tests {
         let q = [np("replica-open", json!({"podSelector": {"matchLabels": {"role": "replica"}}, "ingress": [{}]})), np("db-closed", json!({"podSelector": {"matchLabels": {"app": "db"}}, "ingress": []}))];
         let q: Vec<&Value> = q.iter().collect();
         let both = [pod("web-1", "web", 8080), pod("db-1", "db", 5432), odd];
-        let g2 = groups(&both.iter().collect::<Vec<_>>());
+        let g2 = groups(&both.iter().collect::<Vec<_>>(), &q);
         assert_eq!(grid(&world(&q), &g2)[1][0].verdict, Verdict::Differs);
     }
 
@@ -879,10 +904,10 @@ mod tests {
         let (pods, mut policies) = shop();
         policies.push(np("cache-allow", json!({"podSelector": {"matchLabels": {"app": "wbe"}}, "ingress": [{"from": [{"podSelector": {"matchLabels": {"tier": "search"}}}, {"podSelector": {"matchLabels": {"app": "apii"}}}, {"namespaceSelector": {}, "podSelector": {"matchLabels": {"app": "nobody"}}}]}]})));
         let (pods, policies): (Vec<&Value>, Vec<&Value>) = (pods.iter().collect(), policies.iter().collect());
-        let g = groups(&pods);
+        let g = groups(&pods, &policies);
         let f = findings(&policies, &pods, &g);
         let heads: Vec<&str> = f.iter().map(|x| x.1.as_str()).collect();
-        assert!(heads.contains(&"worker has no policy at all"), "{heads:?}");
+        assert!(heads.contains(&"worker has no network policy"), "{heads:?}");
         // web's egress is limited and nothing lets 53 through; api has a rule for it.
         assert!(heads.contains(&"web can't look up names") && !heads.contains(&"api can't look up names"), "{heads:?}");
         let sel = f.iter().find(|x| x.1 == "cache-allow selects no pod right now").unwrap();
@@ -902,6 +927,45 @@ mod tests {
         let f = findings(&[], &pods, &g);
         assert_eq!(f.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), vec!["No network policies in this namespace"]);
         assert!(findings(&[], &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn many_ports_and_named_labels() {
+        // More ports in the namespace's policies than anyone would try one by one: the pair's own still count.
+        let mut pods = vec![];
+        let mut policies = vec![];
+        for i in 0..40 {
+            pods.push(pod(&format!("a{i}-1"), &format!("a{i}"), 9000 + i));
+            policies.push(np(&format!("p{i}"), json!({"podSelector": {"matchLabels": {"app": format!("a{i}")}}, "ingress": [{"from": [{"podSelector": {"matchLabels": {"app": format!("a{}", (i + 1) % 40)}}}], "ports": [{"port": 9000 + i}]}]})));
+        }
+        let (pods, policies): (Vec<&Value>, Vec<&Value>) = (pods.iter().collect(), policies.iter().collect());
+        let g = groups(&pods, &policies);
+        let cells = grid(&world(&policies), &g);
+        let at = |a: &str, b: &str| cells[g.iter().position(|x| x.name == a).unwrap()][g.iter().position(|x| x.name == b).unwrap()].verdict.clone();
+        assert_eq!(at("a39", "a38"), Verdict::Ports(vec!["9038".into()]));
+        assert_eq!(at("a1", "a0"), Verdict::Ports(vec!["9000".into()]));
+        assert_eq!(at("a0", "a1"), Verdict::No);
+        // Every UDP port, and nothing else.
+        let u = [np("udp", json!({"podSelector": {}, "ingress": [{"ports": [{"protocol": "UDP"}]}]}))];
+        let u: Vec<&Value> = u.iter().collect();
+        let two = [pod("web-1", "web", 8080), pod("db-1", "db", 5432)];
+        let two: Vec<&Value> = two.iter().collect();
+        assert_eq!(grid(&world(&u), &groups(&two, &u))[1][0].verdict, Verdict::Ports(vec!["any/UDP".into()]));
+        // A label that's dropped as "per pod" stays when a policy names it.
+        let mut j = pod("job-1", "job", 8080);
+        j["metadata"]["labels"]["job-name"] = json!("nightly");
+        let by_job = [np("job-closed", json!({"podSelector": {"matchLabels": {"job-name": "nightly"}}, "ingress": []}))];
+        let by_job: Vec<&Value> = by_job.iter().collect();
+        let l = [j, pod("web-1", "web", 8080)];
+        let l: Vec<&Value> = l.iter().collect();
+        let g = groups(&l, &by_job);
+        assert_eq!(grid(&world(&by_job), &g)[1][0].verdict, Verdict::No);
+        assert!(findings(&by_job, &l, &g).iter().all(|f| !f.1.starts_with("job has no")));
+        // More label sets in one workload than are looked at: it's said to differ, not guessed.
+        let mut many: Vec<Value> = (0..8).map(|i| { let mut p = pod(&format!("web-{i}"), "web", 8080); p["metadata"]["labels"]["shard"] = json!(i.to_string()); p }).collect();
+        many.push(pod("db-1", "db", 5432));
+        let many: Vec<&Value> = many.iter().collect();
+        assert_eq!(grid(&world(&u), &groups(&many, &u))[0][1].verdict, Verdict::Differs);
     }
 
     #[test]

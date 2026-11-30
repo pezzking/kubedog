@@ -43,7 +43,7 @@ The short version is in the [README](../README.md). This is the whole list.
     with `no`, the ports that are let through, `open` where no policy is about it, `depends` where it hangs on
     addresses or labels that can't be read, and `not known`. A click on a cell says why, out of the one and into the
     other, with the policies that decide. It uses the same rules as "Can A reach B" in the Network Lab, admin policies
-    included; it's what the policies say, nothing is sent to try it, and it says when the cluster's network doesn't keep
+    included (where your account can't see those, it shows what the network policies say and says so); it's what the policies say, nothing is sent to try it, and it says when the cluster's network doesn't keep
     to policies or has kinds of its own (Cilium, Calico, Istio) that aren't looked at. **What to look at** lists
     workloads without any policy, workloads whose egress is limited without port 53 for DNS, policies that select no
     pod right now and rules for a label no pod has, with the nearest label that pods do have. Rules about other
