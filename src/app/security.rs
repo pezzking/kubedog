@@ -304,12 +304,19 @@ impl KubedogApp {
         if self.power_off("security") { vec![] } else { KINDS.to_vec() }
     }
 
+    /// The list that says whether a cluster is OpenShift was read (and not refused).
+    fn crds_read(&self, c: &str) -> bool {
+        self.lists.get(&Self::list_key(c, Kind::CustomResourceDefinitions)).map(|l| l.fetched.is_some()).unwrap_or(false) && self.missing(c, Kind::CustomResourceDefinitions).is_none()
+    }
+
     fn security_findings(&self) -> Vec<Finding> {
         let mut out = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             let r = |k: Kind| self.refs(c, k, "");
             let (ns, pods, pol, svc, ing, crb) = (r(Kind::Namespaces), r(Kind::Pods), r(Kind::NetworkPolicies), r(Kind::Services), r(Kind::Ingresses), r(Kind::ClusterRoleBindings));
-            out.extend(findings(c, self.is_openshift(c), &|n| self.ns_ok(n), ns.as_deref(), pods.as_deref(), pol.as_deref(), svc.as_deref(), ing.as_deref(), crb.as_deref()));
+            // Not known whether it's OpenShift (its custom kinds aren't read): Pod Security levels aren't judged.
+            let openshift = self.is_openshift(c) || !self.crds_read(c);
+            out.extend(findings(c, openshift, &|n| self.ns_ok(n), ns.as_deref(), pods.as_deref(), pol.as_deref(), svc.as_deref(), ing.as_deref(), crb.as_deref()));
         }
         out
     }
@@ -335,6 +342,9 @@ impl KubedogApp {
         let mut notes = vec![];
         if !gone.is_empty() {
             notes.push(format!("Not looked at, so nothing is said about it: {}.", gone.join("; ")));
+        }
+        if self.active.iter().any(|c| self.ctx_shown(c) && !self.is_openshift(c) && !self.crds_read(c)) {
+            notes.push("Pod Security levels weren't judged: the custom resource definitions aren't read, so it isn't known whether this is OpenShift.".into());
         }
         if self.active.iter().any(|c| self.ctx_shown(c) && self.is_openshift(c)) {
             notes.push("On OpenShift the rights a pod may have come from its SCC, not from a Pod Security level: see OpenShift > Security.".into());
@@ -367,8 +377,9 @@ impl KubedogApp {
                 Side::None,
             );
             ui.add_space(10.0);
-            let rows: Vec<Item> = ns.iter().take(30).map(|(c, n, points, count, worst)| Item::new(tone_of((*points).min(if *points >= 12 { 7 } else { 6 })), vec![format!("{}{n}", pre(c)), points.to_string(), many(*count as i64, "finding"), worst.to_string()]).go(Some(obj(c, Kind::Namespaces, "", n)))).collect();
-            go = table(ui, &format!("Namespaces by risk ({})", ns.len()), "points added up; the most first", &[("Namespace", 0.3), ("Points", 0.1), ("", 0.15), ("Worst", 0.45)], &rows, 30, "None with a finding.").or(go.take());
+            let rows: Vec<Item> = ns.iter().map(|(c, n, points, count, worst)| Item::new(tone_of((*points).min(if *points >= 12 { 7 } else { 6 })), vec![format!("{}{n}", pre(c)), points.to_string(), many(*count as i64, "finding"), worst.to_string()]).go(Some(obj(c, Kind::Namespaces, "", n)))).collect();
+            let rows = self.op_filter(rows);
+            go = table(ui, &format!("Namespaces by risk ({})", rows.len()), "points added up; the most first", &[("Namespace", 0.3), ("Points", 0.1), ("", 0.15), ("Worst", 0.45)], &rows, 30, "None with a finding.").or(go.take());
             for ch in CHECKS.iter() {
                 let mut l: Vec<&Finding> = all.iter().filter(|f| f.check == ch.id).collect();
                 if l.is_empty() {
@@ -376,8 +387,12 @@ impl KubedogApp {
                 }
                 l.sort_by(|a, b| b.points.cmp(&a.points).then_with(|| (&a.ctx, &a.ns, &a.name).cmp(&(&b.ctx, &b.ns, &b.name))));
                 let items: Vec<Item> = l.iter().map(|f| Item::new(tone_of(f.points), vec![format!("{}{}", pre(&f.ctx), if f.ns.is_empty() || f.ns == f.name { f.name.clone() } else { format!("{}/{}", f.ns, f.name) }), f.what.clone()]).tip(f.what.clone()).go(f.go.clone())).collect();
+                let items = self.op_filter(items);
+                if items.is_empty() {
+                    continue;
+                }
                 ui.add_space(10.0);
-                go = table(ui, &format!("{} ({})", ch.head, l.len()), ch.why, &[("Where", 0.42), ("What", 0.58)], &items, 60, "").or(go.take());
+                go = table(ui, &format!("{} ({})", ch.head, items.len()), ch.why, &[("Where", 0.42), ("What", 0.58)], &items, 60, "").or(go.take());
                 let mut open = self.security.open.contains(ch.id) || (self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_FIX").is_ok());
                 let was = open;
                 ui.add_space(2.0);

@@ -40,6 +40,11 @@ fn line(l: &str, f: &Facts) -> Option<Option<Offer>> {
     let l = l.trim().trim_matches(|c| c == '`' || c == '*').trim();
     let l = l.strip_prefix("- ").unwrap_or(l);
     let w: Vec<&str> = l.strip_prefix("DO ")?.split_whitespace().collect();
+    // Only "DO <verb> F<n> …" is a proposal; anything else that starts with DO is a sentence ("DO NOT scale down").
+    let numbered = |t: &str| t.trim_matches(|c| c == '[' || c == ']').strip_prefix(['F', 'f']).map(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).unwrap_or(false);
+    if !w.get(1).map(|t| numbered(t)).unwrap_or(false) {
+        return None;
+    }
     let target = |t: &str| -> Option<Selected> {
         let n: usize = t.trim_matches(|c| c == '[' || c == ']').strip_prefix(['F', 'f'])?.parse().ok()?;
         match &f.list.get(n.checked_sub(1)?)?.go {
@@ -151,6 +156,7 @@ mod tests {
         none("DO restart F1 --force");
         none("Please DO restart F1"); // not a line of its own
         assert_eq!(offers("DO delete F1\nx", &f).0, "x", "a refused proposal isn't shown either");
+        assert_eq!(offers("DO NOT scale this down.\nDO restart web", &f).0, "DO NOT scale this down.\nDO restart web", "a sentence stays a sentence");
         // The same one twice is one button, and there are three at most.
         assert_eq!(offers("DO restart F1\nDO restart F1", &f).1.len(), 1);
         assert_eq!(offers("DO restart F1\nDO scale F1 to 2\nDO scale F1 to 3\nDO scale F1 to 4\nDO restart F3", &f).1.len(), 3);

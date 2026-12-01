@@ -58,6 +58,11 @@ fn flag(w: &[String], name: &str) -> Option<String> {
     None
 }
 
+/// The same, by any of its names (`--tensor-parallel-size`, `-tp`).
+fn flag_any(w: &[String], names: &[&str]) -> Option<String> {
+    names.iter().find_map(|n| flag(w, n))
+}
+
 /// The container that runs vLLM: by its image's name (`vllm-openai`, `vllm-cpu`…), or, for an image kept under
 /// another name, by its command (`vllm serve`, or the API server's module). A router in front of them isn't one.
 fn server(p: &Value) -> Option<&Value> {
@@ -76,15 +81,15 @@ fn model_of(w: &[String]) -> String {
     flag(w, "--served-model-name").or_else(|| flag(w, "--model")).or_else(|| w.iter().position(|x| x == "serve").and_then(|i| w.get(i + 1)).filter(|x| !x.starts_with('-')).cloned()).unwrap_or_default()
 }
 
-const SETTINGS: [(&str, &str); 8] = [
-    ("--max-model-len", "Longest input and answer together (tokens)"),
-    ("--gpu-memory-utilization", "Share of GPU memory it takes"),
-    ("--tensor-parallel-size", "GPUs one copy is spread over"),
-    ("--pipeline-parallel-size", "Stages in a row"),
-    ("--quantization", "Quantization"),
-    ("--dtype", "Number type"),
-    ("--max-num-seqs", "Requests at once"),
-    ("--enable-lora", "LoRA adapters"),
+const SETTINGS: [(&[&str], &str); 8] = [
+    (&["--max-model-len"], "Longest input and answer together (tokens)"),
+    (&["--gpu-memory-utilization", "--device-memory-utilization"], "Share of GPU memory it takes"),
+    (&["--tensor-parallel-size", "-tp"], "GPUs one copy is spread over"),
+    (&["--pipeline-parallel-size", "-pp"], "Stages in a row"),
+    (&["--quantization", "-q"], "Quantization"),
+    (&["--dtype"], "Number type"),
+    (&["--max-num-seqs"], "Requests at once"),
+    (&["--enable-lora"], "LoRA adapters"),
 ];
 
 /// Seconds a container has from its start before a probe has it restarted.
@@ -152,7 +157,7 @@ fn find(ctx: &str, pods: &[Value]) -> Vec<Found> {
                     id,
                     model: model_of(&w),
                     port: flag(&w, "--port").and_then(|p| p.parse().ok()).unwrap_or(8000),
-                    settings: SETTINGS.iter().filter_map(|(f, label)| flag(&w, f).or_else(|| w.iter().any(|x| x == f).then(|| "on".to_string())).map(|v| (*label, v))).collect(),
+                    settings: SETTINGS.iter().filter_map(|(f, label)| flag_any(&w, f).or_else(|| w.iter().any(|x| f.contains(&x.as_str())).then(|| "on".to_string())).map(|v| (*label, v))).collect(),
                     gpus: pod.gpus,
                     gpu_kind: kinds.first().map(|k| k.0.clone()).unwrap_or_default(),
                     key: w.iter().any(|x| x == "--api-key" || x.starts_with("--api-key=")) || env("VLLM_API_KEY").is_some(),
@@ -283,7 +288,7 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
     let id = &f.id;
     let up: Vec<&Pod> = f.pods.iter().filter(|p| p.ready).collect();
     let asked: Vec<&&Pod> = up.iter().take(6).collect();
-    let answers: Vec<Result<(bool, Option<Vec<silo::Metric>>, u16), String>> = std::thread::scope(|sc| {
+    let answers: Vec<Result<(u16, Option<Vec<silo::Metric>>, u16), String>> = std::thread::scope(|sc| {
         let hs: Vec<_> = asked
             .iter()
             .map(|p| {
@@ -291,7 +296,7 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
                     let t = login::tunnel(k, &id.ctx, &id.ns, &format!("pod/{}", p.name), f.port)?;
                     let g = login::get(&login::Auth::None, &format!("http://{}:{}", p.name, f.port), &t, &["/health".to_string(), "/metrics".to_string()], None)?;
                     let code = |i: usize| g.get(i).map(|x| x.0).unwrap_or(0);
-                    Ok((code(0) == 200, g.get(1).filter(|x| x.0 == 200).map(|x| silo::metrics(&x.1)), code(1)))
+                    Ok((code(0), g.get(1).filter(|x| x.0 == 200).map(|x| silo::metrics(&x.1)), code(1)))
                 })
             })
             .collect();
@@ -299,11 +304,13 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
     });
     let mut errors: Vec<String> = vec![];
     let mut metrics: Vec<Vec<silo::Metric>> = vec![];
-    let (mut healthy, mut refused) = (0, None);
+    // Of the pods that answered at all: how many said they're well, and how many said so or not (a refusal says neither).
+    let (mut healthy, mut said, mut refused) = (0, 0, None);
     for (p, a) in asked.iter().zip(answers) {
         match a {
-            Ok((ok, m, code)) => {
-                healthy += ok as usize;
+            Ok((health, m, code)) => {
+                healthy += (health == 200) as usize;
+                said += !matches!(health, 401 | 403) as usize;
                 match m {
                     Some(m) => metrics.push(m),
                     None => refused = Some(code),
@@ -329,7 +336,7 @@ fn fetch(k: &Kubectl, f: &Found) -> Result<String, String> {
             None => errors.push(format!("{}: its log couldn't be read", p.name)),
         }
     }
-    out["asked"] = asked.len().into();
+    out["asked"] = said.into();
     out["unasked"] = up.len().saturating_sub(asked.len()).into();
     out["healthy"] = healthy.into();
     out["got"] = metrics.len().into();
@@ -471,7 +478,7 @@ impl KubedogApp {
                     out.push((true, format!("vLLM {} serves the model {}", x.id.name, x.model)));
                 }
                 let data = self.served.get(&Self::vllm_key(&x.id)).and_then(|s| s.data.clone());
-                for ch in checks(&x, data.as_ref()).iter().filter(|c| matches!(c.tone, Tone::Danger | Tone::Warning)).skip(if up < x.pods.len() { 1 } else { 0 }) {
+                for ch in checks(&x, data.as_ref()).iter().filter(|c| matches!(c.tone, Tone::Danger | Tone::Warning) && c.title != "Pods") {
                     out.push((false, format!("vLLM {}: {}", x.id.name, ch.title)));
                 }
             }
@@ -825,6 +832,10 @@ mod tests {
         v["healthy"] = 1.into();
         v["got"] = 1.into();
         let t: Vec<(Tone, String)> = checks(&f, Some(&v)).into_iter().map(|c| (c.tone, c.title)).collect();
+        // Nothing answered (no right to forward a port): nothing is said about its health.
+        let none = json!({ "asked": 0, "healthy": 0, "got": 0, "errors": ["llm-1-a: forbidden"] });
+        let t0: Vec<String> = checks(&f, Some(&none)).into_iter().map(|c| c.title).collect();
+        assert!(!t0.contains(&"Health".to_string()) && t0.contains(&"Couldn't ask a pod".to_string()), "{t0:?}");
         assert!(t.contains(&(Tone::Warning, "Requests are waiting".into())) && t.contains(&(Tone::Warning, "Its cache is full".into())) && t.contains(&(Tone::Success, "Health".into())), "{t:?}");
     }
 
