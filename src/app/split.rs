@@ -761,11 +761,8 @@ impl KubedogApp {
             self.save();
         }
         ui.horizontal(|ui| {
-            self.log_filter_box(ui, "Filter lines of all pods…", 260.0);
-            let mark = self.log_mark();
-            let with = if mark.is_empty() { None } else { self.split.as_ref().map(|s| s.logs.iter().map(|p| p.lines.iter().filter(|l| l.low.contains(&mark)).count()).sum::<usize>()) };
             let (n, live) = self.split.as_ref().map(|s| (s.logs.iter().map(|p| p.lines.len()).sum::<usize>(), s.logs.iter().filter(|p| p.running).count())).unwrap_or((0, 0));
-            ui.label(RichText::new(lines_said(n, with)).color(TEXT_PLACEHOLDER()).size(z(12.0)));
+            self.log_filter_box(ui, "Filter lines of all pods…", 260.0, n);
             if live > 0 {
                 ui.label(RichText::new(format!("● {live} live")).color(SUCCESS()).size(z(12.0)));
             }
@@ -833,6 +830,29 @@ impl KubedogApp {
         let full = self.split.as_ref().and_then(|s| s.full);
         // Which part was scrolled by hand this time, and to what moment.
         let mut moved: Option<(usize, Goto, Option<i64>)> = None;
+        // The lines with the text looked for, of all parts in time order; going to one moves its part there, and
+        // the others follow by time when they scroll together.
+        let (hide, mark) = (self.log_hide(), self.log_mark());
+        let hidden = self.log_prefs.hidden_levels.clone();
+        let mut find = std::mem::take(&mut self.log_find);
+        if let Some(s) = self.split.as_mut().filter(|_| !mark.is_empty()) {
+            s.merge_fresh();
+            let hits: Vec<(usize, logfind::Key)> = s.merge.1.iter().copied().filter(|(pi, li)| {
+                let l = &s.logs[*pi as usize].lines[*li as usize];
+                passes(l, &hidden, &hide) && l.low.contains(&mark)
+            }).enumerate().collect();
+            if let (Some(_), Some((pi, li))) = (find.turn(&hits), find.at) {
+                let p = &mut s.logs[pi as usize];
+                let order = p.shown_order(&hidden, &hide);
+                if let Some(row) = order.iter().position(|k| *k == li as usize) {
+                    let to = Goto::Line(row.saturating_sub(2));
+                    p.goto = Some(to);
+                    let t = carried(order[..=row].iter().map(|k| p.lines[*k].at)).last().copied().filter(|t| *t != i64::MIN);
+                    moved = Some((pi as usize, to, t));
+                }
+            }
+        }
+        self.log_find = find;
         self.split_room(ui, n, full, true, |app, ui, i| {
             if let Some(m) = app.split_part(ui, i, clusters) {
                 moved = Some((i, m.0, m.1));
@@ -948,6 +968,7 @@ impl KubedogApp {
         let hidden = self.log_prefs.hidden_levels.clone();
         let (filter, mark) = (self.log_hide(), self.log_mark());
         let (wrap, ts, log_size) = (self.log_prefs.wrap, self.log_prefs.timestamps, self.prefs.log_size);
+        let at = self.log_find.at;
         let part = self.split.as_mut()?.logs.get_mut(i)?;
         if let Some(e) = &part.error {
             Frame::new().fill(DANGER().gamma_multiply(0.10)).stroke(Stroke::new(1.0, DANGER().gamma_multiply(0.5))).corner_radius(CornerRadius::same(5)).inner_margin(Margin::symmetric(8, 5)).show(ui, |ui| {
@@ -968,6 +989,7 @@ impl KubedogApp {
             part.lines.iter().enumerate().filter(|(_, l)| passes(l, &hidden, &filter)).map(|(k, _)| k).collect()
         };
         let goto = part.goto.take();
+        let at = at.filter(|a| a.0 as usize == i).map(|a| a.1 as usize);
         let mut out: Option<(Goto, Option<i64>)> = None;
         Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(5)).inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1008,7 +1030,7 @@ impl KubedogApp {
                     let mut found = false;
                     for (k, li) in shown.iter().enumerate().skip(start) {
                         let l = &part.lines[*li];
-                        let r = ui.add(egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level), &mark)).wrap());
+                        let r = log_row(ui, egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level), &mark)).wrap(), at == Some(*li));
                         if !found && r.rect.bottom() > clip.top() {
                             top = k;
                             found = true;
@@ -1025,7 +1047,7 @@ impl KubedogApp {
                 let o = sa.show_rows(ui, row_h, shown.len(), |ui, range| {
                     for li in &shown[range] {
                         let l = &part.lines[*li];
-                        ui.add(egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level), &mark)).extend());
+                        log_row(ui, egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level), &mark)).extend(), at == Some(*li));
                     }
                 });
                 (((o.state.offset().y / step).floor().max(0.0) as usize).min(shown.len().saturating_sub(1)), o.state.offset().y + o.inner_rect.height() >= o.content_size.y - 2.0)
@@ -1043,12 +1065,9 @@ impl KubedogApp {
         let hidden = self.log_prefs.hidden_levels.clone();
         let (filter, mark) = (self.log_hide(), self.log_mark());
         let (wrap, ts, log_size) = (self.log_prefs.wrap, self.log_prefs.timestamps, self.prefs.log_size);
+        let mut find = std::mem::take(&mut self.log_find);
         let Some(s) = self.split.as_mut() else { return };
-        let key: Vec<(u64, usize)> = s.logs.iter().map(|p| (p.gen, p.lines.len())).collect();
-        if s.merge.0 != key {
-            let parts: Vec<&[SLine]> = s.logs.iter().map(|p| p.lines.as_slice()).collect();
-            s.merge = (key, merge(&parts));
-        }
+        s.merge_fresh();
         let names = short_names(&s.logs.iter().map(|p| (p.pod.sel.ctx.clone(), p.pod.sel.ns.clone(), p.pod.sel.name.clone())).collect::<Vec<_>>());
         // Who's who.
         ui.horizontal_wrapped(|ui| {
@@ -1075,6 +1094,15 @@ impl KubedogApp {
             }
         }
         let order: Vec<(u8, u32)> = s.merge.1.iter().copied().filter(|(pi, li)| passes(&s.logs[*pi as usize].lines[*li as usize], &hidden, &filter)).collect();
+        let hits: Vec<(usize, logfind::Key)> = if mark.is_empty() {
+            vec![]
+        } else {
+            order.iter().enumerate().filter(|(_, (pi, li))| s.logs[*pi as usize].lines[*li as usize].low.contains(&mark)).map(|(row, k)| (row, *k)).collect()
+        };
+        let to = find.turn(&hits);
+        let at = find.at;
+        self.log_find = find;
+        let Some(s) = self.split.as_mut() else { return };
         let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(4);
         let logs = &s.logs;
         let job = |ui: &Ui, pi: u8, li: u32| {
@@ -1098,23 +1126,43 @@ impl KubedogApp {
                 return;
             }
             let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(log_size)));
+            let step = row_h + ui.spacing().item_spacing.y;
+            let mut sa = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
+            sa = sa.id_salt("split-merged").auto_shrink([false, false]).stick_to_bottom(to.is_none());
+            if let (Some(row), false) = (to, wrap) {
+                sa = sa.vertical_scroll_offset(row.saturating_sub(3) as f32 * step);
+            }
             if wrap {
-                egui::ScrollArea::vertical().id_salt("split-merged").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                sa.show(ui, |ui| {
                     let start = order.len().saturating_sub(WRAP_RENDER_LINES);
-                    for (pi, li) in &order[start..] {
+                    for (row, (pi, li)) in order.iter().enumerate().skip(start) {
                         let j = job(ui, *pi, *li);
-                        ui.add(egui::Label::new(j).wrap());
+                        let r = log_row(ui, egui::Label::new(j).wrap(), at == Some((*pi, *li)));
+                        if to.map(|t| t.max(start)) == Some(row) {
+                            r.scroll_to_me(Some(Align::Center));
+                        }
                     }
                 });
             } else {
-                egui::ScrollArea::both().id_salt("split-merged").auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, row_h, order.len(), |ui, range| {
+                sa.show_rows(ui, row_h, order.len(), |ui, range| {
                     for (pi, li) in &order[range] {
                         let j = job(ui, *pi, *li);
-                        ui.add(egui::Label::new(j).extend());
+                        log_row(ui, egui::Label::new(j).extend(), at == Some((*pi, *li)));
                     }
                 });
             }
         });
+    }
+}
+
+impl Split {
+    /// The merged order, made again when lines came or went.
+    fn merge_fresh(&mut self) {
+        let key: Vec<(u64, usize)> = self.logs.iter().map(|p| (p.gen, p.lines.len())).collect();
+        if self.merge.0 != key {
+            let parts: Vec<&[SLine]> = self.logs.iter().map(|p| p.lines.as_slice()).collect();
+            self.merge = (key, merge(&parts));
+        }
     }
 }
 

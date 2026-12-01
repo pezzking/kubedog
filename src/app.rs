@@ -73,6 +73,8 @@ mod secrets;
 mod scope;
 mod netpath;
 mod nsfind;
+mod logfind;
+use logfind::log_row;
 mod resize;
 mod openshift;
 mod oscatalog;
@@ -478,6 +480,8 @@ pub struct KubedogApp {
     ns_search: String,
     /// (Screenshot test aid.)
     shot_filtered: bool,
+    shot_log_gone: bool,
+    shot_log_steps: usize,
     shot_opened: bool,
     /// With several clusters open: show only this one (its namespace `ns_filter`, or all of it).
     ns_ctx: Option<String>,
@@ -599,6 +603,7 @@ pub struct KubedogApp {
 
     log: Option<LogState>,
     log_prefs: LogPrefs,
+    log_find: logfind::LogFind,
     /// Logs or shells of 2 to 4 pods on one page.
     split: Option<split::Split>,
     next_id: u64,
@@ -658,6 +663,8 @@ impl KubedogApp {
             ns_multi: vec![],
             ns_search: String::new(),
             shot_filtered: false,
+            shot_log_gone: false,
+            shot_log_steps: 0,
             shot_opened: false,
             ns_ctx: None,
             argo_ns: None,
@@ -742,6 +749,7 @@ impl KubedogApp {
             data_edit: None,
             log: None,
             split: None,
+            log_find: Default::default(),
             log_prefs: LogPrefs {
                 container: String::new(),
                 follow: true,
@@ -3749,14 +3757,6 @@ fn log_append(j: &mut egui::text::LayoutJob, text: &str, size: f32, color: Color
             put(b, text.len(), color);
         }
         None => put(0, text.len(), color),
-    }
-}
-
-/// "340 lines", and with a text looked for "340 lines, 12 with it".
-fn lines_said(all: usize, with: Option<usize>) -> String {
-    match with {
-        Some(w) => format!("{all} lines, {w} with it"),
-        None => format!("{all} lines"),
     }
 }
 
@@ -6803,11 +6803,8 @@ impl KubedogApp {
             self.save();
         }
         ui.horizontal(|ui| {
-            self.log_filter_box(ui, "Filter lines…", 220.0);
             let (n, running) = self.log.as_ref().map(|l| (l.lines.len(), l.running)).unwrap_or((0, false));
-            let mark = self.log_mark();
-            let with = if mark.is_empty() { None } else { self.log.as_ref().map(|l| l.lines.iter().filter(|x| x.text.to_lowercase().contains(&mark)).count()) };
-            ui.label(RichText::new(lines_said(n, with)).color(TEXT_PLACEHOLDER()).size(z(12.0)));
+            self.log_filter_box(ui, "Filter lines…", 220.0, n);
             if running {
                 ui.label(RichText::new("● live").color(SUCCESS()).size(z(12.0)));
             }
@@ -6859,23 +6856,37 @@ impl KubedogApp {
         let (filter, mark) = (self.log_hide(), self.log_mark());
         let wrap = self.log_prefs.wrap;
         Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(ui, |ui| {
-            let lines: Vec<&LogLine> = self
+            let lines: Vec<(usize, &LogLine)> = self
                 .log
                 .as_ref()
                 .map(|l| {
                     l.lines
                         .iter()
-                        .filter(|x| !hidden.contains(&x.level))
-                        .filter(|x| filter.is_empty() || x.text.to_lowercase().contains(&filter))
+                        .enumerate()
+                        .filter(|(_, x)| !hidden.contains(&x.level))
+                        .filter(|(_, x)| filter.is_empty() || x.text.to_lowercase().contains(&filter))
                         .collect()
                 })
                 .unwrap_or_default();
+            // The lines with the text looked for, and where to go when that was asked.
+            let hits: Vec<(usize, logfind::Key)> = if mark.is_empty() {
+                vec![]
+            } else if filter.is_empty() {
+                lines.iter().enumerate().filter(|(_, (_, x))| x.text.to_lowercase().contains(&mark)).map(|(row, (k, _))| (row, (0, *k as u32))).collect()
+            } else {
+                lines.iter().enumerate().map(|(row, (k, _))| (row, (0, *k as u32))).collect()
+            };
+            let to = self.log_find.turn(&hits);
+            let at = self.log_find.at;
             let log_size = self.prefs.log_size;
             // One line's height in the log font, so rows never overlap at larger sizes.
             let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(log_size)));
-            let mut sa = egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true);
-            if wrap {
-                sa = egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true);
+            let step = row_h + ui.spacing().item_spacing.y;
+            let mut sa = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
+            sa = sa.auto_shrink([false, false]).stick_to_bottom(to.is_none());
+            if let (Some(row), false) = (to, wrap) {
+                // A few lines above it stay in sight.
+                sa = sa.vertical_scroll_offset(row.saturating_sub(3) as f32 * step);
             }
             if lines.is_empty() {
                 ui.label(RichText::new(if self.log.as_ref().map(|l| l.running).unwrap_or(false) { "Waiting for log lines…" } else { "No log lines." }).color(TEXT_SUBTLE()).monospace());
@@ -6883,38 +6894,21 @@ impl KubedogApp {
             if wrap {
                 sa.show(ui, |ui| {
                     let start = lines.len().saturating_sub(WRAP_RENDER_LINES);
-                    for x in &lines[start..] {
-                        ui.add(egui::Label::new(log_job(&x.text, log_size, level_color(x.level), &mark)).wrap());
+                    for (row, (k, x)) in lines.iter().enumerate().skip(start) {
+                        let r = log_row(ui, egui::Label::new(log_job(&x.text, log_size, level_color(x.level), &mark)).wrap(), at == Some((0, *k as u32)));
+                        if to.map(|t| t.max(start)) == Some(row) {
+                            r.scroll_to_me(Some(Align::Center));
+                        }
                     }
                 });
             } else {
                 sa.show_rows(ui, row_h, lines.len(), |ui, range| {
-                    for x in &lines[range] {
-                        ui.add(egui::Label::new(log_job(&x.text, log_size, level_color(x.level), &mark)).extend());
+                    for (k, x) in &lines[range] {
+                        log_row(ui, egui::Label::new(log_job(&x.text, log_size, level_color(x.level), &mark)).extend(), at == Some((0, *k as u32)));
                     }
                 });
             }
         });
-    }
-
-    /// The text looked for in the logs, in small letters: marked in every line that's shown.
-    fn log_mark(&self) -> String {
-        self.log_prefs.filter.to_lowercase()
-    }
-
-    /// The text that hides the lines without it: the same, or nothing with "Highlight only".
-    fn log_hide(&self) -> String {
-        if self.log_prefs.keep_all { String::new() } else { self.log_mark() }
-    }
-
-    /// The logs' filter box with its "Highlight only" switch (one for the pod's page and the pods side by side).
-    fn log_filter_box(&mut self, ui: &mut Ui, hint: &str, width: f32) {
-        let hint = if self.log_prefs.keep_all { "Highlight in lines…" } else { hint };
-        filter_box(ui, &mut self.log_prefs.filter, hint, width);
-        if ui.checkbox(&mut self.log_prefs.keep_all, "Highlight only").on_hover_text("Show every line and only mark the text, instead of hiding the lines without it").changed() {
-            self.prefs.log_highlight = self.log_prefs.keep_all;
-            self.save();
-        }
     }
 
     // ---------------- dialogs ----------------
@@ -7775,6 +7769,19 @@ impl KubedogApp {
             if let Ok(t) = std::env::var("KUBEDOG_SHOT_LOGFILTER") {
                 self.log_prefs.filter = t;
                 self.log_prefs.keep_all = std::env::var("KUBEDOG_SHOT_LOGMARK").is_ok();
+                // "back" or "on", as many times as there are words: to the line with the text before, or the next.
+                if let (Ok(go), false) = (std::env::var("KUBEDOG_SHOT_LOGGO"), self.shot_log_gone) {
+                    if self.log.as_ref().map(|l| !l.lines.is_empty()).unwrap_or(false) || self.split_ready() && self.split.is_some() {
+                        let n = self.shot_log_steps;
+                        match go.split_whitespace().nth(n) {
+                            Some(w) => {
+                                self.log_find.ask(w != "back");
+                                self.shot_log_steps += 1;
+                            }
+                            None => self.shot_log_gone = true,
+                        }
+                    }
+                }
             }
             if std::env::var("KUBEDOG_SHOT_HISTORY").is_ok() {
                 for m in self.metrics.values_mut() {
@@ -7879,6 +7886,7 @@ impl KubedogApp {
             && !(matches!(page.as_deref(), Some("crd") | Some("crdobj")) && !matches!(self.view, View::Custom(_)));
         let data_ready = data_ready && self.split_ready() && !(std::env::var("KUBEDOG_SHOT_SPLIT").is_ok() && self.split.is_none() && self.dialog.is_none() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !self.shot_mouse.as_ref().map(|q| !q.is_empty()).unwrap_or(false);
+        let data_ready = data_ready && !(std::env::var("KUBEDOG_SHOT_LOGGO").is_ok() && !self.shot_log_gone && elapsed < Duration::from_secs(20));
         // The namespace menu test waits for the namespaces.
         let data_ready = data_ready && !(std::env::var("KUBEDOG_SHOT_NSMENU").is_ok() && self.active.iter().any(|c| self.namespaces.get(c).map(|v| v.is_empty()).unwrap_or(true)));
         // On a Logs tab, wait for the first lines (or the stream to end).

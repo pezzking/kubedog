@@ -88,6 +88,10 @@ The short version is in the [README](../README.md). This is the whole list.
     lines have it ("340 lines, 12 with it"). **Highlight only** next to the box keeps every line on screen and
     only marks the text, so you see what happened around it; it's remembered. The same box and switch work on
     the logs of pods side by side and on their merged list.
+  - The ↑ and ↓ buttons next to the count (or Enter and Shift+Enter in the box) go to the line with the text
+    before and the next one, round at the ends; the line gone to gets a ground of its own and the count says
+    "3 of 12 with it". From the end of a log, ↑ goes to the last one. Side by side, the lines of all pods are gone
+    through in time order: the pod with the line scrolls to it and, with Scroll together, the others to that moment.
 - **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
   "Logs of all 3" in the right-click menu). With more than 4 ticked it says "at most 4 pods" and opens nothing.
   - The Logs and Shell buttons in a ticked pod's Controls do the same: with 2 to 4 pods ticked, a click on one of
