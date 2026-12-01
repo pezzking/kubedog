@@ -362,7 +362,7 @@ impl KubedogApp {
                 if let Some(x) = &c.chat {
                     if let Some(t) = x.last_answer() {
                         ui.add_space(6.0);
-                        if let Some(g) = answer(ui, t, &x.facts, &mut list) {
+                        if let Some(g) = answer(ui, &aido::offers(t, &x.facts).0, &x.facts, &mut list) {
                             go = Some(g);
                         }
                         said(ui, "Investigated by AI, by itself: it can be wrong.", TEXT_PLACEHOLDER());

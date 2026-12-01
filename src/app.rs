@@ -45,6 +45,7 @@ mod aifacts;
 mod aiharness;
 mod ai;
 mod aichat;
+mod aido;
 mod aipage;
 mod aitools;
 mod companion;

@@ -195,6 +195,14 @@ The short version is in the [README](../README.md). This is the whole list.
     events, logs, usage); Kubedog checks it, runs kubectl and gives the result back as facts. No secrets, no
     commands in pods, no changes, only the conversation's clusters, and the same filter and routing.
     Suggested changes are text; Kubedog never applies them.
+  - **Proposed changes as buttons** (when "may suggest changes" is on): the AI may end an answer by proposing to
+    restart or to scale a workload that one of its facts is about. Under the last answer that shows as a button
+    ("Restart deployment web…", "Scale deployment web to 3…"). A click only opens the same question as the
+    workload's own Restart or Scale button, with the cluster's lock: nothing changes before you confirm it there,
+    and the number of replicas can still be changed. Which workload it is comes from Kubedog's own fact, never from
+    a name the AI wrote. No button for anything else: only these two verbs, only deployments, stateful sets and
+    daemon sets (scale: not daemon sets), a scale from 1 to 50, three buttons at most, and only when the workload
+    is still there. Nothing that deletes or drains, and the Ai Agent's own investigations get no buttons.
   - **A model per kind of work** (per provider, in its settings): one model for everything, or one each for Chat
     (the AI panel), Explain buttons and the Ai-health-agent; "same as Chat" is the start. For a server or proxy of
     your own (Own server, LiteLLM) you also say per model whether it runs on your own servers or in a cloud,

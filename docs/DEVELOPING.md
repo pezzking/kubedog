@@ -81,6 +81,7 @@ platform-specific.
 | `src/app/login.rs` | Reading from services with the login in their secret (port forward + curl), the Superpowers sidebar section |
 | `src/app/elastic.rs`, `src/app/pulsar.rs` | The Elasticsearch and Pulsar pages |
 | `src/app/vllm.rs` | vLLM model servers: found by image or command, checks from the pods, health and metrics after "Look inside", fixed rules for its log |
+| `src/app/aido.rs` | Changes an AI's answer proposes (restart, scale), checked and shown as buttons that open the usual dialog |
 | `src/app/silo.rs` | Silo and MinIO: health, space, buckets and drives, read from its health addresses and its metrics |
 | `src/app/face.rs` | The top of every object's page: health in a sentence, conditions, facts |
 | `src/app/work.rs` | Workload pages |
@@ -202,7 +203,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_MENU=1` builds the macOS menu bar in a picture too, and prints what was built;
   `KUBEDOG_SHOT_TIMING=1` prints how long a list page takes to lay out per frame
 
-- `KUBEDOG_SHOT_AI=1` (or `confirm`, `look`, or `chat` for the chat about a page) shows the AI panel with a made-up answer; nothing is ever asked in a screenshot
+- `KUBEDOG_SHOT_AI=1` (or `confirm`, `look`, or `chat` for the chat about a page) shows the AI panel with a made-up answer (on a workload's page, `KUBEDOG_SHOT_PAGE=deploy`, with proposal buttons); nothing is ever asked in a screenshot
 
 The full list is in `maybe_screenshot` in `src/app.rs`.
 

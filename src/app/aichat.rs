@@ -690,6 +690,8 @@ impl KubedogApp {
         let Some(mut c) = self.ai.chat.take() else { return };
         let mut keep = true;
         let mut go: Option<Go> = None;
+        let mut ai_do: Option<aido::Offer> = None;
+        let may_propose = self.prefs.ai.suggest;
         let mut again = false;
         let mut send: Option<(Use, String)> = None;
         let mut anew = false;
@@ -887,6 +889,7 @@ impl KubedogApp {
                 }
             }
             let last = c.shown.iter().rposition(|x| x.0);
+            let count = c.shown.len();
             for i in 0..c.shown.len() {
                 steps(ui, &mut c.steps, i);
                 let (me, t) = c.shown[i].clone();
@@ -913,10 +916,17 @@ impl KubedogApp {
                     }
                 } else {
                     ui.add_space(6.0);
+                    let (t, offers) = aido::offers(&t, &c.facts);
                     if let Some(g) = answer(ui, &t, &c.facts, &mut c.list) {
                         go = Some(g);
                     }
                     said(ui, "Written by an AI: it can be wrong. Numbers lead to the facts.", TEXT_PLACEHOLDER());
+                    // Only under the last answer: an older one is about how things were then.
+                    if may_propose && i + 1 == count {
+                        if let Some(o) = aido::buttons(ui, &offers) {
+                            ai_do = Some(o);
+                        }
+                    }
                 }
             }
             steps(ui, &mut c.steps, c.shown.len());
@@ -938,7 +948,7 @@ impl KubedogApp {
                         ui.spinner();
                         said(ui, &format!("Asking… {} s", r.began.elapsed().as_secs()), TEXT_SUBTLE());
                     });
-                } else if let Some(g) = answer(ui, &c.names.back(&t), &c.facts, &mut c.list) {
+                } else if let Some(g) = answer(ui, &aido::offers(&c.names.back(&t), &c.facts).0, &c.facts, &mut c.list) {
                     go = Some(g);
                 }
                 ui.ctx().request_repaint_after(Duration::from_millis(150));
@@ -1002,6 +1012,9 @@ impl KubedogApp {
                 self.ai_look(true);
             }
         }
+        if let Some(o) = ai_do {
+            self.ai_do(o);
+        }
         if let Some(g) = go {
             let sel = self.selected.clone().unwrap_or(Selected { ctx: String::new(), kind: Kind::Pods, ns: String::new(), name: String::new() });
             self.follow(g, &sel);
@@ -1037,7 +1050,7 @@ impl KubedogApp {
             c.ask_look = Some((vec![look(aitools::Tool::Logs, "web-1", true), look(aitools::Tool::Usage, "", false)], vec![]));
         }
         c.sent = vec![(true, first)];
-        c.shown = vec![(true, FIRST.into()), (false, "**What's going on.** This is a made-up answer, to show the panel [F1]. The state is as described [F2, F3].\n\n**Likely cause.** Probably a limit that's too low; that's a guess.\n\n**Check next**\n- The last exit code [F4]\n- `kubectl top pod` for how much it uses\n\n```\nresources:\n  limits:\n    memory: 256Mi\n```\nA number that doesn't exist [F99] is marked.".into()), (true, "Is het ernstig?".into()), (false, "Nee, het is verzonnen [F2].".into())];
+        c.shown = vec![(true, FIRST.into()), (false, "**What's going on.** This is a made-up answer, to show the panel [F1]. The state is as described [F2, F3].\n\n**Likely cause.** Probably a limit that's too low; that's a guess.\n\n**Check next**\n- The last exit code [F4]\n- `kubectl top pod` for how much it uses\n\n```\nresources:\n  limits:\n    memory: 256Mi\n```\nA number that doesn't exist [F99] is marked.".into()), (true, "Is het ernstig?".into()), (false, "Nee, het is verzonnen [F2].\nDO restart F1\nDO scale F1 to 3\nDO delete F1".into())];
     }
 
     /// For pictures: the chat about a page, before anything is asked.
