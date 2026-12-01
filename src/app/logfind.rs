@@ -15,6 +15,8 @@ pub(super) struct LogFind {
     pub at: Option<Key>,
     /// (which one that is, counted from 1; how many lines have the text), as last drawn.
     said: (Option<usize>, usize),
+    /// Which lines `at` counts in: another log, or old lines dropped, and it's forgotten.
+    stamp: u64,
 }
 
 /// Which of `m` comes after (or before) `cur`, going round at the ends. Without a place to start from: the first
@@ -43,8 +45,13 @@ pub(super) fn lines_said(all: usize, with: Option<(Option<usize>, usize)>) -> St
 
 impl LogFind {
     /// With the lines that have the text, in the order they're shown (the row of each, and which line it is):
-    /// goes where it was asked to. Gives the row to scroll to, when it went somewhere now.
-    pub(super) fn turn(&mut self, rows: &[(usize, Key)]) -> Option<usize> {
+    /// goes where it was asked to. Gives the row to scroll to, when it went somewhere now. `stamp` changes when
+    /// the lines aren't the same ones any more.
+    pub(super) fn turn(&mut self, rows: &[(usize, Key)], stamp: u64) -> Option<usize> {
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.at = None;
+        }
         let keys: Vec<Key> = rows.iter().map(|r| r.1).collect();
         let mut to = None;
         if let Some(on) = self.want.take() {
@@ -148,16 +155,22 @@ mod tests {
     fn going_through_the_lines() {
         let rows = [(4, (0, 10)), (9, (1, 2)), (30, (0, 44))];
         let mut f = LogFind::default();
-        assert_eq!(f.turn(&rows), None, "nothing asked: nowhere to go");
+        assert_eq!(f.turn(&rows, 0), None, "nothing asked: nowhere to go");
         assert_eq!(f.said, (None, 3));
         f.want = Some(false);
-        assert_eq!(f.turn(&rows), Some(30));
+        assert_eq!(f.turn(&rows, 0), Some(30));
         assert_eq!((f.at, f.said), (Some((0, 44)), (Some(3), 3)));
         f.want = Some(true);
-        assert_eq!(f.turn(&rows), Some(4));
+        assert_eq!(f.turn(&rows, 0), Some(4));
         // The line it was on isn't shown any more (a level was hidden): it's forgotten.
-        assert_eq!(f.turn(&rows[1..]), None);
+        assert_eq!(f.turn(&rows[1..], 0), None);
         assert_eq!((f.at, f.said), (None, (None, 2)));
+        // Another log, or old lines dropped: the place is forgotten too.
+        f.want = Some(true);
+        f.turn(&rows, 0);
+        assert!(f.at.is_some());
+        f.turn(&rows, 2);
+        assert_eq!(f.at, None);
     }
 
     #[test]

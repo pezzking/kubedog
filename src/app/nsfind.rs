@@ -190,12 +190,12 @@ mod tests {
     fn leaving_puts_the_choice_back() {
         let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
         let mlb = View::Op(powers::op_index("metallb").unwrap());
-        let lab = NsPick { ns: Some("desls-lab".into()), multi: vec![], ctx: None };
-        // Switched by itself, then left: back to desls-lab.
+        let lab = NsPick { ns: Some("shop-lab".into()), multi: vec![], ctx: None };
+        // Switched by itself, then left: back to shop-lab.
         a.ns_filter = Some("metallb-system".into());
         a.ns_find.made = Some((mlb, lab.clone(), a.ns_pick_now()));
         a.ns_find_nav(mlb, View::Resource(Kind::Pods));
-        assert_eq!(a.ns_filter.as_deref(), Some("desls-lab"));
+        assert_eq!(a.ns_filter.as_deref(), Some("shop-lab"));
         // Changed by hand on the page afterwards: that choice stays.
         a.ns_filter = Some("other".into());
         a.ns_find.made = Some((mlb, lab, NsPick { ns: Some("metallb-system".into()), multi: vec![], ctx: None }));

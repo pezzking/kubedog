@@ -841,7 +841,7 @@ impl KubedogApp {
                 let l = &s.logs[*pi as usize].lines[*li as usize];
                 passes(l, &hidden, &hide) && l.low.contains(&mark)
             }).enumerate().collect();
-            if let (Some(_), Some((pi, li))) = (find.turn(&hits), find.at) {
+            if let (Some(_), Some((pi, li))) = (find.turn(&hits, s.stamp()), find.at) {
                 let p = &mut s.logs[pi as usize];
                 let order = p.shown_order(&hidden, &hide);
                 if let Some(row) = order.iter().position(|k| *k == li as usize) {
@@ -1099,7 +1099,7 @@ impl KubedogApp {
         } else {
             order.iter().enumerate().filter(|(_, (pi, li))| s.logs[*pi as usize].lines[*li as usize].low.contains(&mark)).map(|(row, k)| (row, *k)).collect()
         };
-        let to = find.turn(&hits);
+        let to = find.turn(&hits, s.stamp());
         let at = find.at;
         self.log_find = find;
         let Some(s) = self.split.as_mut() else { return };
@@ -1156,6 +1156,11 @@ impl KubedogApp {
 }
 
 impl Split {
+    /// Changes when the lines aren't the same ones any more (a new start, Clear, old ones dropped).
+    fn stamp(&self) -> u64 {
+        self.logs.iter().fold(1, |a: u64, p| a.wrapping_mul(1_000_003).wrapping_add(p.gen))
+    }
+
     /// The merged order, made again when lines came or went.
     fn merge_fresh(&mut self) {
         let key: Vec<(u64, usize)> = self.logs.iter().map(|p| (p.gen, p.lines.len())).collect();

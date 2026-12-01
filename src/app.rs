@@ -6876,7 +6876,8 @@ impl KubedogApp {
             } else {
                 lines.iter().enumerate().map(|(row, (k, _))| (row, (0, *k as u32))).collect()
             };
-            let to = self.log_find.turn(&hits);
+            let stamp = self.log.as_ref().map(|l| l.id.wrapping_mul(1_000_003).wrapping_add(l.dropped as u64)).unwrap_or(0);
+            let to = self.log_find.turn(&hits, stamp);
             let at = self.log_find.at;
             let log_size = self.prefs.log_size;
             // One line's height in the log font, so rows never overlap at larger sizes.
