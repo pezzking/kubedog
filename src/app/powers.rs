@@ -47,6 +47,7 @@ pub(super) const OPS: &[Op] = &[
 pub(super) const OWN: &[(&str, &str, &str, View)] = &[
     ("incident", "Incident Room", "always there", View::Incident),
     ("readiness", "Readiness", "always there", View::Readiness),
+    ("security", "Security", "always there", View::Security),
     ("netlab", "Network Lab", "always there", View::NetLab),
     ("shell", "Shell", "always there", View::Shells),
     ("hive", "Pod Hive", "always there", View::Hive),
@@ -124,7 +125,7 @@ impl KubedogApp {
     /// Whether the open clusters have it.
     pub(super) fn power_found(&self, id: &str) -> bool {
         match id {
-            "incident" | "readiness" | "netlab" | "shell" | "hive" => true,
+            "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" => true,
             "grafana" => self.has_grafana(),
             "proxmox" => self.has_proxmox(),
             "postgres" => self.has_pg(),

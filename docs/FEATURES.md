@@ -381,7 +381,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar, Silo, vLLM.
+  Postgres, Elasticsearch, Pulsar, Silo, vLLM. Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
+  and Pod Hive are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
   than they use, quotas, and what your account may do.
@@ -420,6 +421,19 @@ The short version is in the [README](../README.md). This is the whole list.
   Kubedog finds where that account is kept from the pod's own settings, reads it only after you allow it for that
   storage, and only ever makes a five-minute token for reading the metrics with it. Where the metrics are set to
   answer without a login, none is used. Storage that only serves HTTPS can't be looked into yet.
+- **Security:** what's unsafe in the clusters shown, on one page. A heading with how many findings carry a high
+  risk, the namespaces by their points (the most first), and per kind of finding why it matters, where it is (a
+  click opens the object) and **How to fix** as kubectl or YAML to copy:
+  accounts bound to cluster-admin; workloads with strong rights on their node (privileged, the node's processes or
+  files, capabilities like SYS_ADMIN); namespaces without a Pod Security level (not on OpenShift, where SCCs do
+  that); namespaces without a network policy that refuses the rest; workloads that run as root or may; ingresses
+  without TLS; services open to outside (LoadBalancer, NodePort); images without a fixed version; pods that carry
+  the default account's token; secrets passed as variables. Everything comes from lists Kubedog reads anyway
+  (pods, namespaces, network policies, services, ingresses, cluster role bindings); no secret value is read, and
+  nothing is changed from here. The cluster's own namespaces (`kube-…`, `openshift…`) and namespaces without
+  running pods are left out; a list that can't be read is named, and nothing is said about it. Not looked at:
+  known vulnerabilities of images, the nodes themselves, results of scanners in the cluster. Off in Settings >
+  Superpowers reads nothing for it.
 - **vLLM** (servers for large language models): per model server its heading (`example/tiny-llm: 2 of 3 ready`),
   its pods with their node and state (a click opens the pod), how it's set up from its arguments (model, port, GPUs
   a pod asks for, longest input, share of GPU memory, tensor parallel size, where its Hugging Face token comes

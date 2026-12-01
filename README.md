@@ -22,10 +22,17 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
   only to the one you clicked.
 - **Superpowers:** pages that answer a question (what changed, is the network well, can this be upgraded), and pages
   for what runs in a cluster, such as Argo CD, OpenShift and Postgres. See [below](#superpowers).
+- **Security on one page:** accounts that may do anything, pods with strong rights on their node, namespaces
+  without a Pod Security level or a deny-all network policy, ingresses without TLS and more, the riskiest namespace
+  first, each with how to fix it as text to copy. It only reads.
+- **Logs you can search:** the text you look for is marked, with every other line hidden or kept (Highlight only),
+  and ↑ ↓ go from one match to the next.
 - **Works without internet.** Nothing is downloaded after installing and there are no statistics. Every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask (and keeps the Ai Agent to Slack, Mattermost and Email).
 - **Works with a limited account.** Kubedog asks a cluster once whether you may read all namespaces. If not, it
   reads only the namespaces you list for that cluster (or the one of its context) and never asks for all of them.
-- **AI help only if you want it.** It's off until you switch it on, and you decide what may be sent and where.
+- **AI help only if you want it.** It's off until you switch it on, and you decide what may be sent and where. It may
+  propose a restart or a scale as a button; a click only opens the usual question, and nothing changes before you
+  confirm it there.
 - **An Ai Agent that can tell your team.** Switched on per cluster, it watches while Kubedog is open and opens a case
   for what stays broken, on a page of its own (Ai Agent, under Superpowers). If you add a channel (Slack,
   Mattermost, Email, Microsoft Teams, Telegram, Discord, Signal, WhatsApp or a plain webhook), it sends a few

@@ -1153,7 +1153,7 @@ fn mono(ui: &mut Ui, t: &str) {
 }
 
 /// A line that folds what's under it.
-fn fold(ui: &mut Ui, head: &str, open: &mut bool) {
+pub(super) fn fold(ui: &mut Ui, head: &str, open: &mut bool) {
     let t = format!("{}  {head}", if *open { "▾" } else { "▸" });
     if ui.add(egui::Label::new(RichText::new(t).size(z(12.5)).color(TEXT_SUBTLE())).wrap().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         *open = !*open;
@@ -1228,7 +1228,7 @@ fn p_names(app: &KubedogApp, to: &Use) -> bool {
     app.prefs.ai.names[to.place as usize]
 }
 
-fn block(ui: &mut Ui, t: &str) {
+pub(super) fn block(ui: &mut Ui, t: &str) {
     Frame::new().fill(BG_MUTED()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.add(egui::Label::new(RichText::new(t.trim_end()).font(FontId::monospace(z(12.5))).color(TEXT_DEFAULT())).wrap().selectable(true));

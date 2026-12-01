@@ -41,6 +41,7 @@ mod loghunt;
 mod connect;
 mod compare;
 mod readiness;
+mod security;
 mod aifacts;
 mod aiharness;
 mod ai;
@@ -166,6 +167,8 @@ enum View {
     /// The Ai-health-agent's page (part of the Incident Room superpower).
     Agent,
     Readiness,
+    /// What's unsafe, gathered, with how to fix it.
+    Security,
 }
 
 #[derive(Default)]
@@ -559,6 +562,7 @@ pub struct KubedogApp {
     reports: report::Reports,
     chanform: chanform::ChanForm,
     ready: readiness::Ready,
+    security: security::SecPage,
     custom_tab: u8,
     /// Sort column (0 name, 1 namespace, 2.. printer columns, MAX age) and direction.
     custom_sort: (usize, bool),
@@ -724,6 +728,7 @@ impl KubedogApp {
             reports: Default::default(),
             chanform: Default::default(),
             ready: Default::default(),
+            security: Default::default(),
             custom_tab: 0,
             custom_sort: (0, true),
             custom_text: HashMap::new(),
@@ -1185,6 +1190,7 @@ impl KubedogApp {
             View::Incident => self.incident_kinds(),
             View::Agent => vec![Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims, Kind::Pods, Kind::Events],
             View::Readiness => self.ready_kinds(),
+            View::Security => self.security_kinds(),
             View::ServiceMap => vec![Kind::Ingresses, Kind::Services, Kind::EndpointSlices, Kind::Pods],
             View::StorageUsage => vec![Kind::PersistentVolumeClaims, Kind::Pods],
         }
@@ -2605,6 +2611,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::Incident,
         View::Agent,
         View::Readiness,
+        View::Security,
     ];
     if let Some(id) = name.strip_prefix("op:") {
         return powers::op_index(id).map(View::Op);
@@ -7623,6 +7630,7 @@ impl KubedogApp {
                         "incident" => View::Incident,
                         "agent" => View::Agent,
                         "readiness" => View::Readiness,
+                        "security" => View::Security,
                         p if p.starts_with("op:") => powers::op_index(&p[3..]).map(View::Op).unwrap_or(View::Helm),
                         "observatory" => View::Observatory,
                         "proxmox" => View::Proxmox,
@@ -7896,6 +7904,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("pulsar") | Some("pucluster")) && !self.pulsar_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("silo") | Some("silocluster")) && !self.silo_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("vllm") | Some("vllmmodel")) && !self.vllm_ready());
+        let data_ready = data_ready && !(page.as_deref() == Some("security") && !self.security_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("hive") && !self.hive_ready());
         // Custom resource pages wait for their list (and an object's page for its YAML).
         let data_ready = data_ready
@@ -8138,7 +8147,7 @@ impl eframe::App for KubedogApp {
         self.picks_bar(ui);
         // With the AI's panel open, what the page shows is written down for it.
         // (Only of the pages that are told that way.)
-        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::NetLab));
+        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab));
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_DEFAULT()))
             .show(ui, |ui| {
@@ -8180,6 +8189,7 @@ impl eframe::App for KubedogApp {
                             View::Incident => self.incident_view(ui),
                             View::Agent => self.agent_view(ui),
                             View::Readiness => self.readiness_view(ui),
+                            View::Security => self.security_view(ui),
                         }
                     }
                 });
