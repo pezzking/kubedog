@@ -125,6 +125,7 @@ impl KubedogApp {
             View::Elastic => sub(&self.es_sel, "Elasticsearch"),
             View::Pulsar => sub(&self.pu_sel, "Pulsar"),
             View::Silo => sub(&self.silo_sel, "S3 storage"),
+            View::Vllm => sub(&self.vllm_sel, "vLLM model server"),
             View::Incident => self.incident.sel.as_ref().filter(|_| self.incident.tab == 1).map(|s| format!("Why is {} {} broken", s.kind.singular(), s.name)),
             _ => None,
         };
@@ -145,6 +146,7 @@ impl KubedogApp {
             View::Elastic => "Elasticsearch".into(),
             View::Pulsar => "Pulsar".into(),
             View::Silo => "Silo".into(),
+            View::Vllm => "vLLM".into(),
             View::Hive => "Pod Hive".into(),
             View::Observatory => "Nodes from Grafana".into(),
             View::Proxmox => "Proxmox".into(),
@@ -185,6 +187,7 @@ impl KubedogApp {
             View::Elastic => if self.es_sel.is_some() { "this Elasticsearch".into() } else { "Elasticsearch".into() },
             View::Pulsar => if self.pu_sel.is_some() { "this Pulsar".into() } else { "Pulsar".into() },
             View::Silo => if self.silo_sel.is_some() { "this S3 storage".into() } else { "S3 storage".into() },
+            View::Vllm => if self.vllm_sel.is_some() { "this model server".into() } else { "model servers".into() },
             View::Hive => "these pods".into(),
             View::Observatory => "these nodes".into(),
             View::Proxmox => "these nodes".into(),
@@ -302,6 +305,16 @@ impl KubedogApp {
                     f.ctxs = vec![id.ctx.clone()];
                 }
                 self.pods_near(&mut f, self.silo_sel.clone());
+            }
+            // Which model servers there are and what Kubedog's own checks say; no log line, no argument.
+            View::Vllm => {
+                for (value, t) in self.vllm_facts(&shown) {
+                    f.add(if value { Class::Value } else { Class::State }, t, None);
+                }
+                if let Some(id) = &self.vllm_sel {
+                    f.ctxs = vec![id.ctx.clone()];
+                }
+                self.pods_near(&mut f, self.vllm_sel.clone());
             }
             View::Hive => self.hungry_facts(&mut f),
             View::Observatory | View::Proxmox => {

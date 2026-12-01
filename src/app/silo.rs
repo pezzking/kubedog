@@ -190,10 +190,10 @@ fn token(user: &str, pass: &str, now: i64) -> String {
 }
 
 /// One line of metrics: (name, labels, value).
-type Metric = (String, Vec<(String, String)>, f64);
+pub(super) type Metric = (String, Vec<(String, String)>, f64);
 
 /// The text that Prometheus reads, as far as it's needed here.
-fn metrics(text: &str) -> Vec<Metric> {
+pub(super) fn metrics(text: &str) -> Vec<Metric> {
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .filter_map(|l| {
@@ -225,7 +225,7 @@ fn metrics(text: &str) -> Vec<Metric> {
         .collect()
 }
 
-fn label<'a>(m: &'a Metric, k: &str) -> &'a str {
+pub(super) fn label<'a>(m: &'a Metric, k: &str) -> &'a str {
     m.1.iter().find(|l| l.0 == k).map(|l| l.1.as_str()).unwrap_or("")
 }
 

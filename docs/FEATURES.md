@@ -373,7 +373,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar, Silo.
+  Postgres, Elasticsearch, Pulsar, Silo, vLLM.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
   than they use, quotas, and what your account may do.
@@ -412,6 +412,24 @@ The short version is in the [README](../README.md). This is the whole list.
   Kubedog finds where that account is kept from the pod's own settings, reads it only after you allow it for that
   storage, and only ever makes a five-minute token for reading the metrics with it. Where the metrics are set to
   answer without a login, none is used. Storage that only serves HTTPS can't be looked into yet.
+- **vLLM** (servers for large language models): per model server its heading (`example/tiny-llm: 2 of 3 ready`),
+  its pods with their node and state (a click opens the pod), how it's set up from its arguments (model, port, GPUs
+  a pod asks for, longest input, share of GPU memory, tensor parallel size, where its Hugging Face token comes
+  from, how long a pod has to start before its probe has it restarted), and why it's broken:
+  - from the pods alone: pods that can't be placed on a node (with the GPUs each asks for), killed for the node's
+    memory, an image that can't be pulled, `--tensor-parallel-size` larger than the GPUs a pod asks for, and a
+    liveness probe that may restart it while the model still loads;
+  - after you allow it for that server ("Look inside"): health and metrics of its ready pods (six at most) through
+    a short-lived port forward, without a login: requests running and waiting, how full the KV cache is, tokens
+    written and read a second, the time to the first token and to the whole answer (half within, 95% within), and
+    warnings when requests wait or the cache is full. And the last 300 lines of the log of pods that keep failing
+    (two at most), looked through for fixed texts only: out of GPU memory, an input length that doesn't fit the
+    cache, a download Hugging Face refused (token), a full disk, a model that isn't found. The matching line is
+    shown with what usually helps.
+  Found by pods whose image is `vllm-openai` (or another `vllm-…` image) or whose command is `vllm serve` or the
+  API server's module; a router in front of them isn't one. Old and new names of its metrics are read; what a
+  version doesn't give says "not known". Prompts, answers and the API key are never read. For AI: which servers
+  there are and the headings of Kubedog's own checks; no log line and no argument.
 - Elasticsearch and Pulsar are read with the login in their own secret, after you allow it per
   cluster. The login is read again for every refresh, passed to curl over a pipe, never shown or
   saved, and only used for GET requests through a short-lived port forward.

@@ -59,7 +59,7 @@ Found by themselves when a cluster has them:
 
 - **Argo CD**, Flux and Tekton
 - **OpenShift:** updates, known risks and what's in the way; and when your login has ended, a Log in button that opens the sign-in in your browser (`oc login --web`)
-- **Postgres** (CloudNativePG), **Elasticsearch** (ECK), **Pulsar** and **Silo/MinIO** (S3 storage)
+- **Postgres** (CloudNativePG), **Elasticsearch** (ECK), **Pulsar**, **Silo/MinIO** (S3 storage) and **vLLM** (model servers: ready, busy, why one doesn't start)
 - External Secrets and Vault, cert-manager, KEDA, Kyverno and Gatekeeper, Crossplane
 - Rook Ceph and Longhorn, Velero and Kasten backups, Prometheus, GPUs, gateways and routes
 - Strimzi, Redis, MongoDB, RabbitMQ, MetalLB and Keycloak

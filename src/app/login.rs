@@ -239,7 +239,7 @@ impl KubedogApp {
     }
 
     pub(super) fn on_served(&mut self, key: &str, result: &Result<String, String>) -> bool {
-        if !key.starts_with("es|") && !key.starts_with("pulsar|") && !key.starts_with("silo|") {
+        if !key.starts_with("es|") && !key.starts_with("pulsar|") && !key.starts_with("silo|") && !key.starts_with("vllm|") {
             return false;
         }
         // Logged out while it was being read.
@@ -252,7 +252,7 @@ impl KubedogApp {
         s.fetched = Some(Instant::now());
         match result.as_ref().map_err(|e| e.clone()).and_then(|t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string())) {
             Ok(v) => {
-                let (a, b) = if key.starts_with("es|") { elastic::reading(&v) } else if key.starts_with("silo|") { silo::reading(&v) } else { pulsar::reading(&v) };
+                let (a, b) = if key.starts_with("es|") { elastic::reading(&v) } else if key.starts_with("silo|") { silo::reading(&v) } else if key.starts_with("vllm|") { vllm::reading(&v) } else { pulsar::reading(&v) };
                 s.hist.push_back((kube::now_secs(), a, b));
                 while s.hist.len() > 180 {
                     s.hist.pop_front();
@@ -294,7 +294,7 @@ impl KubedogApp {
                     }
                 }
             }
-            if !(self.power_off("pulsar") && self.power_off("silo")) && !self.lists.contains_key(&Self::list_key(&c, Kind::Pods)) {
+            if !(self.power_off("pulsar") && self.power_off("silo") && self.power_off("vllm")) && !self.lists.contains_key(&Self::list_key(&c, Kind::Pods)) {
                 self.fetch_list(&c, Kind::Pods);
             }
         }
@@ -310,6 +310,7 @@ impl KubedogApp {
                 self.es_sel = None;
                 self.pu_sel = None;
                 self.silo_sel = None;
+                self.vllm_sel = None;
                 self.hive.node = None;
                 self.grafana.sel = None;
                 self.set_view(view);
