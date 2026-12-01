@@ -410,7 +410,11 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Namespaces:** tick several in the namespace menu to see them together (with a search box). The Argo CD
   page keeps a namespace of its own (where the applications usually are, such as `argocd`): going there brings
   back the one last chosen there, and leaving brings back the one the other pages had. Both are kept when
-  Kubedog closes.
+  Kubedog closes. A superpower page (MetalLB, Kafka, Postgres, ...) opened with a namespace picked that holds
+  none of its things picks the namespaces that do, once its lists are read, and says so in a short message:
+  "Nothing of MetalLB in shop: showing metallb-system, where it is". More than four such namespaces: All
+  namespaces. Leaving the page brings back the earlier choice, unless you picked another one there. Nothing more
+  is read for it: the pages already read their things in every namespace your account can see.
 - **Search (⌘K):** pages and every object read so far, across clusters. Secrets are found once the
   Secrets page has been opened: search doesn't read them by itself.
 - **References, labels and annotations** in one table of three columns on every Overview: what an object

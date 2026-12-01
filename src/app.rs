@@ -72,6 +72,7 @@ mod filters;
 mod secrets;
 mod scope;
 mod netpath;
+mod nsfind;
 mod openshift;
 mod oscatalog;
 mod columns;
@@ -532,6 +533,8 @@ pub struct KubedogApp {
     incident: incident::Room,
     /// The Ai Agent page, its reports and its Channels tab.
     agent: agentpage::AgentPage,
+    /// A namespace picked by itself on a superpower page whose things are elsewhere.
+    ns_find: nsfind::NsFind,
     reports: report::Reports,
     chanform: chanform::ChanForm,
     ready: readiness::Ready,
@@ -691,6 +694,7 @@ impl KubedogApp {
             catalog: Default::default(),
             incident: Default::default(),
             agent: Default::default(),
+            ns_find: Default::default(),
             reports: Default::default(),
             chanform: Default::default(),
             ready: Default::default(),
@@ -836,7 +840,7 @@ impl KubedogApp {
     }
 
     /// Some namespace choice is in effect (not "All namespaces").
-    fn ns_any(&self) -> bool {
+    pub(super) fn ns_any(&self) -> bool {
         self.ns_filter.is_some() || !self.ns_multi.is_empty()
     }
 
@@ -852,7 +856,7 @@ impl KubedogApp {
         self.set_ns_choice(set);
     }
 
-    fn set_ns_choice(&mut self, set: Vec<String>) {
+    pub(super) fn set_ns_choice(&mut self, set: Vec<String>) {
         match set.len() {
             0 => {
                 self.ns_filter = None;
@@ -870,7 +874,7 @@ impl KubedogApp {
     }
 
     /// Put a kept namespace choice back; a cluster no longer open is dropped from it.
-    fn set_ns_pick(&mut self, p: NsPick) {
+    pub(super) fn set_ns_pick(&mut self, p: NsPick) {
         self.ns_ctx = p.ctx.filter(|c| self.active.len() > 1 && self.active.contains(c));
         if p.multi.len() > 1 {
             self.set_ns_choice(p.multi);
@@ -4154,16 +4158,21 @@ impl KubedogApp {
         if let Some(s) = self.split.as_mut() {
             s.focus = None;
         }
+        self.ns_find_nav(self.view, nav.view);
         if is_argo(self.view) != is_argo(nav.view) {
             let cur = NsPick { ns: self.ns_filter.clone(), multi: self.ns_multi.clone(), ctx: self.ns_ctx.clone() };
             if let Some(p) = swap_ns(is_argo(nav.view), cur, &mut self.argo_ns, &mut self.other_ns) {
                 self.set_ns_pick(p);
             }
         }
+        let new_page = self.view != nav.view;
         self.view = nav.view;
         match nav.selected {
             Some(s) => self.open_object(s),
             None => self.close_object(),
+        }
+        if new_page {
+            self.ns_find_start();
         }
         self.refresh_current(false);
     }
@@ -7887,6 +7896,7 @@ impl eframe::App for KubedogApp {
         self.menu_commands(&ctx);
         self.remember_session(&ctx);
         self.companion_tick();
+        self.ns_find_tick();
         self.update_tick();
         self.relogin_tick();
         self.maybe_screenshot(&ctx);
