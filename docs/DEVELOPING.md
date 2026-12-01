@@ -111,6 +111,7 @@ platform-specific.
 | `src/app/openshift.rs`, `oscatalog.rs` | OpenShift, and its catalog |
 | `src/app/proxmox.rs` | Proxmox |
 | `src/app/companion.rs` | The Ai-health-agent: what becomes a case, AI investigating it, and the hooks that log and report it |
+| `src/app/nsfind.rs` | A superpower page opened in a namespace without its things: picks the namespaces that have them, and puts the choice back on leaving |
 | `src/app/agentpage.rs` | The Ai Agent page: its heading, the row per cluster (with its name in reports), the tabs Cases and What it did |
 | `src/app/report.rs` | Reporting: what a channel is, when a case is reported, the message, the hour's limit, the keychain entries of channels, and `report_send`, the only thing that sends |
 | `src/app/channels.rs` | The shape of a message per kind of channel (Slack, Mattermost, Webhook, Email, Teams, Telegram, Discord, Signal, WhatsApp) and posting it |
