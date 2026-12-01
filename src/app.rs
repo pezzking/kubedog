@@ -295,6 +295,8 @@ struct LogPrefs {
     previous: bool,
     since: &'static str,
     filter: String,
+    /// "Highlight only": the filter's text is marked and no line is hidden for it.
+    keep_all: bool,
 }
 
 struct PortForward {
@@ -748,6 +750,7 @@ impl KubedogApp {
                 previous: false,
                 since: DEFAULT_SINCE,
                 filter: String::new(),
+                keep_all: false,
                 hidden_levels: HashSet::new(),
             },
             next_id: 1,
@@ -802,6 +805,7 @@ impl KubedogApp {
         }
         app.log_prefs.wrap = app.prefs.log_wrap;
         app.log_prefs.timestamps = app.prefs.log_timestamps;
+        app.log_prefs.keep_all = app.prefs.log_highlight;
         app.log_prefs.since = SINCE_CHOICES.iter().copied().find(|x| *x == app.prefs.log_since).unwrap_or(DEFAULT_SINCE);
         app.apply_kubeconfigs();
         app.wsl_app_start();
@@ -2691,6 +2695,8 @@ pub(crate) struct Prefs {
     log_since: String,
     log_wrap: bool,
     log_timestamps: bool,
+    /// The logs' filter only marks its text, and hides no line.
+    log_highlight: bool,
     /// Where kubectl is, when it was pointed out by hand because it wasn't found by itself.
     kubectl_path: String,
     /// Per-context display name and colour (index into the context palette). Kubedog only.
@@ -2850,6 +2856,7 @@ impl Default for Prefs {
             term_size: 13.0,
             log_since: DEFAULT_SINCE.into(),
             log_wrap: true,
+            log_highlight: false,
             kubectl_path: String::new(),
             log_timestamps: true,
             ctx_alias: HashMap::new(),
@@ -2975,6 +2982,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
             .unwrap_or(d.log_since.clone())
         },
         log_wrap: v["log_wrap"].as_bool().unwrap_or(d.log_wrap),
+        log_highlight: v["log_highlight"].as_bool().unwrap_or(d.log_highlight),
         kubectl_path: v["kubectl_path"].as_str().unwrap_or("").to_string(),
         log_timestamps: v["log_timestamps"].as_bool().unwrap_or(d.log_timestamps),
         ctx_alias: v["ctx_alias"]
@@ -3102,6 +3110,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         // Written since the last lines became the start: what's here was seen (and maybe chosen) since then.
         "log_since2": p.log_since,
         "log_wrap": p.log_wrap,
+        "log_highlight": p.log_highlight,
         "kubectl_path": p.kubectl_path,
         "log_timestamps": p.log_timestamps,
         "ctx_alias": p.ctx_alias,
@@ -3698,28 +3707,56 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// A log line to draw: the time kubectl put in front in the theme's own colour, the rest in the colour of its level.
-fn log_job(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
+/// A log line to draw: the time kubectl put in front in the theme's own colour, the rest in the colour of its level,
+/// and the text looked for (`mark`, in small letters) on a coloured ground.
+fn log_job(text: &str, size: f32, color: Color32, mark: &str) -> egui::text::LayoutJob {
     let mut j = egui::text::LayoutJob::default();
-    log_append(&mut j, text, size, color);
+    log_append(&mut j, text, size, color, mark);
     j
 }
 
+/// The ground behind the text looked for in a log line.
+fn log_mark_bg() -> Color32 {
+    WARNING().gamma_multiply(0.38)
+}
+
 /// Adds a log line to what's drawn already (the pod's name in front of it, in the merged view).
-fn log_append(j: &mut egui::text::LayoutJob, text: &str, size: f32, color: Color32) {
+fn log_append(j: &mut egui::text::LayoutJob, text: &str, size: f32, color: Color32, mark: &str) {
     let font = FontId::monospace(size);
-    let mut put = |t: &str, c: Color32| {
-        if !t.is_empty() {
-            j.append(t, 0.0, egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() });
+    let marks = logparse::marks(text, mark);
+    // A piece of the line in one colour, cut where the text looked for begins and ends.
+    let mut put = |a: usize, b: usize, c: Color32| {
+        let mut one = |a: usize, b: usize, marked: bool| {
+            if a < b {
+                let background = if marked { log_mark_bg() } else { Color32::TRANSPARENT };
+                j.append(&text[a..b], 0.0, egui::TextFormat { font_id: font.clone(), color: c, background, ..Default::default() });
+            }
+        };
+        let mut at = a;
+        for (ma, mb) in marks.iter().map(|m| (m.0.max(a), m.1.min(b))) {
+            if ma < mb {
+                one(at, ma, false);
+                one(ma, mb, true);
+                at = mb;
+            }
         }
+        one(at, b, false);
     };
     match logparse::stamp_span(text) {
         Some((a, b)) => {
-            put(&text[..a], color);
-            put(&text[a..b], PRIMARY_TEXT());
-            put(&text[b..], color);
+            put(0, a, color);
+            put(a, b, PRIMARY_TEXT());
+            put(b, text.len(), color);
         }
-        None => put(text, color),
+        None => put(0, text.len(), color),
+    }
+}
+
+/// "340 lines", and with a text looked for "340 lines, 12 with it".
+fn lines_said(all: usize, with: Option<usize>) -> String {
+    match with {
+        Some(w) => format!("{all} lines, {w} with it"),
+        None => format!("{all} lines"),
     }
 }
 
@@ -6766,9 +6803,11 @@ impl KubedogApp {
             self.save();
         }
         ui.horizontal(|ui| {
-            filter_box(ui, &mut self.log_prefs.filter, "Filter lines…", 220.0);
+            self.log_filter_box(ui, "Filter lines…", 220.0);
             let (n, running) = self.log.as_ref().map(|l| (l.lines.len(), l.running)).unwrap_or((0, false));
-            ui.label(RichText::new(format!("{n} lines")).color(TEXT_PLACEHOLDER()).size(z(12.0)));
+            let mark = self.log_mark();
+            let with = if mark.is_empty() { None } else { self.log.as_ref().map(|l| l.lines.iter().filter(|x| x.text.to_lowercase().contains(&mark)).count()) };
+            ui.label(RichText::new(lines_said(n, with)).color(TEXT_PLACEHOLDER()).size(z(12.0)));
             if running {
                 ui.label(RichText::new("● live").color(SUCCESS()).size(z(12.0)));
             }
@@ -6817,7 +6856,7 @@ impl KubedogApp {
             self.start_logs(sel);
         }
         let hidden = self.log_prefs.hidden_levels.clone();
-        let filter = self.log_prefs.filter.to_lowercase();
+        let (filter, mark) = (self.log_hide(), self.log_mark());
         let wrap = self.log_prefs.wrap;
         Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(ui, |ui| {
             let lines: Vec<&LogLine> = self
@@ -6845,17 +6884,37 @@ impl KubedogApp {
                 sa.show(ui, |ui| {
                     let start = lines.len().saturating_sub(WRAP_RENDER_LINES);
                     for x in &lines[start..] {
-                        ui.add(egui::Label::new(log_job(&x.text, log_size, level_color(x.level))).wrap());
+                        ui.add(egui::Label::new(log_job(&x.text, log_size, level_color(x.level), &mark)).wrap());
                     }
                 });
             } else {
                 sa.show_rows(ui, row_h, lines.len(), |ui, range| {
                     for x in &lines[range] {
-                        ui.add(egui::Label::new(log_job(&x.text, log_size, level_color(x.level))).extend());
+                        ui.add(egui::Label::new(log_job(&x.text, log_size, level_color(x.level), &mark)).extend());
                     }
                 });
             }
         });
+    }
+
+    /// The text looked for in the logs, in small letters: marked in every line that's shown.
+    fn log_mark(&self) -> String {
+        self.log_prefs.filter.to_lowercase()
+    }
+
+    /// The text that hides the lines without it: the same, or nothing with "Highlight only".
+    fn log_hide(&self) -> String {
+        if self.log_prefs.keep_all { String::new() } else { self.log_mark() }
+    }
+
+    /// The logs' filter box with its "Highlight only" switch (one for the pod's page and the pods side by side).
+    fn log_filter_box(&mut self, ui: &mut Ui, hint: &str, width: f32) {
+        let hint = if self.log_prefs.keep_all { "Highlight in lines…" } else { hint };
+        filter_box(ui, &mut self.log_prefs.filter, hint, width);
+        if ui.checkbox(&mut self.log_prefs.keep_all, "Highlight only").on_hover_text("Show every line and only mark the text, instead of hiding the lines without it").changed() {
+            self.prefs.log_highlight = self.log_prefs.keep_all;
+            self.save();
+        }
     }
 
     // ---------------- dialogs ----------------
@@ -7711,6 +7770,11 @@ impl KubedogApp {
                     self.shot_filtered = true;
                     self.search = t;
                 }
+            }
+            // Test aid: a text in the logs' filter box, and its "Highlight only" switch.
+            if let Ok(t) = std::env::var("KUBEDOG_SHOT_LOGFILTER") {
+                self.log_prefs.filter = t;
+                self.log_prefs.keep_all = std::env::var("KUBEDOG_SHOT_LOGMARK").is_ok();
             }
             if std::env::var("KUBEDOG_SHOT_HISTORY").is_ok() {
                 for m in self.metrics.values_mut() {
@@ -8602,6 +8666,7 @@ mod tests {
         p.log_since = "1h".into();
         p.log_wrap = false;
         p.log_timestamps = false;
+        p.log_highlight = true;
         p.ctx_alias.insert("a/b/c".into(), "Lab".into());
         p.powers.insert("argo".into(), "off".into());
         p.ctx_color.insert("a/b/c".into(), 3);
@@ -8647,7 +8712,7 @@ mod tests {
         assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "1h"})).log_since, "1h");
         assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "Live Tail"})).log_since, NEW_LINES);
         assert_eq!(prefs_from_json(&serde_json::json!({"log_since": "500 lines"})).log_since, "500 lines");
-        assert!(!back.log_wrap && !back.log_timestamps);
+        assert!(!back.log_wrap && !back.log_timestamps && back.log_highlight);
         assert_eq!(back.ctx_alias, p.ctx_alias);
         assert_eq!(back.powers, p.powers);
         assert_eq!(back.ctx_color, p.ctx_color);

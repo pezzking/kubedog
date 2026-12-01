@@ -112,6 +112,28 @@ pub fn stamp_span(line: &str) -> Option<(usize, usize)> {
     is_moment(word).then_some((start, start + word.len()))
 }
 
+/// Where `needle` (in small letters) is in `text`, in any case: byte ranges, in order, never overlapping.
+pub fn marks(text: &str, needle: &str) -> Vec<(usize, usize)> {
+    if needle.is_empty() {
+        return vec![];
+    }
+    // The same places as in `text` are needed: a letter whose small form is longer or shorter moves them.
+    let mut low = text.to_lowercase();
+    if low.len() != text.len() {
+        low = text.to_ascii_lowercase();
+    }
+    let mut out = vec![];
+    let mut at = 0;
+    while let Some(i) = low[at..].find(needle) {
+        let (a, b) = (at + i, at + i + needle.len());
+        if text.is_char_boundary(a) && text.is_char_boundary(b) {
+            out.push((a, b));
+        }
+        at = b;
+    }
+    out
+}
+
 /// Split off what kubectl adds in front ("[pod/name/container]" and the time).
 pub fn split_prefixes(line: &str) -> (&str, &str) {
     let mut rest = line;
@@ -209,6 +231,23 @@ pub fn level_of(body: &str) -> Level {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn where_the_text_looked_for_is() {
+        assert_eq!(marks("GET /cart 500 Error: error again", "error"), vec![(14, 19), (21, 26)]);
+        assert_eq!(marks("nothing here", "error"), vec![]);
+        assert_eq!(marks("anything", ""), vec![], "nothing looked for: nothing marked");
+        assert_eq!(marks("aaa", "aa"), vec![(0, 2)], "never overlapping");
+        // Letters of more than one byte before the place: the place is still where the text is.
+        let t = "Zoë says ERROR";
+        let m = marks(t, "error");
+        assert_eq!(m.len(), 1);
+        assert_eq!(&t[m[0].0..m[0].1], "ERROR");
+        // A letter whose small form is longer (İ): the places still fit the line.
+        let t = "İstanbul TIMEOUT";
+        let m = marks(t, "timeout");
+        assert_eq!(m.iter().map(|x| &t[x.0..x.1]).collect::<Vec<_>>(), vec!["TIMEOUT"]);
+    }
 
     #[test]
     fn where_the_time_is() {

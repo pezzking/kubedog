@@ -154,6 +154,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PICK=name,name` or `failed` ticks rows; `KUBEDOG_SHOT_UNLOCK=1` shows confirmations (nothing is ever run)
 - Clusters start with changes allowed in pictures too (as Settings says; nothing is ever run); `KUBEDOG_SHOT_LOCK=1`
   protects them, to see the lock closed; `KUBEDOG_SHOT_PROTECTED=1` also shows what a change in a protected cluster says
+- `KUBEDOG_SHOT_LOGFILTER=text` fills the logs' filter box (on `KUBEDOG_SHOT_PAGE=logs` and the pods side by side), and `KUBEDOG_SHOT_LOGMARK=1` ticks "Highlight only"
 - `KUBEDOG_SHOT_PAGE=pods` with `KUBEDOG_SHOT_PICK=name,name,...` and `KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave`:
   the logs of those pods side by side, merged, the first one full size, made-up shell screens (with `KUBEDOG_SHOT_FOCUS=1`
   the second has the keyboard; no shell is started), or the question on leaving them

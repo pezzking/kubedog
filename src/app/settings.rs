@@ -494,7 +494,7 @@ impl KubedogApp {
                     ("level=warn msg=\"slow reply from upstream\" took=2.4s", Level::Warn),
                     ("level=error msg=\"connection refused\" retry=3", Level::Error),
                 ] {
-                    ui.add(egui::Label::new(log_job(&format!("{ts}{text}"), self.prefs.log_size, level_color(level))).extend());
+                    ui.add(egui::Label::new(log_job(&format!("{ts}{text}"), self.prefs.log_size, level_color(level), "")).extend());
                 }
             });
         });

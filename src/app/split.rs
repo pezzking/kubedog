@@ -761,9 +761,11 @@ impl KubedogApp {
             self.save();
         }
         ui.horizontal(|ui| {
-            filter_box(ui, &mut self.log_prefs.filter, "Filter lines of all pods…", 260.0);
+            self.log_filter_box(ui, "Filter lines of all pods…", 260.0);
+            let mark = self.log_mark();
+            let with = if mark.is_empty() { None } else { self.split.as_ref().map(|s| s.logs.iter().map(|p| p.lines.iter().filter(|l| l.low.contains(&mark)).count()).sum::<usize>()) };
             let (n, live) = self.split.as_ref().map(|s| (s.logs.iter().map(|p| p.lines.len()).sum::<usize>(), s.logs.iter().filter(|p| p.running).count())).unwrap_or((0, 0));
-            ui.label(RichText::new(format!("{n} lines")).color(TEXT_PLACEHOLDER()).size(z(12.0)));
+            ui.label(RichText::new(lines_said(n, with)).color(TEXT_PLACEHOLDER()).size(z(12.0)));
             if live > 0 {
                 ui.label(RichText::new(format!("● {live} live")).color(SUCCESS()).size(z(12.0)));
             }
@@ -839,7 +841,7 @@ impl KubedogApp {
         let together = self.split.as_ref().map(|s| s.together).unwrap_or(false);
         if let (true, Some((from, g, t))) = (together, moved) {
             let hidden = self.log_prefs.hidden_levels.clone();
-            let filter = self.log_prefs.filter.to_lowercase();
+            let filter = self.log_hide();
             if let Some(s) = self.split.as_mut() {
                 for (j, p) in s.logs.iter_mut().enumerate() {
                     if j == from {
@@ -866,7 +868,7 @@ impl KubedogApp {
     fn split_copy(&self, ctx: &egui::Context) -> (usize, usize) {
         let Some(s) = &self.split else { return (0, 0) };
         let hidden = &self.log_prefs.hidden_levels;
-        let filter = self.log_prefs.filter.to_lowercase();
+        let filter = self.log_hide();
         let ts = self.log_prefs.timestamps;
         let mut out: Vec<String> = vec![];
         let mut count = 0;
@@ -944,7 +946,7 @@ impl KubedogApp {
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
         let ui = &mut ui;
         let hidden = self.log_prefs.hidden_levels.clone();
-        let filter = self.log_prefs.filter.to_lowercase();
+        let (filter, mark) = (self.log_hide(), self.log_mark());
         let (wrap, ts, log_size) = (self.log_prefs.wrap, self.log_prefs.timestamps, self.prefs.log_size);
         let part = self.split.as_mut()?.logs.get_mut(i)?;
         if let Some(e) = &part.error {
@@ -1006,7 +1008,7 @@ impl KubedogApp {
                     let mut found = false;
                     for (k, li) in shown.iter().enumerate().skip(start) {
                         let l = &part.lines[*li];
-                        let r = ui.add(egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level))).wrap());
+                        let r = ui.add(egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level), &mark)).wrap());
                         if !found && r.rect.bottom() > clip.top() {
                             top = k;
                             found = true;
@@ -1023,7 +1025,7 @@ impl KubedogApp {
                 let o = sa.show_rows(ui, row_h, shown.len(), |ui, range| {
                     for li in &shown[range] {
                         let l = &part.lines[*li];
-                        ui.add(egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level))).extend());
+                        ui.add(egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level), &mark)).extend());
                     }
                 });
                 (((o.state.offset().y / step).floor().max(0.0) as usize).min(shown.len().saturating_sub(1)), o.state.offset().y + o.inner_rect.height() >= o.content_size.y - 2.0)
@@ -1039,7 +1041,7 @@ impl KubedogApp {
 
     fn split_merged(&mut self, ui: &mut Ui, clusters: bool) {
         let hidden = self.log_prefs.hidden_levels.clone();
-        let filter = self.log_prefs.filter.to_lowercase();
+        let (filter, mark) = (self.log_hide(), self.log_mark());
         let (wrap, ts, log_size) = (self.log_prefs.wrap, self.log_prefs.timestamps, self.prefs.log_size);
         let Some(s) = self.split.as_mut() else { return };
         let key: Vec<(u64, usize)> = s.logs.iter().map(|p| (p.gen, p.lines.len())).collect();
@@ -1081,7 +1083,7 @@ impl KubedogApp {
             let font = FontId::monospace(log_size);
             let mut j = egui::text::LayoutJob::default();
             j.append(&format!("{:<width$} ", names[pi as usize]), 0.0, egui::TextFormat { font_id: font.clone(), color: part_color(pi as usize), ..Default::default() });
-            log_append(&mut j, &shown_text(l, ts, p.many_containers()), log_size, level_color(l.level));
+            log_append(&mut j, &shown_text(l, ts, p.many_containers()), log_size, level_color(l.level), &mark);
             if wrap {
                 j.wrap.max_width = ui.available_width();
             }
@@ -1309,11 +1311,11 @@ mod tests {
     #[test]
     fn log_arguments() {
         let sel = Selected { ctx: "shop".into(), kind: Kind::Pods, ns: "shop".into(), name: "web-1".into() };
-        let p = LogPrefs { hidden_levels: HashSet::new(), container: String::new(), follow: true, timestamps: false, wrap: false, previous: false, since: "1h", filter: String::new() };
+        let p = LogPrefs { keep_all: false, hidden_levels: HashSet::new(), container: String::new(), follow: true, timestamps: false, wrap: false, previous: false, since: "1h", filter: String::new() };
         let a = log_args(&sel, "", &p, true);
         assert_eq!(a, ["--context", "shop", "-n", "shop", "logs", "web-1", "--max-log-requests=50", "--all-containers", "--prefix", "--since=1h", "-f", "--timestamps"]);
         // The last lines, and new ones after them.
-        let l = LogPrefs { since: "300 lines", hidden_levels: HashSet::new(), container: String::new(), filter: String::new(), follow: true, timestamps: false, wrap: false, previous: false };
+        let l = LogPrefs { keep_all: false, since: "300 lines", hidden_levels: HashSet::new(), container: String::new(), filter: String::new(), follow: true, timestamps: false, wrap: false, previous: false };
         assert_eq!(log_args(&sel, "", &l, true)[6..], ["--max-log-requests=50", "--all-containers", "--prefix", "--tail=300", "-f", "--timestamps"]);
         // A picture never follows; "previous" doesn't follow.
         assert!(!log_args(&sel, "app", &p, false).contains(&"-f".to_string()));

@@ -84,6 +84,10 @@ The short version is in the [README](../README.md). This is the whole list.
   before, when that was the start, becomes the last 100 lines once (also from an imported settings file); "10m"
   chosen again after that stays. kubectl counts the
   lines per container (and per pod of a workload), so the page says "of each container" where there are several.
+  - The text typed in the filter box is marked in every line that has it, in any case, and the page says how many
+    lines have it ("340 lines, 12 with it"). **Highlight only** next to the box keeps every line on screen and
+    only marks the text, so you see what happened around it; it's remembered. The same box and switch work on
+    the logs of pods side by side and on their merged list.
 - **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
   "Logs of all 3" in the right-click menu). With more than 4 ticked it says "at most 4 pods" and opens nothing.
   - The Logs and Shell buttons in a ticked pod's Controls do the same: with 2 to 4 pods ticked, a click on one of
