@@ -25,7 +25,7 @@
   }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  img { max-width: 100%; height: auto; display: block; }
+  img, video { max-width: 100%; height: auto; display: block; }
   code, kbd {
     font: 0.88em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     background: var(--code); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px;
@@ -107,9 +107,13 @@
       <a class="btn" href="https://github.com/pezzking/kubedog">Source on GitHub</a>
     </div>
     <p class="small" style="margin-top:14px">Free and open source (Apache 2.0). No account, no statistics.</p>
-    <a class="shot" href="images/workloads.png" style="display:block">
-      <img src="images/workloads.png" width="1800" height="897" alt="Workloads at a glance: what runs, what fails and why">
-    </a>
+    <div class="shot">
+      <video controls playsinline preload="none" poster="video/poster.jpg" width="1920" height="1080"
+        aria-label="Kubedog in 50 seconds, on a made-up cluster">
+        <source src="video/kubedog.mp4" type="video/mp4">
+      </video>
+    </div>
+    <p class="small" style="margin-top:10px">Kubedog in 50 seconds, on a made-up cluster.</p>
   </div>
 
   <section>
