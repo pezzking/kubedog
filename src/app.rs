@@ -73,6 +73,7 @@ mod secrets;
 mod scope;
 mod netpath;
 mod nsfind;
+mod resize;
 mod openshift;
 mod oscatalog;
 mod columns;
@@ -377,6 +378,16 @@ enum Dialog {
     Scale {
         sel: Selected,
         replicas: String,
+    },
+    /// More room for a volume claim: what it asks for now, the size typed, whether its storage class lets it grow
+    /// (`None`: not known), and how full it is when that's known.
+    Resize {
+        sel: Selected,
+        now: String,
+        size: String,
+        grow: Option<bool>,
+        class: String,
+        full: Option<String>,
     },
     Drain {
         sel: Selected,
@@ -6207,6 +6218,9 @@ impl KubedogApp {
                     self.dialog = Some(Dialog::Scale { sel: sel.clone(), replicas: cur.to_string() });
                 }
             }
+            if sel.kind == Kind::PersistentVolumeClaims && button(ui, "Resize", false, false) {
+                self.ask_resize(sel);
+            }
             if let (Kind::CronJobs, Some(o)) = (sel.kind, obj) {
                 let off = o["spec"]["suspend"] == true;
                 if button(ui, if off { "Resume" } else { "Suspend" }, false, false) {
@@ -6862,7 +6876,7 @@ impl KubedogApp {
         let dctx: Option<String> = match &d {
             Dialog::Confirm { action, .. } => Some(action.ctx().to_string()),
             Dialog::Protected { ctx } => Some(ctx.clone()),
-            Dialog::Scale { sel, .. } | Dialog::Drain { sel, .. } | Dialog::Delete { sel, .. } | Dialog::SaveData { sel, .. } | Dialog::PortForward { sel, .. } => Some(sel.ctx.clone()),
+            Dialog::Scale { sel, .. } | Dialog::Resize { sel, .. } | Dialog::Drain { sel, .. } | Dialog::Delete { sel, .. } | Dialog::SaveData { sel, .. } | Dialog::PortForward { sel, .. } => Some(sel.ctx.clone()),
             Dialog::DeleteContext { name, .. } => Some(name.clone()),
             Dialog::NameClusters { .. } => None,
         };
@@ -6932,6 +6946,56 @@ impl KubedogApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.add_enabled(valid.is_some(), egui::Button::new(RichText::new("Scale").color(Color32::WHITE)).fill(PRIMARY())).clicked() {
                                 run = Some(Action::Scale(sel.clone(), valid.unwrap_or(0)));
+                                keep = false;
+                            }
+                            if button(ui, "Cancel", false, false) {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Resize { sel, now, size, grow, class, full } => {
+                        ui.label(RichText::new(format!("More room for {}", sel.name)).size(z(16.0)).strong().color(TEXT_DEFAULT()));
+                        ui.add_space(6.0);
+                        let asks = if now.is_empty() { "It asks for no size now".to_string() } else { format!("It asks for {now} now") };
+                        ui.add(egui::Label::new(RichText::new(match full { Some(f) => format!("{asks}, and is {f}."), None => format!("{asks}.") }).color(TEXT_MUTED())).wrap());
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("New size").color(TEXT_MUTED()));
+                            ui.add(egui::TextEdit::singleline(size).desired_width(u(90.0)).hint_text("20Gi"));
+                            if !now.is_empty() {
+                                for (label, times) in [("+25%", 1.25), ("+50%", 1.5), ("×2", 2.0)] {
+                                    if ui.button(label).on_hover_text(resize::bigger(now, times)).clicked() {
+                                        *size = resize::bigger(now, times);
+                                    }
+                                }
+                            }
+                        });
+                        // (Read again: the storage classes may arrive while this is open.)
+                        if grow.is_none() {
+                            *grow = self.can_grow(&sel.ctx, class);
+                        }
+                        let valid = resize::check(size, now);
+                        ui.add_space(6.0);
+                        if let Err(e) = &valid {
+                            ui.add(egui::Label::new(RichText::new(e).size(z(12.5)).color(WARNING())).wrap());
+                        }
+                        let note = match grow {
+                            Some(false) => (format!("Its storage class ({class}) doesn't allow volumes to grow, so the cluster will refuse this."), WARNING()),
+                            Some(true) => ("A volume can only grow, never shrink. Some storage shows the extra room only after the pod that uses it is restarted.".to_string(), TEXT_SUBTLE()),
+                            None => ("Not known whether its storage class allows volumes to grow: the cluster refuses if it doesn't. A volume can only grow, never shrink.".to_string(), TEXT_SUBTLE()),
+                        };
+                        ui.add(egui::Label::new(RichText::new(note.0).size(z(12.5)).color(note.1)).wrap());
+                        ui.add_space(14.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let word = match &valid { Ok(q) => format!("Ask for {q}"), Err(_) => "Ask for more".into() };
+                            if ui.add_enabled(valid.is_ok() && *grow != Some(false), egui::Button::new(RichText::new(word).color(Color32::WHITE)).fill(PRIMARY())).clicked() {
+                                if let Ok(q) = &valid {
+                                    if self.unlocked.contains(&sel.ctx) {
+                                        run = Some(Action::Run { sel: sel.clone(), args: resize::args(sel, q), what: format!("Asked for {q} for {}", sel.name) });
+                                    } else {
+                                        next = Some(Dialog::Protected { ctx: sel.ctx.clone() });
+                                    }
+                                }
                                 keep = false;
                             }
                             if button(ui, "Cancel", false, false) {
@@ -7897,6 +7961,11 @@ impl eframe::App for KubedogApp {
         self.remember_session(&ctx);
         self.companion_tick();
         self.ns_find_tick();
+        if self.screenshot.is_some() && self.dialog.is_none() && std::env::var("KUBEDOG_SHOT_RESIZE").is_ok() {
+            if let Some(sel) = self.selected.clone().filter(|s| s.kind == Kind::PersistentVolumeClaims) {
+                self.dialog = self.resize_dialog(&sel);
+            }
+        }
         self.update_tick();
         self.relogin_tick();
         self.maybe_screenshot(&ctx);

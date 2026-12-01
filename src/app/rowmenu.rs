@@ -13,6 +13,7 @@ pub(super) enum RowDo {
     PortForward(Selected),
     Restart(Selected),
     Scale(Selected),
+    Resize(Selected),
     Cordon(Selected, bool),
     Drain(Selected),
     Delete(Selected),
@@ -176,7 +177,7 @@ impl KubedogApp {
                 }
             }
         }
-        let changes = sel.kind.can_restart() || sel.kind.can_scale() || sel.kind == Kind::Nodes;
+        let changes = sel.kind.can_restart() || sel.kind.can_scale() || matches!(sel.kind, Kind::Nodes | Kind::PersistentVolumeClaims);
         if changes {
             ui.separator();
         }
@@ -185,6 +186,9 @@ impl KubedogApp {
         }
         if sel.kind.can_scale() && item(ui, &format!("Scale…{lock}"), false) {
             put(RowDo::Scale(sel.clone()));
+        }
+        if sel.kind == Kind::PersistentVolumeClaims && item(ui, &format!("Resize…{lock}"), false) {
+            put(RowDo::Resize(sel.clone()));
         }
         if sel.kind == Kind::Nodes {
             let off = obj.as_ref().is_some_and(|o| o["spec"]["unschedulable"] == true);
@@ -243,6 +247,7 @@ impl KubedogApp {
                     self.dialog = Some(Dialog::Scale { sel: s, replicas: cur.to_string() });
                 }
             }
+            RowDo::Resize(s) => self.ask_resize(&s),
             RowDo::Cordon(s, on) => {
                 let body = if on { format!("Stop new pods from being scheduled on node “{}”? Running pods stay.", s.name) } else { format!("Allow new pods to be scheduled on node “{}” again?", s.name) };
                 let (t, w) = if on { ("Cordon node", "Cordon") } else { ("Uncordon node", "Uncordon") };

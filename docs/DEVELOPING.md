@@ -111,6 +111,7 @@ platform-specific.
 | `src/app/openshift.rs`, `oscatalog.rs` | OpenShift, and its catalog |
 | `src/app/proxmox.rs` | Proxmox |
 | `src/app/companion.rs` | The Ai-health-agent: what becomes a case, AI investigating it, and the hooks that log and report it |
+| `src/app/resize.rs` | More room for a volume claim: checking the typed size, the suggestions, kubectl's arguments |
 | `src/app/nsfind.rs` | A superpower page opened in a namespace without its things: picks the namespaces that have them, and puts the choice back on leaving |
 | `src/app/agentpage.rs` | The Ai Agent page: its heading, the row per cluster (with its name in reports), the tabs Cases and What it did |
 | `src/app/report.rs` | Reporting: what a channel is, when a case is reported, the message, the hour's limit, the keychain entries of channels, and `report_send`, the only thing that sends |
@@ -192,6 +193,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   far back logs go
 - `KUBEDOG_SHOT_NAMES=1` asks for short names of long cluster names, as when they're opened; `KUBEDOG_SHOT_RESUME=1`
   starts from the clusters chosen last time (a picture otherwise starts with none)
+- `KUBEDOG_SHOT_RESIZE=1` opens the Resize dialog on a volume claim's page (`KUBEDOG_SHOT_PAGE=obj:PersistentVolumeClaims`); a dialog needs a few more frames, e.g. `KUBEDOG_SHOT_MOUSE="hold 5,5 6,6; hold 7,7 8,8"`
 - `KUBEDOG_SHOT_TYPED=text` puts text in the AI chat's box (with `KUBEDOG_SHOT_AI=chat`)
 - `KUBEDOG_SHOT_MENU=1` builds the macOS menu bar in a picture too, and prints what was built;
   `KUBEDOG_SHOT_TIMING=1` prints how long a list page takes to lay out per frame

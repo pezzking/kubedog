@@ -300,7 +300,7 @@ The short version is in the [README](../README.md). This is the whole list.
   in the system's keychain if you tick it. Set up in Settings > Superpowers.
 - **Lists:** a click on a name opens it; the rest of the row is for ticking (⌘, ⇧) and its menu.
 - **Right click** on a row of a list: open it, logs, shell, port forward, YAML, events; for a pod also restart
-  or open its deployment (stateful set, daemon set) and open its node; restart, scale, cordon or drain where that fits;
+  or open its deployment (stateful set, daemon set) and open its node; restart, scale, resize (a volume claim), cordon or drain where that fits;
   copy its name; delete. With several ticked, also what can be done with all of them. Changes go through the lock.
 - **Protection:** a cluster starts with changes allowed, and every change still asks before it's done, saying what
   will happen. Settings > Clusters can have one, or all, start protected, and the lock protects one for the session:
@@ -436,6 +436,11 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Extra kinds:** Priority Classes, Runtime Classes, Mutating and Validating Webhooks, and
   Certificate Signing Requests.
 - **Actions:** scale, restart, delete, cordon, drain, port forward, shell, and Helm uninstall.
+  - **More room for a volume claim:** **Resize** on a claim's page and in its row's right-click menu. It says what
+    the claim asks for now (and how full it is, when that's known), suggests +25%, +50% and ×2 (rounded up to whole
+    Gi), or you type a size with its unit (`20Gi`). Only a bigger size is taken: a volume can't shrink. When the
+    storage class doesn't allow volumes to grow, it says so and doesn't ask; when that isn't known, it says so too.
+    Like every change it goes through the lock, and the button says what will be asked ("Ask for 15Gi").
   - **Several at once:** in every list, custom resources too (not nodes, namespaces, definitions, events and the
     cluster's own volume bookkeeping): the boxes left of a row, ⌘-click, ⇧-click for a range, ⌘A for all that's shown.
     Delete, or restart for workloads. One confirmation says what happens: what's made again, what goes down, what
