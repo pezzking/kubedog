@@ -329,6 +329,45 @@ impl KubedogApp {
         self.ai_look(false);
     }
 
+    /// Why a question typed under a page can't go now: the chat in the panel waits for an answer or a yes.
+    pub(super) fn ai_here_waits(&self) -> Option<&'static str> {
+        let c = self.ai.chat.as_ref().filter(|c| c.page && !c.alone)?;
+        if c.busy() || (c.pending.is_some() && c.err.is_none() && !c.confirm) {
+            Some("Waiting for the answer, in the panel on the right")
+        } else if c.confirm {
+            Some("First say yes in the panel on the right: it shows what will be sent")
+        } else if c.ask_look.is_some() {
+            Some("The AI wants to look something up: say yes or no in the panel on the right")
+        } else {
+            None
+        }
+    }
+
+    /// A question typed under a page (the Ai Agent's). It goes to the chat that follows the page, in the panel,
+    /// the way one typed there would; a chat begun with Explain makes room for it.
+    pub(super) fn ai_ask_here(&mut self, q: String) {
+        if q.is_empty() || self.ai_here_waits().is_some() {
+            return;
+        }
+        if !self.ai.chat.as_ref().map(|c| c.page && !c.alone).unwrap_or(false) {
+            self.ai.chat = None;
+            self.ai_open();
+        }
+        self.ai.hidden = false;
+        if let Some(c) = self.ai.chat.as_mut() {
+            c.err = None;
+            c.pending = Some(q);
+        }
+        if self.ai.seen.is_some() {
+            self.ai_go_on();
+        } else {
+            self.ai_look(false);
+            if let (Err(e), Some(c)) = (self.ai_gate(), self.ai.chat.as_mut()) {
+                c.err = Some(e);
+            }
+        }
+    }
+
     pub(super) fn ai_explain(&mut self, facts: Facts) {
         let mut names = Standins::default();
         self.add_standins(&mut names, &facts);
@@ -807,7 +846,7 @@ impl KubedogApp {
                         }
                     });
                     ui.add_space(4.0);
-                    if question_box(ui, &mut c.input, if c.shown.is_empty() { "How can I help you?" } else { "Ask more, in any language" }) {
+                    if question_box(ui, "ai-input", &mut c.input, if c.shown.is_empty() { "How can I help you?" } else { "Ask more, in any language" }) {
                         q = Some(std::mem::take(&mut c.input).trim().to_string());
                     }
                     if let Some(q) = q {
@@ -1124,13 +1163,13 @@ fn facts_list(ui: &mut Ui, f: &Facts, open: &mut bool, go: &mut Option<Go>) {
 
 /// Two lines to type in, and a button to send. True when it's to be sent: Enter does that too,
 /// with Shift it's a new line.
-fn question_box(ui: &mut Ui, text: &mut String, hint: &str) -> bool {
+pub(super) fn question_box(ui: &mut Ui, salt: &str, text: &mut String, hint: &str) -> bool {
     let full = !text.trim().is_empty();
     let mut go = false;
     ui.horizontal(|ui| {
         let w = ui.available_width() - u(50.0);
         let h = u(62.0);
-        let r = egui::ScrollArea::vertical().id_salt("ai-input").max_height(u(150.0)).max_width(w).show(ui, |ui| {
+        let r = egui::ScrollArea::vertical().id_salt(salt).max_height(u(150.0)).max_width(w).show(ui, |ui| {
             ui.add(egui::TextEdit::multiline(text).hint_text(hint).desired_width(w).desired_rows(2).min_size(egui::vec2(w, h)).return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter)))
         }).inner;
         go = r.has_focus() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if !modifiers.shift)));
@@ -1237,7 +1276,7 @@ mod tests {
         let frame = |events: Vec<egui::Event>, text: &mut String| {
             let mut sent = false;
             let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))), ..Default::default() }, |ui| {
-                sent = question_box(ui, text, "");
+                sent = question_box(ui, "ai-input", text, "");
             });
             out.textures_delta.clear();
             sent

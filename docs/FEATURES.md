@@ -216,6 +216,13 @@ The short version is in the [README](../README.md). This is the whole list.
   - *Cases:* a card per case, with where it was reported and when, or why it wasn't, and **Send again**.
   - *What it did:* every step, newest first: began watching, opened a case, AI investigated, sent, not sent (and
     why), held back, solved. Chips to show only some of them, the last 500 lines, and **Copy as text**.
+  - *Ask about the cases:* a box at the bottom of the page, on every tab. A question typed there goes to the AI chat
+    (the panel on the right opens with the answer), the same way and under the same rules as one asked in the panel:
+    what may be sent where, the look at what will be sent before a first question goes to a cloud, look-ups. With it
+    go which open clusters are watched and how, the cases (open ones first, with since when, the likely cause and
+    whether AI investigated them) and the last steps of What it did, in Kubedog's own words. Which channel a message
+    went to and why one didn't go stay out, and so does an earlier AI answer about a case. The AI only answers: it
+    changes nothing. With AI off, the box is a line pointing to Settings > AI.
   - *Channels:* where reports go. There is none until you add one, and no address is filled in for you.
     - **Slack** and **Mattermost**: an incoming webhook's address. **Webhook**: plain JSON to an https address of
       your own, with a header for a token if it needs one. **Email**: your mail server, always with TLS (STARTTLS or

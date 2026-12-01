@@ -1,6 +1,7 @@
 //! The Ai Agent page (part of the Incident Room superpower): what the Ai-health-agent found (Cases), every step it
 //! took (What it did), and where it reports to (Channels).
 
+use super::companion::Case;
 use super::face::{many, Face, Side};
 use super::incident::{chip_button, tab_strip};
 use super::ops::Item;
@@ -28,6 +29,8 @@ pub(super) struct AgentPage {
     bad: HashMap<String, String>,
     /// The made-up lines of a picture are in.
     shot: bool,
+    /// The question typed in the box under the page, while it's typed.
+    pub(super) ask: String,
 }
 
 /// KUBEDOG_SHOT_TAB for this page: "cases", "did", "channels" (or 0, 1, 2).
@@ -229,6 +232,59 @@ pub(super) fn what(l: &Line, chan: &dyn Fn(&str) -> String) -> String {
     }
 }
 
+/// What the AI gets about the Ai-health-agent, for questions asked on its page: which clusters are watched, the
+/// cases and the last steps it took, only in Kubedog's own words. Which channel a message went to and why one
+/// didn't go stay out (a channel's name or its answer could hold an address); so does a case's earlier AI answer.
+/// `watched` is (context, how) per open cluster, `how` as `watched()` gives it.
+pub(super) fn agent_facts(cases: &[&Case], watched: &[(String, Option<String>)], log: &[&Line], now: i64, label: &dyn Fn(&str) -> String) -> Vec<(String, Option<Go>)> {
+    let mut out: Vec<(String, Option<Go>)> = vec![];
+    for (c, how) in watched {
+        out.push((match how.as_deref() {
+            Some("ai") => format!("Cluster {}: watched, and AI investigates new cases by itself", label(c)),
+            Some(_) => format!("Cluster {}: watched with Kubedog's own rules", label(c)),
+            None => format!("Cluster {}: not watched", label(c)),
+        }, None));
+    }
+    let open = cases.iter().filter(|c| c.gone.is_none()).count();
+    out.push((format!("{open} open case{}, {} solved since Kubedog started", if open == 1 { "" } else { "s" }, cases.len() - open), None));
+    // Open ones first, newest first.
+    let mut order: Vec<&Case> = cases.to_vec();
+    order.sort_by_key(|c| (c.gone.is_some(), -c.first));
+    for c in order.into_iter().take(40) {
+        let s = &c.sel;
+        let at = if s.ns.is_empty() { String::new() } else { format!(" in {}", s.ns) };
+        let state = match c.gone {
+            Some(g) => format!("solved {}", ops::ago(now, Some(g))),
+            None => format!("open since {}", ops::ago(now, Some(c.first))),
+        };
+        let mut t = format!("Case on {}: {} {}{at}, {state}: {}; likely cause: {}", label(&s.ctx), s.kind.singular(), s.name, c.head, c.cause);
+        if c.old {
+            t.push_str(" (it was there when watching began)");
+        }
+        if c.chat.is_some() {
+            t.push_str(" (AI investigated it)");
+        } else if c.ai_err.is_some() {
+            t.push_str(" (AI couldn't investigate it)");
+        }
+        out.push((t, Some(Go::Object(s.clone()))));
+    }
+    for l in log.iter().take(40) {
+        let what = match &l.step {
+            Step::Watching => "began watching".to_string(),
+            Step::Opened => format!("opened a case ({})", l.note),
+            Step::Investigated => format!("AI investigated it ({})", l.note),
+            Step::Sent if l.note == "solved" => "a \"solved\" message went out".to_string(),
+            Step::Sent => "a message went out".to_string(),
+            Step::NotSent(_) => "a message didn't go out".to_string(),
+            Step::Held => "a message was held back over the hour's limit".to_string(),
+            Step::Solved => if l.note.is_empty() { "solved".to_string() } else { format!("solved ({})", l.note) },
+        };
+        let on = if l.ctx.is_empty() { String::new() } else { format!(" on {}", label(&l.ctx)) };
+        out.push((format!("Step {}{on}: {what}{}", ops::ago(now, Some(l.at)), if l.about.is_empty() { String::new() } else { format!(", about {}", l.about) }), None));
+    }
+    out
+}
+
 /// A time as "2026-11-29 10:32 UTC" (the text copied has times that stay right when read later).
 pub(super) fn utc(t: i64) -> String {
     let s = t.rem_euclid(86400);
@@ -286,7 +342,9 @@ impl KubedogApp {
         // The Channels tab shows hosts, mail addresses and phone numbers: those are values for the AI.
         aipage::class(if tab == 2 { aifacts::Class::Value } else { aifacts::Class::State });
         let mut go: Option<Go> = None;
-        self.page_scroll().id_salt(("agent", tab)).show(ui, |ui| {
+        // The box for questions stays at the bottom; the page scrolls above it.
+        let room = (ui.available_height() - u(if self.prefs.ai.on { 86.0 } else { 44.0 })).max(u(120.0));
+        self.page_scroll().max_height(room).id_salt(("agent", tab)).show(ui, |ui| {
             go = match tab {
                 0 => self.agent_cases(ui),
                 1 => self.agent_did(ui),
@@ -299,8 +357,35 @@ impl KubedogApp {
             };
             ui.add_space(20.0);
         });
+        aipage::class(aifacts::Class::State);
+        self.agent_ask(ui);
         if let Some(g) = go {
             self.go_to(g);
+        }
+    }
+
+    /// The box under the page: a question about the cases and what the agent did. It goes to the chat that
+    /// follows the page (the panel on the right), so the same rules hold as for every other question.
+    fn agent_ask(&mut self, ui: &mut Ui) {
+        ui.separator();
+        if !self.prefs.ai.on {
+            ui.horizontal_wrapped(|ui| {
+                said(ui, "Turn AI on to ask about the cases here.", TEXT_SUBTLE());
+                if button(ui, "Settings > AI", false, false) {
+                    self.settings_section = "AI";
+                    self.navigate(View::Settings, None);
+                }
+            });
+            return;
+        }
+        let wait = self.ai_here_waits();
+        let mut text = std::mem::take(&mut self.agent.ask);
+        let hint = wait.unwrap_or("Ask about the cases: what broke, why it keeps coming back, what to check");
+        let go = ui.add_enabled_ui(wait.is_none(), |ui| aichat::question_box(ui, "agent-ask", &mut text, hint)).inner;
+        if go && wait.is_none() {
+            self.ai_ask_here(text.trim().to_string());
+        } else {
+            self.agent.ask = text;
         }
     }
 
@@ -693,5 +778,32 @@ mod tests {
         for c in 0..CHIPS.len() {
             assert!(l.iter().any(|x| under_chip(c, &x.step)), "chip {c}");
         }
+    }
+
+    #[test]
+    fn what_the_ai_gets_about_the_agent() {
+        let sel = |name: &str, ns: &str| Selected { ctx: "shop-prod".into(), kind: Kind::Deployments, ns: ns.into(), name: name.into() };
+        let mut solved = Case::for_test(1, sel("cache", "shop"), Tone::Danger, "0/1 pods ready", "It runs out of memory", 100, false);
+        solved.gone = Some(900);
+        let open = Case::for_test(2, sel("web", "shop"), Tone::Danger, "0/3 pods ready", "no clear cause yet", 400, true);
+        let cases = [&solved, &open];
+        let watched = vec![("shop-prod".to_string(), Some("ai".to_string())), ("lab".to_string(), None)];
+        let mk = |at, step, note: &str, channel: Option<&str>| Line { at, ctx: "shop-prod".into(), step, about: "deployment web".into(), note: note.into(), channel: channel.map(String::from), case: Some(2) };
+        let log = [mk(950, Step::NotSent("nothing answers at hooks.example.com.".into()), "", Some("ops")), mk(940, Step::Sent, "", Some("ops")), mk(400, Step::Opened, "0/3 pods ready", None)];
+        let log: Vec<&Line> = log.iter().collect();
+        let f = agent_facts(&cases, &watched, &log, 1000, &|c: &str| format!("[{c}]"));
+        let all: Vec<&str> = f.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(all[0], "Cluster [shop-prod]: watched, and AI investigates new cases by itself");
+        assert_eq!(all[1], "Cluster [lab]: not watched");
+        assert_eq!(all[2], "1 open case, 1 solved since Kubedog started");
+        // Open ones first.
+        assert!(all[3].starts_with("Case on [shop-prod]: deployment web in shop, open since 10m ago: 0/3 pods ready; likely cause: no clear cause yet") && all[3].contains("there when watching began"), "{}", all[3]);
+        assert!(all[4].contains("cache in shop, solved 1m 40s ago") || all[4].contains("cache in shop, solved"), "{}", all[4]);
+        assert!(matches!(&f[3].1, Some(Go::Object(s)) if s.name == "web"));
+        assert!(all.contains(&"Step 50s ago on [shop-prod]: a message didn't go out, about deployment web"), "{all:?}");
+        assert!(all.iter().any(|t| t.contains("opened a case (0/3 pods ready)")));
+        // A channel's name and its answer never go along.
+        assert!(!all.iter().any(|t| t.contains("ops") || t.contains("example.com")), "{all:?}");
+        assert_eq!(f.len(), 3 + 2 + 3);
     }
 }

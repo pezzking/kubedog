@@ -314,9 +314,12 @@ impl KubedogApp {
                         f.add(Class::State, format!("{}: {} ({})", ops::ago(kube::now_secs(), Some(m.at)), m.title, m.detail), m.go);
                     }
                 }
-                if self.view == View::Agent && self.agent.tab == 0 {
-                    for c in &self.companion.cases {
-                        f.add(Class::State, format!("Case: {} {}{}: {}; {}{}", c.sel.kind.singular(), c.sel.name, if c.sel.ns.is_empty() { String::new() } else { format!(" in {}", c.sel.ns) }, c.head, c.cause, if c.gone.is_some() { " (solved)" } else { "" }), Some(Go::Object(c.sel.clone())));
+                if self.view == View::Agent && !self.power_off("incident") {
+                    let watched: Vec<(String, Option<String>)> = shown.iter().map(|c| (c.clone(), self.watched(c).map(String::from))).collect();
+                    let cases: Vec<&companion::Case> = self.companion.cases.iter().filter(|c| shown.contains(&c.sel.ctx)).collect();
+                    let log: Vec<&report::Line> = self.companion.log.iter().rev().filter(|l| l.ctx.is_empty() || shown.contains(&l.ctx)).collect();
+                    for (t, go) in agentpage::agent_facts(&cases, &watched, &log, kube::now_secs(), &|c: &str| ctx_label(c)) {
+                        f.add(Class::State, t, go);
                     }
                 }
                 if let (View::Incident, 1, Some(s)) = (self.view, self.incident.tab, &self.incident.sel) {

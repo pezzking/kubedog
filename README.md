@@ -29,7 +29,8 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
 - **An Ai Agent that can tell your team.** Switched on per cluster, it watches while Kubedog is open and opens a case
   for what stays broken, on a page of its own (Ai Agent, under Superpowers). If you add a channel (Slack,
   Mattermost, Email, Microsoft Teams, Telegram, Discord, Signal, WhatsApp or a plain webhook), it sends a few
-  lines there: which cluster, what's broken and Kubedog's likely cause. Never logs, values or secrets.
+  lines there: which cluster, what's broken and Kubedog's likely cause. Never logs, values or secrets. With AI on,
+  a box at the bottom of its page takes questions about the cases ("what broke overnight?").
 
 Everything it does is in [docs/FEATURES.md](docs/FEATURES.md).
 
