@@ -280,7 +280,7 @@ pub(super) fn agent_facts(cases: &[&Case], watched: &[(String, Option<String>)],
             Step::Solved => if l.note.is_empty() { "solved".to_string() } else { format!("solved ({})", l.note) },
         };
         let on = if l.ctx.is_empty() { String::new() } else { format!(" on {}", label(&l.ctx)) };
-        out.push((format!("Step {}{on}: {what}{}", ops::ago(now, Some(l.at)), if l.about.is_empty() { String::new() } else { format!(", about {}", l.about) }), None));
+        out.push((format!("Step at {}{on}: {what}{}", utc(l.at), if l.about.is_empty() { String::new() } else { format!(", about {}", l.about) }), None));
     }
     out
 }
@@ -342,9 +342,13 @@ impl KubedogApp {
         // The Channels tab shows hosts, mail addresses and phone numbers: those are values for the AI.
         aipage::class(if tab == 2 { aifacts::Class::Value } else { aifacts::Class::State });
         let mut go: Option<Go> = None;
-        // The box for questions stays at the bottom; the page scrolls above it.
-        let room = (ui.available_height() - u(if self.prefs.ai.on { 86.0 } else { 44.0 })).max(u(120.0));
-        self.page_scroll().max_height(room).id_salt(("agent", tab)).show(ui, |ui| {
+        // The box for questions stays at the bottom, as high as it needs; the page scrolls above it.
+        egui::Panel::bottom("agent-ask").frame(Frame::new()).resizable(false).show_inside(ui, |ui| {
+            aipage::class(aifacts::Class::State);
+            self.agent_ask(ui);
+        });
+        aipage::class(if tab == 2 { aifacts::Class::Value } else { aifacts::Class::State });
+        self.page_scroll().id_salt(("agent", tab)).show(ui, |ui| {
             go = match tab {
                 0 => self.agent_cases(ui),
                 1 => self.agent_did(ui),
@@ -358,7 +362,6 @@ impl KubedogApp {
             ui.add_space(20.0);
         });
         aipage::class(aifacts::Class::State);
-        self.agent_ask(ui);
         if let Some(g) = go {
             self.go_to(g);
         }
@@ -368,6 +371,9 @@ impl KubedogApp {
     /// follows the page (the panel on the right), so the same rules hold as for every other question.
     fn agent_ask(&mut self, ui: &mut Ui) {
         ui.separator();
+        if self.screenshot.is_some() && self.agent.ask.is_empty() {
+            self.agent.ask = std::env::var("KUBEDOG_SHOT_TYPED").unwrap_or_default();
+        }
         if !self.prefs.ai.on {
             ui.horizontal_wrapped(|ui| {
                 said(ui, "Turn AI on to ask about the cases here.", TEXT_SUBTLE());
@@ -381,7 +387,16 @@ impl KubedogApp {
         let wait = self.ai_here_waits();
         let mut text = std::mem::take(&mut self.agent.ask);
         let hint = wait.unwrap_or("Ask about the cases: what broke, why it keeps coming back, what to check");
+        if wait.is_some() && self.ai.hidden {
+            ui.horizontal(|ui| {
+                said(ui, wait.unwrap_or(""), TEXT_SUBTLE());
+                if button(ui, "Show the chat", false, false) {
+                    self.ai.hidden = false;
+                }
+            });
+        }
         let go = ui.add_enabled_ui(wait.is_none(), |ui| aichat::question_box(ui, "agent-ask", &mut text, hint)).inner;
+        ui.add_space(4.0);
         if go && wait.is_none() {
             self.ai_ask_here(text.trim().to_string());
         } else {
@@ -800,7 +815,7 @@ mod tests {
         assert!(all[3].starts_with("Case on [shop-prod]: deployment web in shop, open since 10m ago: 0/3 pods ready; likely cause: no clear cause yet") && all[3].contains("there when watching began"), "{}", all[3]);
         assert!(all[4].contains("cache in shop, solved 1m 40s ago") || all[4].contains("cache in shop, solved"), "{}", all[4]);
         assert!(matches!(&f[3].1, Some(Go::Object(s)) if s.name == "web"));
-        assert!(all.contains(&"Step 50s ago on [shop-prod]: a message didn't go out, about deployment web"), "{all:?}");
+        assert!(all.contains(&"Step at 1970-01-01 00:15 UTC on [shop-prod]: a message didn't go out, about deployment web"), "{all:?}");
         assert!(all.iter().any(|t| t.contains("opened a case (0/3 pods ready)")));
         // A channel's name and its answer never go along.
         assert!(!all.iter().any(|t| t.contains("ops") || t.contains("example.com")), "{all:?}");

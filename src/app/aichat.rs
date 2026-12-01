@@ -331,7 +331,7 @@ impl KubedogApp {
 
     /// Why a question typed under a page can't go now: the chat in the panel waits for an answer or a yes.
     pub(super) fn ai_here_waits(&self) -> Option<&'static str> {
-        let c = self.ai.chat.as_ref().filter(|c| c.page && !c.alone)?;
+        let c = self.ai.chat.as_ref().filter(|c| !c.alone)?;
         if c.busy() || (c.pending.is_some() && c.err.is_none() && !c.confirm) {
             Some("Waiting for the answer, in the panel on the right")
         } else if c.confirm {
@@ -343,18 +343,21 @@ impl KubedogApp {
         }
     }
 
-    /// A question typed under a page (the Ai Agent's). It goes to the chat that follows the page, in the panel,
-    /// the way one typed there would; a chat begun with Explain makes room for it.
+    /// A question typed under a page (the Ai Agent's). It goes to the chat in the panel, the way one typed there
+    /// would. A chat begun with Explain, or a case's investigation taken on in the chat, goes on, and from now on
+    /// follows the page, so the page's facts come along.
     pub(super) fn ai_ask_here(&mut self, q: String) {
         if q.is_empty() || self.ai_here_waits().is_some() {
             return;
         }
-        if !self.ai.chat.as_ref().map(|c| c.page && !c.alone).unwrap_or(false) {
+        if self.ai.chat.as_ref().map(|c| c.alone).unwrap_or(true) {
             self.ai.chat = None;
             self.ai_open();
         }
         self.ai.hidden = false;
         if let Some(c) = self.ai.chat.as_mut() {
+            c.page = true;
+            c.peek = None;
             c.err = None;
             c.pending = Some(q);
         }
@@ -1298,5 +1301,58 @@ mod tests {
         assert_eq!(bits("**It** stops [F1][F2, F3]."), vec![Bit::Text("It stops ".into()), Bit::Fact(1), Bit::Fact(2), Bit::Fact(3), Bit::Text(".".into())]);
         assert_eq!(bits("a [link](https://x) `b`"), vec![Bit::Text("a [link](https://x) ".into()), Bit::Code("b".into())]);
         assert_eq!(bits("[F1 `x"), vec![Bit::Text("[F1 `x".into())]);
+    }
+
+    #[test]
+    fn a_question_from_under_the_page() {
+        // A picture: nothing can be sent, whatever happens here.
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.prefs.ai.on = true;
+        a.ai.seen = Some(super::super::ai::made_up());
+        assert_eq!(a.ai_here_waits(), None);
+        // A conversation taken on from a case goes on, and follows the page from now on.
+        let sel = Selected { ctx: "shop".into(), kind: Kind::Deployments, ns: "shop".into(), name: "web".into() };
+        let mut c = Chat::made_up(&sel);
+        c.by_hand();
+        a.ai.chat = Some(c);
+        a.ai.hidden = true;
+        a.ai_ask_here("what broke overnight?".into());
+        let c = a.ai.chat.as_ref().unwrap();
+        assert!(c.page && !a.ai.hidden);
+        assert!(c.shown.iter().any(|x| x.1.contains("OOMKilled")), "the earlier answer is kept");
+        // While a question waits, the box waits too, and nothing more is taken.
+        let mut a2 = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a2.prefs.ai.on = true;
+        let mut c = Chat::made_up(&sel);
+        c.pending = Some("first".into());
+        a2.ai.chat = Some(c);
+        assert!(a2.ai_here_waits().is_some());
+        a2.ai_ask_here("second".into());
+        assert_eq!(a2.ai.chat.as_ref().unwrap().pending.as_deref(), Some("first"));
+        a2.ai.chat.as_mut().unwrap().pending = None;
+        a2.ai.chat.as_mut().unwrap().confirm = true;
+        assert!(a2.ai_here_waits().unwrap().contains("say yes"));
+        // The agent's own conversation is never the person's: a new chat is begun instead.
+        let mut a3 = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a3.prefs.ai.on = true;
+        a3.ai.chat = Some(Chat::alone(Facts::default(), Standins::default()));
+        assert_eq!(a3.ai_here_waits(), None);
+        a3.ai_ask_here("why?".into());
+        let c = a3.ai.chat.as_ref().unwrap();
+        assert!(!c.alone && c.page);
+    }
+
+    #[test]
+    fn steps_at_other_times_stay_apart() {
+        use super::super::report::{Line, Step};
+        let mk = |at| Line { at, ctx: "shop".into(), step: Step::Opened, about: "deployment web".into(), note: "0/3 pods ready".into(), channel: None, case: Some(1) };
+        let (a, b) = (mk(1_764_412_260), mk(1_764_415_860));
+        let mut f = Facts::default();
+        for (t, go) in super::super::agentpage::agent_facts(&[], &[], &[&b, &a], 1_764_416_000, &|c: &str| c.to_string()) {
+            f.add(super::super::aifacts::Class::State, t, go);
+        }
+        let mut c = Chat::new(Facts::default(), Standins::default());
+        c.take("Ai Agent", &f);
+        assert_eq!(c.facts.list.len(), f.list.len(), "{:?}", c.facts.list.iter().map(|x| &x.text).collect::<Vec<_>>());
     }
 }
