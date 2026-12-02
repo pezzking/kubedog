@@ -415,6 +415,47 @@ impl KubedogApp {
         self.doctor.at = Some(Instant::now());
     }
 
+    /// Above the checks: how long the last reads took, and a measurement of where the time goes.
+    fn doctor_speed(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            settings::heading(ui, "Speed");
+            let took = self.took_said();
+            if !took.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("How long the last reads took").size(z(12.5)).color(TEXT_DEFAULT()));
+                for line in took {
+                    ui.label(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE()));
+                }
+            }
+            // Where the time goes: starting kubectl, the way to the cluster, or the size of the lists.
+            if self.screenshot.is_some() && self.speed.start.is_none() && std::env::var("KUBEDOG_SHOT_SPEED").is_ok() {
+                self.speed = live::speed_read("start\t820\nask\tshop\t1100\n");
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Where the time goes").size(z(12.5)).color(TEXT_DEFAULT()));
+                if self.speed.running {
+                    ui.label(RichText::new("measuring…").size(z(12.0)).color(TEXT_SUBTLE()));
+                } else if button(ui, if self.speed.start.is_some() { "Measure again" } else { "Measure" }, false, false) {
+                    self.speed_measure();
+                }
+            });
+            for line in live::speed_lines(&self.speed, self.active.len() > 1) {
+                ui.add(egui::Label::new(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE())).wrap());
+            }
+            let start = self.speed.start.as_ref().and_then(|r| r.as_ref().ok().copied());
+            let ask = self.speed.asks.iter().filter_map(|a| a.1.as_ref().ok().copied()).max();
+            match live::speed_reading(start, ask, self.slowest_list_ms()) {
+                Some(t) => {
+                    ui.add(egui::Label::new(RichText::new(t).size(z(12.0)).color(TEXT_MUTED())).wrap());
+                }
+                None if self.speed.start.is_none() && !self.speed.running => settings::hint(ui, "Starts kubectl once without asking a cluster, and asks each open cluster for its version. Reading only."),
+                None => {}
+            }
+        });
+    }
+
     pub(super) fn settings_doctor(&mut self, ui: &mut Ui) {
         settings::title(ui, "Doctor", "Checks what Kubedog needs to work, on this computer and in the clusters that are open, and says what to do about what isn't right. It only reads, and nothing it finds leaves this computer.");
         if self.screenshot.is_some() && self.doctor.facts.is_none() && std::env::var("KUBEDOG_SHOT_DOCTOR").is_ok() {
@@ -463,6 +504,8 @@ impl KubedogApp {
                 }
             });
         });
+        ui.add_space(10.0);
+        self.doctor_speed(ui);
         ui.add_space(10.0);
         let mut to = None;
         for c in &list {

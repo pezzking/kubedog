@@ -54,7 +54,7 @@ The short version is in the [README](../README.md). This is the whole list.
     events, never whole objects; a week at most, readable only by you) and shows them at once when a cluster is
     opened, under "As it was 2 h ago, while the cluster is read", until the cluster has answered. Such rows can be
     read and opened, not ticked or acted on. Switching it off removes what was kept.
-  - **How long the last reads took** is listed under the same settings (the slowest six of the open clusters, with
+  - **How long the last reads took** is listed in Settings > Doctor, under **Speed** (the slowest six of the open clusters, with
     the time until the first rows, the size, and whether the list is followed): the place to look when a cluster
     feels slow.
   - **Where the time goes**, right under it: **Measure** starts kubectl once without asking a cluster, and asks
@@ -395,10 +395,11 @@ The short version is in the [README](../README.md). This is the whole list.
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
   off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
   Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
-- **kubectl without a cache** (Settings > About): kubectl remembers what each cluster offers in a few hundred small
+- **kubectl without a cache** (Settings > General > Refresh, with the other choices about how clusters are read): kubectl remembers what each cluster offers in a few hundred small
   files under `.kube/cache` in your home folder and writes them again every few hours, which a strict security agent
   can take for something else. With the switch on, the kubectl that Kubedog starts writes none and asks the cluster
-  each time (a little slower, more so on older clusters). kubectl in a terminal, and Helm, are left as they are.
+  for all of it each time it asks for something by name (secrets, usage, one object, logs): through a slow proxy
+  that is seconds per read, and a read can fail on it. Lists are read by their address and don't need it. kubectl in a terminal, and Helm, are left as they are.
 - **Air-gapped** (Settings > About): a switch that makes Kubedog never ask the internet by itself: it doesn't
   look for a new version. Kubedog switches it on by itself after three looks, a day apart, in which
   github.com couldn't be reached, and says so there; **Look now** tries once more, and an answer switches it off again. An installation can fix it

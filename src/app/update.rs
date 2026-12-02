@@ -572,13 +572,6 @@ impl KubedogApp {
                 settings::hint(ui, "The only thing Kubedog asks the internet without a click is the look for a new version. Air-gapped also keeps the Ai Agent to Slack, Mattermost and Email channels: channels of other kinds are kept and send nothing. What you set up yourself (AI, Grafana, Proxmox, Elasticsearch, channels of those three kinds) still goes where you point it.");
             }
             ui.add_space(10.0);
-            let mut none = self.prefs.kubectl_no_cache;
-            if ui.checkbox(&mut none, "kubectl keeps no cache on this computer").changed() {
-                self.prefs.kubectl_no_cache = none;
-                self.save();
-            }
-            settings::hint(ui, "kubectl remembers what each cluster offers in a few hundred small files under .kube/cache in your home folder, and writes them again every few hours. A strict security agent can take that for something else. With this on, the kubectl that Kubedog starts writes none and asks the cluster each time instead: a little slower, more so on older clusters. kubectl in a terminal, and Helm, are left as they are.");
-            ui.add_space(10.0);
             let mut on = self.prefs.update_check && !gap;
             if ui.add_enabled(!gap, egui::Checkbox::new(&mut on, "Look automatically for new versions")).changed() {
                 self.prefs.update_check = on;
