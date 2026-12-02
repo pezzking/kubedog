@@ -12,6 +12,7 @@ mod kube;
 mod logo;
 mod logparse;
 mod menu;
+mod cloudauth;
 mod resources;
 mod theme;
 
@@ -28,6 +29,10 @@ fn main() -> eframe::Result<()> {
         }
         // SAFETY: a plain system call without pointers; failing (no console) is fine.
         unsafe { AttachConsole(u32::MAX) }; // ATTACH_PARENT_PROCESS
+    }
+    // kubectl asking for a token of a cluster Kubedog signs in to: print it and stop. No window, nothing else.
+    if args.first().is_some_and(|a| a == "--cluster-token") {
+        std::process::exit(cloudauth::helper(&args[1..]));
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("kubedog {}", env!("CARGO_PKG_VERSION"));
