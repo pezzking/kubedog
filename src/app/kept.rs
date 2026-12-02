@@ -106,11 +106,14 @@ pub(super) fn load(ctx: &str, kind: Kind) -> Option<(Vec<Row>, u64)> {
 
 fn save(ctx: &str, kind: Kind, rows: &[Row]) {
     let Some(f) = file(ctx, kind) else { return };
+    write(f, to_json(ctx, kind, rows, kube::now_secs().max(0) as u64));
+}
+
+fn write(f: std::path::PathBuf, text: String) {
     let Some(dir) = f.parent() else { return };
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let text = to_json(ctx, kind, rows, kube::now_secs().max(0) as u64);
     // Written beside it and moved over, so a half-written file is never read.
     let tmp = f.with_extension("part");
     let mut o = std::fs::OpenOptions::new();
@@ -126,6 +129,27 @@ fn save(ctx: &str, kind: Kind, rows: &[Row]) {
     } else {
         let _ = std::fs::remove_file(&tmp);
     }
+}
+
+/// What else is kept of a cluster: the names of its namespaces and which superpowers it had, so the namespace
+/// menu and the sidebar are whole at once. With a mark of where the cluster is and who logs in (`scope::mark`):
+/// for another address or account it isn't used.
+pub(super) fn known_json(mark: &str, namespaces: &[String], powers: &[String], saved: u64) -> String {
+    serde_json::json!({"v": 1, "of": mark, "saved": saved, "namespaces": namespaces, "powers": powers}).to_string()
+}
+
+pub(super) fn known_from(text: &str, mark: &str, now: u64) -> Option<(Vec<String>, Vec<String>)> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let saved = v["saved"].as_u64()?;
+    if v["v"] != 1 || mark.is_empty() || v["of"].as_str() != Some(mark) || saved > now || now - saved > MOST_AGE {
+        return None;
+    }
+    let names = |x: &Value| x.as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).filter(|n| !n.is_empty() && n.len() <= 253).take(5000).collect::<Vec<_>>();
+    Some((names(&v["namespaces"]), names(&v["powers"])))
+}
+
+fn known_file(ctx: &str) -> Option<std::path::PathBuf> {
+    Some(file(ctx, Kind::Namespaces)?.with_file_name(format!("{}-known.json", file(ctx, Kind::Namespaces)?.file_stem()?.to_string_lossy().split('-').next()?)))
 }
 
 /// Removes everything that was kept (the setting was switched off).
@@ -153,6 +177,35 @@ impl KubedogApp {
         !self.demo && if self.screenshot.is_none() { self.prefs.keep_lists } else { std::env::var("KUBEDOG_SHOT_KEPT").is_ok() }
     }
 
+    fn kept_mark(&self, ctx: &str) -> Option<String> {
+        self.contexts.iter().find(|c| c.name == ctx).map(scope::mark)
+    }
+
+    /// The namespaces a cluster had last time, and its superpowers put where the sidebar looks. Empty when nothing
+    /// is kept, or it was kept for another address or account.
+    pub(super) fn kept_known(&mut self, ctx: &str) -> Vec<String> {
+        if !self.kept_on() {
+            return vec![];
+        }
+        let known = (|| {
+            let text = std::fs::read_to_string(known_file(ctx)?).ok()?;
+            known_from(&text, &self.kept_mark(ctx)?, kube::now_secs().max(0) as u64)
+        })();
+        let Some((namespaces, powers)) = known else { return vec![] };
+        self.powers_assume(ctx, &powers);
+        namespaces
+    }
+
+    /// Keeps them, once the cluster has said what it has.
+    pub(super) fn kept_known_save(&mut self, ctx: &str) {
+        if !self.kept_on() {
+            return;
+        }
+        let (Some(mark), Some(f)) = (self.kept_mark(ctx), known_file(ctx)) else { return };
+        let text = known_json(&mark, &self.namespaces.get(ctx).cloned().unwrap_or_default(), &self.powers_yes(ctx), kube::now_secs().max(0) as u64);
+        std::thread::spawn(move || write(f, text));
+    }
+
     /// Keeps a list's rows as they are now, when that's switched on and it wasn't done just before.
     pub(super) fn kept_save(&mut self, key: &str) {
         if !self.kept_on() || self.kept_at.get(key).map(|t| t.elapsed() < SAVE_EVERY).unwrap_or(false) {
@@ -173,6 +226,23 @@ impl KubedogApp {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_a_cluster_had_comes_back_for_the_same_account_only() {
+        let (ns, powers) = (vec!["shop".to_string(), "web".to_string()], vec!["argo".to_string()]);
+        let text = known_json("abc", &ns, &powers, 1000);
+        assert_eq!(known_from(&text, "abc", 1060), Some((ns.clone(), powers.clone())));
+        // Another address or account, too old, from the future, or not understood: nothing.
+        assert_eq!(known_from(&text, "other", 1060), None);
+        assert_eq!(known_from(&text, "", 1060), None);
+        assert_eq!(known_from(&text, "abc", 1000 + MOST_AGE + 1), None);
+        assert_eq!(known_from(&text, "abc", 999), None);
+        assert_eq!(known_from("{}", "abc", 1060), None);
+        // No name of the cluster is in the file's name.
+        let f = known_file("shop").unwrap();
+        assert!(f.file_name().unwrap().to_string_lossy().ends_with("-known.json") && !f.file_name().unwrap().to_string_lossy().contains("shop"));
+        assert_eq!(f.parent(), file("shop", Kind::Pods).unwrap().parent());
+    }
 
     #[test]
     fn rows_come_back_as_they_were_kept() {

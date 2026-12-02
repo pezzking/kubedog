@@ -1172,6 +1172,7 @@ impl KubedogApp {
                 let mut names: Vec<String> = st.rows.iter().map(|r| r.name.clone()).collect();
                 names.sort();
                 self.namespaces.insert(ctx.to_string(), names);
+                self.kept_known_save(ctx);
             }
         }
         self.watch_list(ctx, kind);
@@ -1193,7 +1194,9 @@ impl KubedogApp {
         if self.demo || self.namespaces.contains_key(ctx) {
             return;
         }
-        self.namespaces.insert(ctx.to_string(), vec![]);
+        // What was known of the cluster last time stands in until it has answered.
+        let before = self.kept_known(ctx);
+        self.namespaces.insert(ctx.to_string(), before);
         self.fetch_list(ctx, Kind::Namespaces);
     }
 
@@ -1408,7 +1411,6 @@ impl KubedogApp {
         }
         let kinds = self.view_kinds();
         let metrics = self.wants_metrics();
-        let refresh_every = self.refresh_every();
         let metrics_every = Duration::from_secs(self.prefs.metrics_secs.max(1));
         self.refresh_storage(force);
         for c in &ctxs {
@@ -1424,7 +1426,7 @@ impl KubedogApp {
                     .lists
                     .get(&key)
                     .and_then(|s| s.fetched)
-                    .map(|t| t.elapsed() >= refresh_every)
+                    .map(|t| t.elapsed() >= self.refresh_of(c, &key))
                     .unwrap_or(true);
                 // Something refused isn't asked for again by itself.
                 if force || (stale && !self.refused(c, *k)) {
@@ -1604,7 +1606,11 @@ impl KubedogApp {
                 Msg::Text { key, result } if self.on_served(&key, &result) => {}
                 Msg::Text { key, result } if self.on_rights(&key, &result) => {}
                 Msg::Text { key, result } if self.on_pod(&key, &result) => {}
-                Msg::Text { key, result } if self.on_powers(&key, &result) => {}
+                Msg::Text { key, result } if self.on_powers(&key, &result) => {
+                    if let Some(c) = key.strip_prefix("powers|") {
+                        self.kept_known_save(&c.to_string());
+                    }
+                }
                 Msg::Text { key, result } if self.on_ai(&key, &result) => {}
                 Msg::Text { key, result } if self.on_proxmox(&key, &result) => {}
                 Msg::Text { key, result } if self.on_trace(&key, &result) => {}
@@ -2591,6 +2597,26 @@ fn glob_match(p: &str, s: &str) -> bool {
 }
 
 /// Whether kubectl's error says the account isn't allowed to.
+/// The number of Kubedog's changes of what's usual; a settings file says which it has had.
+const USUAL: u64 = 1;
+
+/// "Show lists as they were last time" as a settings file means it. Change 1 (0.16.0) made it on to start with:
+/// a file from before is switched on once, whatever it said (a file always said something, so "never chosen"
+/// can't be told from "off"). After that the file's own word counts.
+fn usual(had: u64, keep: Option<bool>) -> bool {
+    if had < 1 { true } else { keep.unwrap_or(true) }
+}
+
+/// How many seconds until a list is read again. On Windows, where starting kubectl is slow, a cluster that's read
+/// per namespace (one kubectl each) rests at least four times as long as its last read took, two minutes at most:
+/// reading never takes more than a fifth of the time. Everywhere else, and when switched off: as chosen.
+fn paced(chosen: u64, on: bool, windows: bool, limited: bool, last_ms: Option<u64>) -> u64 {
+    match last_ms {
+        Some(ms) if on && windows && limited => chosen.max((ms * 4).div_ceil(1000).min(120)),
+        _ => chosen,
+    }
+}
+
 fn is_refusal(e: &str) -> bool {
     e.contains("forbidden") || e.contains("Forbidden")
 }
@@ -2906,6 +2932,10 @@ pub(crate) struct Prefs {
     live_lists: bool,
     /// The rows of the lists are kept on this computer, to show while a cluster is read.
     keep_lists: bool,
+    /// Which of Kubedog's own changes of what's usual this file has had (see `usual`). Absent: none.
+    defaults: u64,
+    /// On Windows, a cluster read per namespace is read again less often when a read takes long.
+    pace_limited: bool,
     /// It was switched on by Kubedog, after days without an answer; an answer switches it off again.
     airgapped_auto: bool,
     /// Kubeconfig files Kubedog reads, in order (first one wins on a name clash).
@@ -3081,7 +3111,9 @@ impl Default for Prefs {
             airgapped: false,
             kubectl_no_cache: false,
             live_lists: true,
-            keep_lists: false,
+            keep_lists: true,
+            defaults: USUAL,
+            pace_limited: true,
             airgapped_auto: false,
             kubeconfigs: vec![],
             cloud: vec![],
@@ -3166,7 +3198,9 @@ fn prefs_from_json(v: &Value) -> Prefs {
         airgapped: v["airgapped"].as_bool().unwrap_or(false),
         kubectl_no_cache: v["kubectl_no_cache"].as_bool().unwrap_or(false),
         live_lists: v["live_lists"].as_bool().unwrap_or(true),
-        keep_lists: v["keep_lists"].as_bool().unwrap_or(false),
+        keep_lists: usual(v["defaults"].as_u64().unwrap_or(0), v["keep_lists"].as_bool()),
+        defaults: USUAL,
+        pace_limited: v["pace_limited"].as_bool().unwrap_or(true),
         airgapped_auto: v["airgapped"].as_bool().unwrap_or(false) && v["airgapped_auto"].as_bool().unwrap_or(false),
         cloud: v["cloud"].as_array().map(|a| a.iter().filter_map(crate::cloudauth::Entry::from_json).collect()).unwrap_or_default(),
         kubeconfigs: v["kubeconfigs"]
@@ -3325,6 +3359,8 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "kubectl_no_cache": p.kubectl_no_cache,
         "live_lists": p.live_lists,
         "keep_lists": p.keep_lists,
+        "defaults": p.defaults,
+        "pace_limited": p.pace_limited,
         "airgapped_auto": p.airgapped_auto,
         "cloud": p.cloud.iter().map(|e| e.json()).collect::<Vec<_>>(),
         "kubeconfigs": p.kubeconfigs.iter().map(|f| serde_json::json!({"path": f.path, "enabled": f.enabled, "managed": f.managed})).collect::<Vec<_>>(),
@@ -4121,6 +4157,12 @@ impl KubedogApp {
 
     fn refresh_every(&self) -> Duration {
         Duration::from_secs(self.prefs.refresh_secs.max(1))
+    }
+
+    /// How often one list of one cluster is read again (see `paced`).
+    fn refresh_of(&self, ctx: &str, key: &str) -> Duration {
+        let last = self.lists.get(key).and_then(|l| l.took.as_ref()).map(|t| t.all_ms);
+        Duration::from_secs(paced(self.prefs.refresh_secs.max(1), self.prefs.pace_limited, cfg!(windows), self.some_namespaces(ctx), last))
     }
 
     fn is_starred(&self, ns: &str) -> bool {
@@ -9072,6 +9114,25 @@ mod tests {
         assert_eq!(o.terminal, "Terminal");
         assert!(!o.shared_filter);
         assert_eq!((o.startup.as_str(), o.first_page.as_str(), o.refresh_secs, o.metrics_secs), ("reconnect", "pods", 5, 15));
+        // Lists as they were last time: on once for a file from before that was usual, whatever it said; after
+        // that the file's own word counts, so switching it off holds.
+        assert!(o.keep_lists && o.pace_limited && o.defaults == USUAL);
+        assert!(prefs_from_json(&serde_json::json!({"keep_lists": false})).keep_lists);
+        assert!(!prefs_from_json(&serde_json::json!({"keep_lists": false, "defaults": 1})).keep_lists);
+        assert!(prefs_from_json(&serde_json::json!({"keep_lists": true, "defaults": 1})).keep_lists);
+        let mut off = Prefs::default();
+        off.keep_lists = false;
+        off.pace_limited = false;
+        let again = prefs_from_json(&prefs_to_json(&off));
+        assert!(!again.keep_lists && !again.pace_limited);
+        // On Windows a cluster read per namespace rests four times its last read, two minutes at most.
+        assert_eq!(paced(5, true, true, true, Some(900)), 5);
+        assert_eq!(paced(5, true, true, true, Some(3_000)), 12);
+        assert_eq!(paced(5, true, true, true, Some(90_000)), 120);
+        assert_eq!(paced(300, true, true, true, Some(90_000)), 300);
+        assert_eq!(paced(5, true, true, true, None), 5);
+        // Not elsewhere, not for an account that reads everything, not when switched off.
+        assert_eq!((paced(5, true, false, true, Some(3_000)), paced(5, true, true, false, Some(3_000)), paced(5, false, true, true, Some(3_000))), (5, 5, 5));
         assert_eq!((o.log_size, o.log_wrap, o.log_timestamps), (d.log_size, d.log_wrap, d.log_timestamps));
         assert!(o.groups.is_empty() && o.ctx_alias.is_empty());
         assert!(o.columns.is_empty() && !o.hide_empty_columns);

@@ -186,6 +186,10 @@ impl KubedogApp {
                 });
             });
             hint(ui, "How often the page you're on is read again, for the lists that aren't followed (see below). Shorter is more up to date but asks the cluster more often.");
+            if cfg!(windows) || (self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_WINDOWS").is_ok()) {
+                changed |= ui.checkbox(&mut self.prefs.pace_limited, "Less often for a cluster that's read per namespace, when its reads take long").changed();
+                hint(ui, "Where your account may not read all namespaces, Kubedog starts one kubectl per namespace for every read, and starting a program is slow on Windows. With this on, such a cluster's list rests at least four times as long as its last read took (two minutes at most). A read that's quick changes nothing. Settings > Doctor says how long reads take.");
+            }
             ui.add_space(6.0);
             row(ui, "CPU and memory", |ui| {
                 egui::ComboBox::from_id_salt("metrics").selected_text(secs(self.prefs.metrics_secs)).width(200.0).show_ui(ui, |ui| {
@@ -207,7 +211,7 @@ impl KubedogApp {
                 }
                 changed = true;
             }
-            hint(ui, "Keeps the rows of the lists you looked at (names, states, images, addresses; never secrets or events, and never whole objects) in Kubedog's own folder on this computer, a week at most. A page then shows them at once, marked with their age, until the cluster has answered. Switching this off removes them.");
+            hint(ui, "Keeps the rows of the lists you looked at (names, states, images, addresses; never secrets or events, and never whole objects), the names of each cluster's namespaces and which superpowers it had, in Kubedog's own folder on this computer, a week at most. A page then shows them at once, marked with their age, until the cluster has answered. Switching this off removes them.");
             ui.add_space(8.0);
             // Shown as what it is, a cache that's on or off; kept as it always was ("kubectl_no_cache").
             let mut cache = !self.prefs.kubectl_no_cache;

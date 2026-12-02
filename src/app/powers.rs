@@ -241,6 +241,24 @@ impl KubedogApp {
         self.crds.iter().filter(|k| names.contains(k.key.as_str())).cloned().collect()
     }
 
+    /// What was found in a cluster, by the names it's kept under.
+    pub(super) fn powers_yes(&self, ctx: &str) -> Vec<String> {
+        let mut v: Vec<String> = self.powers.seen.iter().filter(|((c, _), s)| c == ctx && **s == Seen::Yes).map(|((_, k), _)| k.clone()).collect();
+        v.sort();
+        v
+    }
+
+    /// What a cluster had last time, until it has been asked: only where nothing is known yet. It shows the entry
+    /// in the sidebar and nothing more: no list is read from it, and the cluster's own answer replaces it.
+    pub(super) fn powers_assume(&mut self, ctx: &str, had: &[String]) {
+        if self.powers.asked.contains_key(ctx) {
+            return;
+        }
+        for k in had {
+            self.powers.seen.entry((ctx.to_string(), k.clone())).or_insert(Seen::Yes);
+        }
+    }
+
     pub(super) fn on_powers(&mut self, key: &str, result: &Result<String, String>) -> bool {
         if let Some(ctx) = key.strip_prefix("powers|") {
             if let Some(Value::Object(m)) = result.as_ref().ok().and_then(|t| serde_json::from_str(t).ok()) {

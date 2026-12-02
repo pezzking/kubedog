@@ -49,11 +49,21 @@ The short version is in the [README](../README.md). This is the whole list.
     ("86 so far, still reading"), and with one to three namespaces chosen those are asked for on the side and are
     usually there first ("Still reading the other namespaces"). Only the table shows such rows: everything that
     concludes something (the Service Map, the Incident Room, the Ai Agent, Security, counts) waits for the whole list.
-  - **Lists as they were last time** (Settings > General > Refresh, off to start with): Kubedog keeps the rows of
-    the lists you looked at in its own folder on this computer (names, states, images, addresses; never secrets or
-    events, never whole objects; a week at most, readable only by you) and shows them at once when a cluster is
+  - **Lists as they were last time** (Settings > General > Refresh, on to start with since 0.16.0; an older
+    settings file is switched on once, and switching it off holds): Kubedog keeps the rows of
+    the lists you looked at in its own folder on this computer, inside your own profile (names, states, images,
+    addresses; never secrets or events, never whole objects; a week at most) and shows them at once when a cluster is
     opened, under "As it was 2 h ago, while the cluster is read", until the cluster has answered. Such rows can be
-    read and opened, not ticked or acted on. Switching it off removes what was kept.
+    read and opened, not ticked or acted on. Kept with them, per cluster: the names of its namespaces (so the
+    namespace menu is filled at once) and which superpowers it had (so the sidebar is whole at once; it shows the
+    entry and reads nothing from it). Both only for the same address and account, and replaced by the cluster's own
+    answer. Nothing kept reaches the Incident Room, the Ai Agent, AI, channels or counts. Switching it off removes
+    all of it.
+  - **A cluster read per namespace is read again less often on Windows when its reads take long** (same settings,
+    on to start with, shown on Windows only): an account that may not read all namespaces needs one kubectl per
+    namespace for every read, and starting a program is slow there. Such a cluster's list rests at least four
+    times as long as its last read took, two minutes at most; a quick read changes nothing, and other clusters open
+    beside it keep their own pace.
   - **How long the last reads took** is listed in Settings > Doctor, under **Speed** (the slowest six of the open clusters, with
     the time until the first rows, the size, and whether the list is followed): the place to look when a cluster
     feels slow.
