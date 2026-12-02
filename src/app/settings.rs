@@ -209,12 +209,13 @@ impl KubedogApp {
             }
             hint(ui, "Keeps the rows of the lists you looked at (names, states, images, addresses; never secrets or events, and never whole objects) in Kubedog's own folder on this computer, a week at most. A page then shows them at once, marked with their age, until the cluster has answered. Switching this off removes them.");
             ui.add_space(8.0);
-            let mut none = self.prefs.kubectl_no_cache;
-            if ui.checkbox(&mut none, "kubectl keeps no cache on this computer").changed() {
-                self.prefs.kubectl_no_cache = none;
+            // Shown as what it is, a cache that's on or off; kept as it always was ("kubectl_no_cache").
+            let mut cache = !self.prefs.kubectl_no_cache;
+            if ui.checkbox(&mut cache, "kubectl cache").changed() {
+                self.prefs.kubectl_no_cache = !cache;
                 changed = true;
             }
-            hint(ui, "kubectl remembers what each cluster offers in a few hundred small files under .kube/cache in your home folder, and writes them again every few hours. A strict security agent can take that for something else. With this on, the kubectl that Kubedog starts writes none and asks the cluster for all of it each time it asks for something by name (secrets, usage, one object, logs): through a slow proxy that is seconds per read, and a read can fail on it. Lists are read by their address and don't need it. kubectl in a terminal, and Helm, are left as they are.");
+            hint(ui, "On (the usual): kubectl remembers what each cluster offers in a few hundred small files under .kube/cache in your home folder, and writes them again every few hours. Off: the kubectl that Kubedog starts writes none, for a computer whose security agent takes those files for something else. It then asks the cluster for all of it each time it asks for something by name (secrets, usage, one object, logs): through a slow proxy that is seconds per read, and a read can fail on it. Lists are read by their address and don't need it. kubectl in a terminal, and Helm, are left as they are.");
             ui.add_space(6.0);
             hint(ui, "How long reads take, and where the time goes, is measured in Settings > Doctor.");
         });

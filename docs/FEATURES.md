@@ -395,9 +395,9 @@ The short version is in the [README](../README.md). This is the whole list.
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
   off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
   Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
-- **kubectl without a cache** (Settings > General > Refresh, with the other choices about how clusters are read): kubectl remembers what each cluster offers in a few hundred small
+- **kubectl cache, on or off** (Settings > General > Refresh, with the other choices about how clusters are read; on to start with): kubectl remembers what each cluster offers in a few hundred small
   files under `.kube/cache` in your home folder and writes them again every few hours, which a strict security agent
-  can take for something else. With the switch on, the kubectl that Kubedog starts writes none and asks the cluster
+  can take for something else. With the cache off, the kubectl that Kubedog starts writes none and asks the cluster
   for all of it each time it asks for something by name (secrets, usage, one object, logs): through a slow proxy
   that is seconds per read, and a read can fail on it. Lists are read by their address and don't need it. kubectl in a terminal, and Helm, are left as they are.
 - **Air-gapped** (Settings > About): a switch that makes Kubedog never ask the internet by itself: it doesn't
