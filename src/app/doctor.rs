@@ -15,8 +15,10 @@ pub(super) struct Facts {
     pub client: Option<Result<(u64, String), String>>,
     pub helm: Option<String>,
     pub oc: Option<String>,
-    /// Each kubeconfig file that's switched on: the contexts read from it, or why it can't be opened.
+    /// Each kubeconfig file that's switched on: the contexts read from it, or why it can't be read.
     pub files: Vec<(String, Result<usize, String>)>,
+    /// The files are being read now: nothing is said about them yet.
+    pub loading: bool,
     pub clusters: Vec<Cluster>,
     /// The proxy of the environment, its host only.
     pub proxy: Option<String>,
@@ -54,11 +56,18 @@ fn check(tone: Tone, what: &str, found: impl Into<String>, fix: &str, to: Option
     Check { tone, what: what.into(), found: found.into(), fix: fix.into(), to }
 }
 
-/// "v1.31.2+k3s1" -> 31.
-pub(super) fn minor(version: &str) -> Option<i64> {
+/// "v1.31.2+k3s1" -> (1, 31).
+pub(super) fn minor(version: &str) -> Option<(i64, i64)> {
     let mut parts = version.trim_start_matches('v').split('.');
-    parts.next()?.parse::<i64>().ok()?;
-    parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+    let major = parts.next()?.parse::<i64>().ok()?;
+    Some((major, parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()?))
+}
+
+/// How many versions kubectl is from the cluster, when that can be said: OpenShift's `oc` counts its own way
+/// (4.x), which says nothing about Kubernetes' numbers.
+pub(super) fn apart(client: &str, server: &str) -> Option<i64> {
+    let ((a, k), (b, s)) = (minor(client)?, minor(server)?);
+    (a == b).then_some(k - s)
 }
 
 /// "v1.31.2" -> "1.31".
@@ -127,14 +136,14 @@ pub(super) fn checks(f: &Facts) -> Vec<Check> {
             None => out.push(check(Tone::Info, "oc", "Not found. Only logging in to an OpenShift cluster from Kubedog needs it.", "Install OpenShift's oc if you use the Log in button.", None)),
         }
     }
-    if f.files.is_empty() {
+    if f.files.is_empty() && !f.loading {
         out.push(check(Tone::Danger, "Kubeconfig files", "None is switched on, so there are no clusters to open.", "Add or switch on a file in Settings > Clusters > Kubeconfig files.", Some("Clusters")));
     }
     for (path, r) in &f.files {
         let what = format!("Kubeconfig file {path}");
         match r {
             Err(e) => out.push(check(Tone::Danger, &what, format!("Can't be read: {}", first_line(e)), "Check that the file is there and that you may read it, or take it off the list in Settings > Clusters.", Some("Clusters"))),
-            Ok(0) => out.push(check(Tone::Warning, &what, "Opens, but no cluster was read from it.", "Check that it's a kubeconfig file with at least one context, or take it off the list in Settings > Clusters.", Some("Clusters"))),
+            Ok(0) => out.push(check(Tone::Info, &what, "Opens, but no cluster comes from it: it has none, or its clusters carry names that a file above it has too (the first one counts).", "Nothing, if that's meant. Else give the clusters names of their own, or take the file off the list in Settings > Clusters.", Some("Clusters"))),
             Ok(n) => out.push(check(Tone::Success, &what, format!("Opens: {}.", face::many(*n as i64, "cluster")), "", None)),
         }
     }
@@ -149,7 +158,7 @@ pub(super) fn checks(f: &Facts) -> Vec<Check> {
         None => {}
     }
     match &f.proxy {
-        Some(h) => out.push(check(Tone::Info, "Proxy", format!("The environment names one ({h}). kubectl and Kubedog's own requests to outside go through it."), "If a cluster inside your network doesn't answer, it may have to be in NO_PROXY.", None)),
+        Some(h) => out.push(check(Tone::Info, "Proxy", format!("The environment names one ({h}). kubectl and Kubedog's own requests to outside may go through it."), "If a cluster inside your network doesn't answer, it may have to be in NO_PROXY.", None)),
         None => out.push(check(Tone::Success, "Proxy", "None is set in the environment: clusters are asked directly.", "", None)),
     }
     if let Some(found) = &f.ai {
@@ -166,7 +175,7 @@ pub(super) fn checks(f: &Facts) -> Vec<Check> {
     if f.clusters.is_empty() {
         out.push(check(Tone::Info, "Clusters", "None is open, so none was asked. Clusters that aren't open are never asked: their login could open a browser.", "Open a cluster and check again.", None));
     }
-    let client_minor = f.client.as_ref().and_then(|c| c.as_ref().ok()).and_then(|c| minor(&c.1));
+    let client = f.client.as_ref().and_then(|c| c.as_ref().ok()).map(|c| c.1.as_str()).unwrap_or("");
     for c in &f.clusters {
         let what = format!("Cluster {}", c.label);
         match &c.answer {
@@ -174,12 +183,12 @@ pub(super) fn checks(f: &Facts) -> Vec<Check> {
             Some(Err(e)) if relogin::logged_out(e) => out.push(check(Tone::Danger, &what, "Its login has ended, or there is none.", "Log in again the way you do for this cluster (OpenShift: the Log in button at the top of the window), then refresh.", None)),
             Some(Err(e)) => out.push(check(Tone::Danger, &what, format!("Doesn't answer: {}", first_line(e)), "Check the VPN and the proxy, and the cluster's address in its kubeconfig file.", None)),
             Some(Ok((ms, v))) => {
-                let (server_minor, slow) = (minor(v), start.is_some_and(|s| ms.saturating_sub(s) >= SLOW_WAY_MS));
-                match (client_minor, server_minor) {
-                    (Some(k), Some(s)) if (k - s).abs() > 1 => out.push(check(
+                let slow = start.is_some_and(|s| ms.saturating_sub(s) >= SLOW_WAY_MS);
+                match apart(client, v) {
+                    Some(d) if d.abs() > 1 => out.push(check(
                         Tone::Warning,
                         &what,
-                        format!("Answers in {} with version {}. kubectl is {} versions {}: more than the one that's supported, so some things may not work.", ms_said(*ms), short_version(v), (k - s).abs(), if k > s { "newer" } else { "older" }),
+                        format!("Answers in {} with version {}. kubectl is {} versions {}: more than the one that's supported, so some things may not work.", ms_said(*ms), short_version(v), d.abs(), if d > 0 { "newer" } else { "older" }),
                         "Install a kubectl that's at most one version from the cluster's.",
                         None,
                     )),
@@ -201,9 +210,9 @@ pub(super) fn heading(checks: &[Check]) -> (Tone, String) {
     let look = checks.iter().filter(|c| c.tone == Tone::Warning).count();
     let n = checks.len();
     if wrong > 0 {
-        (Tone::Danger, format!("{} of {n} checks: {} wrong{}", n - wrong - look, wrong, if look > 0 { format!(", {look} to look at") } else { String::new() }))
+        (Tone::Danger, format!("{wrong} of {n} checks wrong{}, {} fine", if look > 0 { format!(", {look} to look at") } else { String::new() }, n - wrong - look))
     } else if look > 0 {
-        (Tone::Warning, format!("{} of {n} checks fine, {look} to look at", n - look))
+        (Tone::Warning, format!("{look} of {n} checks to look at, {} fine", n - look))
     } else {
         (Tone::Success, format!("All {n} checks fine"))
     }
@@ -270,6 +279,50 @@ fn settings_state() -> Result<String, String> {
 }
 
 impl KubedogApp {
+    /// The kubeconfig files that are read (through WSL: that Linux's own), each with the clusters it gave or what
+    /// kubectl said when it couldn't read it.
+    fn doctor_files(&self) -> Vec<(String, Result<usize, String>)> {
+        let paths: Vec<String> = match &self.kubectl.wsl {
+            Some(w) => w.kubeconfig.clone(),
+            None => self.prefs.kubeconfigs.iter().filter(|k| k.enabled).map(|k| k.path.clone()).collect(),
+        };
+        let errors = self.file_errors.clone().unwrap_or_default();
+        paths
+            .iter()
+            .map(|p| {
+                let shown = clusters::short_path(p);
+                let said = errors.lines().find_map(|l| l.strip_prefix(&format!("{shown}: ")).map(String::from));
+                let r = match said {
+                    Some(e) => Err(e),
+                    None => Ok(self.contexts.iter().filter(|c| &c.source == p).count()),
+                };
+                (shown, r)
+            })
+            .collect()
+    }
+
+    /// The AI programs found, when AI is on; None when it's off. From what Settings > AI looked up: nothing is
+    /// started here.
+    fn doctor_ai(&self) -> Option<Vec<(String, String, Option<String>)>> {
+        self.prefs.ai.on.then(|| {
+            let mut found = vec![];
+            if let Some(s) = &self.ai.seen {
+                for (name, f) in [("Claude Code", &s.claude), ("Codex", &s.codex)] {
+                    if let Some(f) = f {
+                        found.push((name.to_string(), f.version.clone(), f.problem.clone().or((f.login == Some(false)).then(|| "it isn't logged in.".to_string()))));
+                    }
+                }
+                if s.ollama.is_some() {
+                    found.push(("Ollama".to_string(), String::new(), None));
+                }
+                if s.lmstudio.is_some() {
+                    found.push(("LM Studio".to_string(), String::new(), None));
+                }
+            }
+            found
+        })
+    }
+
     /// What's known without asking anything: where the programs are, the files, the proxy, the rights already
     /// asked for.
     fn doctor_known(&self) -> Facts {
@@ -286,7 +339,8 @@ impl KubedogApp {
                 None => self.kubectl.helm.as_ref().map(path),
             },
             oc: relogin::oc_program(&self.kubectl).as_ref().map(path),
-            files: self.prefs.kubeconfigs.iter().filter(|k| k.enabled).map(|k| (clusters::short_path(&k.path), Ok(self.contexts.iter().filter(|c| c.source == k.path).count()))).collect(),
+            loading: self.contexts_loading,
+            files: if self.contexts_loading { vec![] } else { self.doctor_files() },
             clusters: self
                 .active
                 .iter()
@@ -299,23 +353,7 @@ impl KubedogApp {
                 .collect(),
             proxy: ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"].iter().filter_map(|n| std::env::var(n).ok()).find_map(|v| proxy_host(&v)),
             settings: Some(settings_state()),
-            ai: self.prefs.ai.on.then(|| {
-                let mut found = vec![];
-                if let Some(s) = &self.ai.seen {
-                    for (name, f) in [("Claude Code", &s.claude), ("Codex", &s.codex)] {
-                        if let Some(f) = f {
-                            found.push((name.to_string(), f.version.clone(), f.problem.clone().or((f.login == Some(false)).then(|| "it isn't logged in.".to_string()))));
-                        }
-                    }
-                    if s.ollama.is_some() {
-                        found.push(("Ollama".to_string(), String::new(), None));
-                    }
-                    if s.lmstudio.is_some() {
-                        found.push(("LM Studio".to_string(), String::new(), None));
-                    }
-                }
-                found
-            }),
+            ai: self.doctor_ai(),
             ..Default::default()
         }
     }
@@ -380,7 +418,7 @@ impl KubedogApp {
         // What an AI look found after the check began still gets its line.
         let facts = self.doctor.facts.clone().map(|mut f| {
             if !self.demo && self.screenshot.is_none() {
-                f.ai = self.doctor_known().ai;
+                f.ai = self.doctor_ai();
             }
             f
         });
@@ -521,17 +559,20 @@ mod tests {
         assert_eq!((of(&list, "helm").tone, of(&list, "oc").tone), (Tone::Info, Tone::Info));
         assert_eq!(of(&list, "Kubeconfig file ~/gone.yaml").tone, Tone::Danger);
         assert_eq!(of(&list, "Kubeconfig file ~/gone.yaml").to, Some("Clusters"));
-        assert_eq!(of(&list, "Kubeconfig file ~/empty.yaml").tone, Tone::Warning);
+        assert_eq!(of(&list, "Kubeconfig file ~/empty.yaml").tone, Tone::Info);
         assert_eq!(of(&list, "Settings file").tone, Tone::Warning);
         assert_eq!(of(&list, "The system's keychain").tone, Tone::Warning);
         let (tone, text) = heading(&list);
         assert_eq!(tone, Tone::Danger);
-        assert!(text.contains("1 wrong, 3 to look at"), "{text}");
+        assert!(text.starts_with("1 of ") && text.contains("checks wrong, 2 to look at"), "{text}");
 
         // No file at all.
         let mut f = fine();
         f.files.clear();
         assert_eq!(of(&checks(&f), "Kubeconfig files").tone, Tone::Danger);
+        // While they're being read, nothing is said about them.
+        f.loading = true;
+        assert!(checks(&f).iter().all(|c| !c.what.starts_with("Kubeconfig")));
         // Through WSL nothing is said about oc.
         let mut f = fine();
         f.wsl = Some("Ubuntu".into());
@@ -558,6 +599,10 @@ mod tests {
         // kubectl 1.31 with a cluster on 1.28: three apart.
         assert!(of(&list, "Cluster d").found.contains("kubectl is 3 versions newer"), "{}", of(&list, "Cluster d").found);
         assert_eq!(of(&list, "Cluster d: your account").tone, Tone::Info);
+        // oc counts its own way (4.x): nothing is said about the distance.
+        let mut oc = f.clone();
+        oc.client = Some(Ok((60, "4.14.0-202310201027.p0.g0c63f9d.assembly.stream-0c63f9d".into())));
+        assert_eq!(of(&checks(&oc), "Cluster d").tone, Tone::Success);
         // One version apart is supported.
         f.clusters = vec![Cluster { ctx: "e".into(), label: "e".into(), answer: Some(Ok((150, "v1.30.1".into()))), restricted: vec![] }];
         assert_eq!(of(&checks(&f), "Cluster e").tone, Tone::Success);
@@ -597,10 +642,14 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(minor("v1.31.2"), Some(31));
-        assert_eq!(minor("v1.28.9+k3s1"), Some(28));
-        assert_eq!(minor("1.30+"), Some(30));
+        assert_eq!(minor("v1.31.2"), Some((1, 31)));
+        assert_eq!(minor("v1.28.9+k3s1"), Some((1, 28)));
+        assert_eq!(minor("1.30+"), Some((1, 30)));
         assert_eq!(minor(""), None);
+        assert_eq!(apart("v1.31.0", "v1.28.2"), Some(3));
+        assert_eq!(apart("v1.27.0", "v1.28.2"), Some(-1));
+        assert_eq!(apart("4.14.0", "v1.27.6"), None);
+        assert_eq!(apart("", "v1.27.6"), None);
         assert_eq!(short_version("v1.31.2"), "1.31");
     }
 
