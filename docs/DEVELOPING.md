@@ -167,7 +167,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   whether something is still loading or not (a list while it arrives, a list after a watch brought changes), and
   `KUBEDOG_SHOT_KEPT=1` keeps and shows the rows of last time, in the folder `HOME` points at. Without
   `KUBEDOG_SHOT_LIVE` a picture reads lists the old way (`get <kind> -o json`), starts no watch and keeps nothing.
-- `KUBEDOG_SHOT_LOGFILTER=text` fills the logs' filter box (on `KUBEDOG_SHOT_PAGE=logs` and the pods side by side), `KUBEDOG_SHOT_LOGMARK=1` ticks "Highlight only", and `KUBEDOG_SHOT_LOGGO="back back"` (or `on`) goes to the line with the text before (or the next), once per word
+- `KUBEDOG_SHOT_LOGFILTER=text` fills the logs' filter box (on `KUBEDOG_SHOT_PAGE=logs` and the pods side by side), `KUBEDOG_SHOT_LOGMARK=1` ticks "Highlight only", and `KUBEDOG_SHOT_LOGGO="back back"` (or `on`) goes to the line with the text before (or the next), once per word; `KUBEDOG_SHOT_LOGSOURCE=0` hides the `[pod/name/container]` in front of the lines
 - `KUBEDOG_SHOT_PAGE=pods` with `KUBEDOG_SHOT_PICK=name,name,...` and `KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave`:
   the logs of those pods side by side, merged, the first one full size, made-up shell screens (with `KUBEDOG_SHOT_FOCUS=1`
   the second has the keyboard; no shell is started), or the question on leaving them

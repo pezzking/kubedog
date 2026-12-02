@@ -748,6 +748,7 @@ impl KubedogApp {
             }
             restart |= ui.checkbox(&mut self.log_prefs.follow, "Follow").changed();
             ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)");
+            ui.checkbox(&mut self.log_prefs.source, "Container names").on_hover_text("Which container a line is from, in front of it, for pods with several: [app]. Hidden, it isn't searched or copied either.");
             restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed containers").changed();
             ui.checkbox(&mut self.log_prefs.wrap, "Wrap");
             resized = text_size_buttons(ui, &mut self.prefs.log_size, LOG_SIZES, false);
@@ -890,6 +891,7 @@ impl KubedogApp {
         let hidden = &self.log_prefs.hidden_levels;
         let filter = self.log_hide();
         let ts = self.log_prefs.timestamps;
+        let src = self.log_prefs.source;
         let mut out: Vec<String> = vec![];
         let mut count = 0;
         if s.merged {
@@ -898,7 +900,7 @@ impl KubedogApp {
             for (pi, li) in merge(&parts) {
                 let l = &s.logs[pi as usize].lines[li as usize];
                 if passes(l, hidden, &filter) {
-                    out.push(format!("{} {}", names[pi as usize], shown_text(l, ts, s.logs[pi as usize].many_containers())));
+                    out.push(format!("{} {}", names[pi as usize], shown_text(l, ts, src && s.logs[pi as usize].many_containers())));
                     count += 1;
                 }
             }
@@ -906,7 +908,7 @@ impl KubedogApp {
             for p in &s.logs {
                 out.push(format!("==> {}/{} <==", p.pod.sel.ns, p.pod.sel.name));
                 for k in p.shown_order(hidden, &filter) {
-                    out.push(shown_text(&p.lines[k], ts, p.many_containers()));
+                    out.push(shown_text(&p.lines[k], ts, src && p.many_containers()));
                     count += 1;
                 }
                 out.push(String::new());
@@ -968,6 +970,7 @@ impl KubedogApp {
         let hidden = self.log_prefs.hidden_levels.clone();
         let (filter, mark) = (self.log_hide(), self.log_mark());
         let (wrap, ts, log_size) = (self.log_prefs.wrap, self.log_prefs.timestamps, self.prefs.log_size);
+        let src = self.log_prefs.source;
         let at = self.log_find.at;
         let part = self.split.as_mut()?.logs.get_mut(i)?;
         if let Some(e) = &part.error {
@@ -977,7 +980,7 @@ impl KubedogApp {
             });
             ui.add_space(4.0);
         }
-        let many_c = part.many_containers();
+        let many_c = part.many_containers() && src;
         let shown: Vec<usize> = if many_c {
             // Several containers: in time order, like the merged list.
             let key = (part.gen, part.lines.len());
@@ -1065,6 +1068,7 @@ impl KubedogApp {
         let hidden = self.log_prefs.hidden_levels.clone();
         let (filter, mark) = (self.log_hide(), self.log_mark());
         let (wrap, ts, log_size) = (self.log_prefs.wrap, self.log_prefs.timestamps, self.prefs.log_size);
+        let src = self.log_prefs.source;
         let mut find = std::mem::take(&mut self.log_find);
         let Some(s) = self.split.as_mut() else { return };
         s.merge_fresh();
@@ -1111,7 +1115,7 @@ impl KubedogApp {
             let font = FontId::monospace(log_size);
             let mut j = egui::text::LayoutJob::default();
             j.append(&format!("{:<width$} ", names[pi as usize]), 0.0, egui::TextFormat { font_id: font.clone(), color: part_color(pi as usize), ..Default::default() });
-            log_append(&mut j, &shown_text(l, ts, p.many_containers()), log_size, level_color(l.level), &mark);
+            log_append(&mut j, &shown_text(l, ts, src && p.many_containers()), log_size, level_color(l.level), &mark);
             if wrap {
                 j.wrap.max_width = ui.available_width();
             }
@@ -1364,11 +1368,11 @@ mod tests {
     #[test]
     fn log_arguments() {
         let sel = Selected { ctx: "shop".into(), kind: Kind::Pods, ns: "shop".into(), name: "web-1".into() };
-        let p = LogPrefs { keep_all: false, hidden_levels: HashSet::new(), container: String::new(), follow: true, timestamps: false, wrap: false, previous: false, since: "1h", filter: String::new() };
+        let p = LogPrefs { source: true, keep_all: false, hidden_levels: HashSet::new(), container: String::new(), follow: true, timestamps: false, wrap: false, previous: false, since: "1h", filter: String::new() };
         let a = log_args(&sel, "", &p, true);
         assert_eq!(a, ["--context", "shop", "-n", "shop", "logs", "web-1", "--max-log-requests=50", "--all-containers", "--prefix", "--since=1h", "-f", "--timestamps"]);
         // The last lines, and new ones after them.
-        let l = LogPrefs { keep_all: false, since: "300 lines", hidden_levels: HashSet::new(), container: String::new(), filter: String::new(), follow: true, timestamps: false, wrap: false, previous: false };
+        let l = LogPrefs { source: true, keep_all: false, since: "300 lines", hidden_levels: HashSet::new(), container: String::new(), filter: String::new(), follow: true, timestamps: false, wrap: false, previous: false };
         assert_eq!(log_args(&sel, "", &l, true)[6..], ["--max-log-requests=50", "--all-containers", "--prefix", "--tail=300", "-f", "--timestamps"]);
         // A picture never follows; "previous" doesn't follow.
         assert!(!log_args(&sel, "app", &p, false).contains(&"-f".to_string()));

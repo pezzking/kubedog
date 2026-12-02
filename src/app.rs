@@ -321,6 +321,8 @@ struct LogPrefs {
     filter: String,
     /// "Highlight only": the filter's text is marked and no line is hidden for it.
     keep_all: bool,
+    /// Which pod and container a line is from stands in front of it, when several are read together.
+    source: bool,
 }
 
 struct PortForward {
@@ -798,6 +800,7 @@ impl KubedogApp {
                 since: DEFAULT_SINCE,
                 filter: String::new(),
                 keep_all: false,
+                source: true,
                 hidden_levels: HashSet::new(),
             },
             next_id: 1,
@@ -852,6 +855,7 @@ impl KubedogApp {
         }
         app.log_prefs.wrap = app.prefs.log_wrap;
         app.log_prefs.timestamps = app.prefs.log_timestamps;
+        app.log_prefs.source = app.prefs.log_source;
         app.log_prefs.keep_all = app.prefs.log_highlight;
         app.log_prefs.since = SINCE_CHOICES.iter().copied().find(|x| *x == app.prefs.log_since).unwrap_or(DEFAULT_SINCE);
         app.apply_kubeconfigs();
@@ -2870,6 +2874,8 @@ pub(crate) struct Prefs {
     log_since: String,
     log_wrap: bool,
     log_timestamps: bool,
+    /// Logs of several pods or containers say in front of each line which one it is from.
+    log_source: bool,
     /// The logs' filter only marks its text, and hides no line.
     log_highlight: bool,
     /// Where kubectl is, when it was pointed out by hand because it wasn't found by itself.
@@ -3036,6 +3042,7 @@ impl Default for Prefs {
             log_highlight: false,
             kubectl_path: String::new(),
             log_timestamps: true,
+            log_source: true,
             ctx_alias: HashMap::new(),
             powers: HashMap::new(),
             ai: Default::default(),
@@ -3164,6 +3171,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         log_highlight: v["log_highlight"].as_bool().unwrap_or(d.log_highlight),
         kubectl_path: v["kubectl_path"].as_str().unwrap_or("").to_string(),
         log_timestamps: v["log_timestamps"].as_bool().unwrap_or(d.log_timestamps),
+        log_source: v["log_source"].as_bool().unwrap_or(d.log_source),
         ctx_alias: v["ctx_alias"]
             .as_object()
             .map(|m| m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).filter(|(_, x)| !x.trim().is_empty()).collect())
@@ -3294,6 +3302,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "log_highlight": p.log_highlight,
         "kubectl_path": p.kubectl_path,
         "log_timestamps": p.log_timestamps,
+        "log_source": p.log_source,
         "ctx_alias": p.ctx_alias,
         "powers": p.powers,
         "netlab": p.netlab.json(),
@@ -3898,7 +3907,7 @@ fn log_job(text: &str, size: f32, color: Color32, mark: &str) -> egui::text::Lay
 
 /// The ground behind the text looked for in a log line.
 fn log_mark_bg() -> Color32 {
-    WARNING().gamma_multiply(0.38)
+    Color32::from_rgb(255, 214, 64)
 }
 
 /// Adds a log line to what's drawn already (the pod's name in front of it, in the merged view).
@@ -3909,8 +3918,9 @@ fn log_append(j: &mut egui::text::LayoutJob, text: &str, size: f32, color: Color
     let mut put = |a: usize, b: usize, c: Color32| {
         let mut one = |a: usize, b: usize, marked: bool| {
             if a < b {
-                let background = if marked { log_mark_bg() } else { Color32::TRANSPARENT };
-                j.append(&text[a..b], 0.0, egui::TextFormat { font_id: font.clone(), color: c, background, ..Default::default() });
+                // Marked: dark letters on a bright ground, whatever colour the line has (yellow on yellow is lost).
+                let (color, background) = if marked { (Color32::from_rgb(24, 20, 8), log_mark_bg()) } else { (c, Color32::TRANSPARENT) };
+                j.append(&text[a..b], 0.0, egui::TextFormat { font_id: font.clone(), color, background, ..Default::default() });
             }
         };
         let mut at = a;
@@ -7001,6 +7011,11 @@ impl KubedogApp {
             }
             restart |= ui.checkbox(&mut self.log_prefs.follow, "Follow").changed();
             restart |= ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)").changed();
+            // Only where kubectl puts it there: several pods or containers read together.
+            if each.is_some() {
+                ui.checkbox(&mut self.log_prefs.source, if sel.kind != Kind::Pods { "Pod names" } else { "Container names" })
+                    .on_hover_text("Which pod and container a line is from, in front of it: [pod/web-1/app]. Hidden, it isn't searched or copied either.");
+            }
             restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed container").changed();
             ui.checkbox(&mut self.log_prefs.wrap, "Wrap");
             resized = text_size_buttons(ui, &mut self.prefs.log_size, LOG_SIZES, false);
@@ -7016,7 +7031,9 @@ impl KubedogApp {
             }
             if button(ui, "Copy", false, false) {
                 if let Some(l) = &self.log {
-                    let t: Vec<&str> = l.lines.iter().map(|x| x.text.as_str()).collect();
+                    // As shown: without where a line is from, when that is hidden.
+                    let source = self.log_prefs.source;
+                    let t: Vec<&str> = l.lines.iter().map(|x| if source { x.text.as_str() } else { logparse::without_source(&x.text) }).collect();
                     ui.ctx().copy_text(t.join("\n"));
                     copied = Some(t.len());
                 }
@@ -7061,6 +7078,15 @@ impl KubedogApp {
         let hidden = self.log_prefs.hidden_levels.clone();
         let (filter, mark) = (self.log_hide(), self.log_mark());
         let wrap = self.log_prefs.wrap;
+        let source = self.log_prefs.source;
+        // A line as it is shown, searched and marked.
+        fn shown_as(x: &LogLine, source: bool) -> &str {
+            if source {
+                &x.text
+            } else {
+                logparse::without_source(&x.text)
+            }
+        }
         Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(ui, |ui| {
             let lines: Vec<(usize, &LogLine)> = self
                 .log
@@ -7070,7 +7096,7 @@ impl KubedogApp {
                         .iter()
                         .enumerate()
                         .filter(|(_, x)| !hidden.contains(&x.level))
-                        .filter(|(_, x)| filter.is_empty() || x.text.to_lowercase().contains(&filter))
+                        .filter(|(_, x)| filter.is_empty() || shown_as(x, source).to_lowercase().contains(&filter))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -7078,7 +7104,7 @@ impl KubedogApp {
             let hits: Vec<(usize, logfind::Key)> = if mark.is_empty() {
                 vec![]
             } else if filter.is_empty() {
-                lines.iter().enumerate().filter(|(_, (_, x))| x.text.to_lowercase().contains(&mark)).map(|(row, (k, _))| (row, (0, *k as u32))).collect()
+                lines.iter().enumerate().filter(|(_, (_, x))| shown_as(x, source).to_lowercase().contains(&mark)).map(|(row, (k, _))| (row, (0, *k as u32))).collect()
             } else {
                 lines.iter().enumerate().map(|(row, (k, _))| (row, (0, *k as u32))).collect()
             };
@@ -7102,7 +7128,7 @@ impl KubedogApp {
                 sa.show(ui, |ui| {
                     let start = lines.len().saturating_sub(WRAP_RENDER_LINES);
                     for (row, (k, x)) in lines.iter().enumerate().skip(start) {
-                        let r = log_row(ui, egui::Label::new(log_job(&x.text, log_size, level_color(x.level), &mark)).wrap(), at == Some((0, *k as u32)));
+                        let r = log_row(ui, egui::Label::new(log_job(shown_as(x, source), log_size, level_color(x.level), &mark)).wrap(), at == Some((0, *k as u32)));
                         if to.map(|t| t.max(start)) == Some(row) {
                             r.scroll_to_me(Some(Align::Center));
                         }
@@ -7111,7 +7137,7 @@ impl KubedogApp {
             } else {
                 sa.show_rows(ui, row_h, lines.len(), |ui, range| {
                     for (k, x) in &lines[range] {
-                        log_row(ui, egui::Label::new(log_job(&x.text, log_size, level_color(x.level), &mark)).extend(), at == Some((0, *k as u32)));
+                        log_row(ui, egui::Label::new(log_job(shown_as(x, source), log_size, level_color(x.level), &mark)).extend(), at == Some((0, *k as u32)));
                     }
                 });
             }
@@ -7984,6 +8010,10 @@ impl KubedogApp {
             if let Ok(t) = std::env::var("KUBEDOG_SHOT_LOGFILTER") {
                 self.log_prefs.filter = t;
                 self.log_prefs.keep_all = std::env::var("KUBEDOG_SHOT_LOGMARK").is_ok();
+                // (KUBEDOG_SHOT_LOGSOURCE=0 hides which pod and container a line is from.)
+                if std::env::var("KUBEDOG_SHOT_LOGSOURCE").as_deref() == Ok("0") {
+                    self.log_prefs.source = false;
+                }
                 // "back" or "on", as many times as there are words: to the line with the text before, or the next.
                 if let (Ok(go), false) = (std::env::var("KUBEDOG_SHOT_LOGGO"), self.shot_log_gone) {
                     if self.log.as_ref().map(|l| !l.lines.is_empty()).unwrap_or(false) || self.split_ready() && self.split.is_some() {

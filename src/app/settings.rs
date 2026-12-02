@@ -506,6 +506,7 @@ impl KubedogApp {
             ui.add_space(4.0);
             changed |= ui.checkbox(&mut self.prefs.log_wrap, "Wrap long lines").changed();
             changed |= ui.checkbox(&mut self.prefs.log_timestamps, "Show time stamps").changed();
+            changed |= ui.checkbox(&mut self.prefs.log_source, "Show which pod and container a line is from").on_hover_text("In front of each line, when the logs of several pods or containers are read together: [pod/web-1/app]").changed();
             ui.add_space(10.0);
             Frame::new().fill(BG_DEFAULT()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -522,6 +523,7 @@ impl KubedogApp {
         if changed {
             self.log_prefs.wrap = self.prefs.log_wrap;
             self.log_prefs.timestamps = self.prefs.log_timestamps;
+            self.log_prefs.source = self.prefs.log_source;
             if let Some(since) = SINCE_CHOICES.iter().copied().find(|x| *x == self.prefs.log_since) {
                 self.log_prefs.since = since;
             }

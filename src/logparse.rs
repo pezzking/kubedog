@@ -134,6 +134,16 @@ pub fn marks(text: &str, needle: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// A line without the "[pod/name/container]" kubectl puts in front of it when several are read together.
+pub fn without_source(line: &str) -> &str {
+    if line.starts_with("[pod/") {
+        if let Some((_, after)) = line.split_once("] ") {
+            return after;
+        }
+    }
+    line
+}
+
 /// Split off what kubectl adds in front ("[pod/name/container]" and the time).
 pub fn split_prefixes(line: &str) -> (&str, &str) {
     let mut rest = line;
@@ -256,6 +266,10 @@ mod tests {
         // After the container's name, as with several containers.
         assert_eq!(stamp_span(&format!("[web] {t} INFO x")), Some((6, 6 + t.len())));
         assert_eq!(stamp_span(&format!("[pod/web-1/app] {t} x")), Some((16, 16 + t.len())));
+        // Where a line is from can be left out; a line that only looks a bit like it stays whole.
+        assert_eq!(without_source("[pod/web-1/app] 2026-11-29T10:00:00Z hi"), "2026-11-29T10:00:00Z hi");
+        assert_eq!(without_source("plain [pod/x] text"), "plain [pod/x] text");
+        assert_eq!(without_source("[pod/web-1/app]"), "[pod/web-1/app]");
         // No time in front: a time further on is the program's own text.
         assert_eq!(stamp_span(&format!("INFO at {t}")), None);
         assert_eq!(stamp_span("[web] INFO x"), None);

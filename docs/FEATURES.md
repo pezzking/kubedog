@@ -105,7 +105,12 @@ The short version is in the [README](../README.md). This is the whole list.
   before, when that was the start, becomes the last 100 lines once (also from an imported settings file); "10m"
   chosen again after that stays. kubectl counts the
   lines per container (and per pod of a workload), so the page says "of each container" where there are several.
-  - The text typed in the filter box is marked in every line that has it, in any case, and the page says how many
+  - A workload's logs, and a pod's with several containers, start every line with where it's from, such as
+    `[pod/web-1/app]`. **Pod names** (or **Container names** for one pod) next to Wrap shows or hides that; it's
+    remembered, and also in Settings > Logs. While hidden it isn't searched by the filter and isn't in what Copy
+    gives. Side by side, the same switch is there when a pod shows several containers.
+  - The text typed in the filter box is marked in every line that has it (dark letters on bright yellow, so it
+    stands out on warning and error lines too), in any case, and the page says how many
     lines have it ("340 lines, 12 with it"). **Highlight only** next to the box keeps every line on screen and
     only marks the text, so you see what happened around it; it's remembered. The same box and switch work on
     the logs of pods side by side and on their merged list.
