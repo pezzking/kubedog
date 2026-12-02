@@ -143,9 +143,15 @@ pub(super) fn may_list_how(k: &Kubectl, ctx: &str, known: &Known, resource: &str
         m.asking.entry(resource.to_string()).or_default().clone()
     };
     let _mine = wait.lock().unwrap_or_else(|e| e.into_inner());
-    // Answered while this one waited for the same question.
-    if let Some(b) = one.lock().unwrap_or_else(|e| e.into_inner()).may.get(resource) {
-        return *b;
+    // Answered while this one waited for the same question, or the cluster gave no answer to it.
+    {
+        let m = one.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = m.may.get(resource) {
+            return *b;
+        }
+        if m.silent.is_some_and(|t| t.elapsed() < AGAIN) {
+            return true;
+        }
     }
     let probe = if direct { live::probe_args(ctx, resource).and_then(|a| probed(&k.run(&a))) } else { None };
     let answer = probe.unwrap_or_else(|| said(&k.run(&check_args(ctx, resource))));
