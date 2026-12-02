@@ -488,7 +488,9 @@ impl KubedogApp {
         }
         match self.ai_route(&shown, ai::Work::Chat) {
             Ok(t) => {
-                if t.id != "command" {
+                if t.id != "command" && self.prefs.ai.cluster_model(&shown) {
+                    ui.add(egui::Label::new(RichText::new(&t.model).size(z(13.0)).color(TEXT_DEFAULT())).truncate()).on_hover_text("This cluster's own model: chosen in Settings > AI, under Per cluster.");
+                } else if t.id != "command" {
                     let was = self.prefs.ai.model_for(t.id, ai::Work::Chat);
                     let mut m = was.clone();
                     let list = self.ai_models(t.id);

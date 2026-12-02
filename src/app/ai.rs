@@ -68,6 +68,8 @@ pub(super) struct AiPrefs {
     pub names: [bool; 3],
     /// Per cluster: a backend, or "never".
     pub clusters: HashMap<String, String>,
+    /// Per cluster that has a backend of its own: the model there, when it isn't that backend's usual one.
+    pub cluster_models: HashMap<String, String>,
     /// Look-ups by the AI: "off", "ask" or "auto".
     pub agent: String,
     /// Per cluster: "watch", or "ai" to let the AI look into new problems by itself. Missing: off.
@@ -96,6 +98,7 @@ impl Default for AiPrefs {
             values: [true, false, false],
             names: [false, false, true],
             clusters: HashMap::new(),
+            cluster_models: HashMap::new(),
             agent: "off".into(),
             watch: HashMap::new(),
             watch_cap: 3,
@@ -105,7 +108,7 @@ impl Default for AiPrefs {
 
 impl AiPrefs {
     pub fn json(&self) -> Value {
-        serde_json::json!({"on": self.on, "hide_note": self.hide_note, "choice": self.choice, "models": self.models, "split": self.split, "work_models": self.work_models, "in_cloud": self.in_cloud, "url": self.url, "urls": self.urls, "command": self.command, "files_ok": self.files_ok, "suggest": self.suggest, "facts": self.facts, "logs": self.logs, "values": self.values, "names": self.names, "clusters": self.clusters, "agent": self.agent, "watch": self.watch, "watch_cap": self.watch_cap})
+        serde_json::json!({"on": self.on, "hide_note": self.hide_note, "choice": self.choice, "models": self.models, "split": self.split, "work_models": self.work_models, "in_cloud": self.in_cloud, "url": self.url, "urls": self.urls, "command": self.command, "files_ok": self.files_ok, "suggest": self.suggest, "facts": self.facts, "logs": self.logs, "values": self.values, "names": self.names, "clusters": self.clusters, "cluster_models": self.cluster_models, "agent": self.agent, "watch": self.watch, "watch_cap": self.watch_cap})
     }
 
     pub fn from_json(v: &Value) -> AiPrefs {
@@ -134,6 +137,8 @@ impl AiPrefs {
             names: three("names", d.names),
             // A choice that isn't known any more counts as never.
             clusters: map("clusters").into_iter().map(|(k, x)| (k, if known(&x) { x } else { "never".into() })).collect(),
+            // A model only where the cluster has an AI of its own that takes one.
+            cluster_models: map("cluster_models").into_iter().filter(|(k, m)| !m.trim().is_empty() && v["clusters"][k].as_str().is_some_and(|x| known(x) && x != "command")).collect(),
             agent: Some(s("agent")).filter(|x| x == "ask" || x == "auto").unwrap_or("off".into()),
             watch: map("watch").into_iter().filter(|x| x.1 == "watch" || x.1 == "ai").collect(),
             watch_cap: v["watch_cap"].as_u64().unwrap_or(3).min(20) as u32,
@@ -145,6 +150,12 @@ impl AiPrefs {
     pub fn model_for(&self, id: &str, work: Work) -> String {
         let own = if work != Work::Chat && self.split.iter().any(|x| x == id) { self.work_models.get(&format!("{id}|{}", work.key())).filter(|m| !m.is_empty()) } else { None };
         own.or(self.models.get(id)).cloned().unwrap_or_default()
+    }
+
+    /// Is the model for these clusters one that a cluster has of its own (section 3 of Settings > AI)? Then the
+    /// provider's choosers elsewhere don't apply.
+    pub fn cluster_model(&self, ctxs: &[String]) -> bool {
+        ctxs.iter().any(|c| self.clusters.get(c).is_some_and(|x| x != "never" && x != "command") && self.cluster_models.get(c).is_some_and(|m| !m.is_empty()))
     }
 
     /// Sets it; empty means "the same as Chat" for the other kinds, and "none chosen" for Chat.
@@ -358,7 +369,18 @@ pub(super) fn route(p: &AiPrefs, seen: &Seen, ctxs: &[String], work: Work) -> Re
         }
     }
     let choice = want.unwrap_or(&p.choice);
-    let model = |id: &str| p.model_for(id, work);
+    // A cluster's own model goes before the provider's (also before the one per kind of work): it's the most
+    // precise choice. Two clusters that want different models can't be in one question.
+    let mut own: Option<&str> = None;
+    for c in ctxs.iter().filter(|c| p.clusters.contains_key(*c)) {
+        if let Some(m) = p.cluster_models.get(c).map(|m| m.as_str()).filter(|m| !m.is_empty()) {
+            if own.is_some_and(|o| o != m) {
+                return Err("These clusters are set to different models, so they can't be in one question.".into());
+            }
+            own = Some(m);
+        }
+    }
+    let model = |id: &str| own.filter(|_| want == Some(id)).map(String::from).unwrap_or_else(|| p.model_for(id, work));
     let one = |id: &str| -> Result<Use, String> {
         let m = model(id);
         match id {
@@ -1702,7 +1724,7 @@ impl KubedogApp {
         let l = self.ai.seen.as_ref().map(|s| ways(p, s, &names)).unwrap_or_default();
         card(ui, |ui| {
             pg::panel(ui, "3. Per cluster", "the same as in 1 unless you choose otherwise");
-            egui::Grid::new("ai-clusters").num_columns(3).spacing(egui::vec2(u(30.0), u(8.0))).show(ui, |ui| {
+            egui::Grid::new("ai-clusters").num_columns(4).spacing(egui::vec2(u(16.0), u(8.0))).show(ui, |ui| {
                 for c in names {
                     ui.horizontal(|ui| {
                         let (d, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
@@ -1711,7 +1733,7 @@ impl KubedogApp {
                     });
                     let now = p.clusters.get(&c).cloned().unwrap_or_default();
                     let mut pick = now.clone();
-                    egui::ComboBox::from_id_salt(("ai-cluster", &c)).width(u(200.0)).selected_text(match now.as_str() {
+                    egui::ComboBox::from_id_salt(("ai-cluster", &c)).width(u(160.0)).selected_text(match now.as_str() {
                         "" => "as in 1",
                         "never" => "never",
                         x => label(x),
@@ -1722,6 +1744,36 @@ impl KubedogApp {
                             ui.selectable_value(&mut pick, b.0.into(), b.1);
                         }
                     });
+                    // The model, where the cluster has an AI of its own that takes one.
+                    if !matches!(now.as_str(), "" | "never" | "command") {
+                        let was = p.cluster_models.get(&c).cloned().unwrap_or_default();
+                        let mut m = was.clone();
+                        let known = self.ai_models(&now);
+                        ui.horizontal(|ui| {
+                        ui.label(RichText::new("model").size(z(12.5)).color(TEXT_SUBTLE()));
+                        if known.is_empty() {
+                            ui.add_sized(egui::vec2(u(120.0), ui.spacing().interact_size.y), egui::TextEdit::singleline(&mut m).hint_text("as in 1")).on_hover_text("The model for questions about this cluster. Empty: the one chosen in 1.");
+                        } else {
+                            let shown = if m.is_empty() { "as in 1".to_string() } else { known.iter().find(|x| x.0 == m).map(|x| x.1.clone()).unwrap_or(m.clone()) };
+                            egui::ComboBox::from_id_salt(("ai-cluster-model", &c)).width(u(120.0)).selected_text(truncate(&shown, 18)).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut m, String::new(), "as in 1");
+                                for (id, t) in &known {
+                                    ui.selectable_value(&mut m, id.clone(), t);
+                                }
+                            });
+                        }
+                        });
+                        let m = m.trim().to_string();
+                        if m != was {
+                            if m.is_empty() {
+                                p.cluster_models.remove(&c);
+                            } else {
+                                p.cluster_models.insert(c.clone(), m);
+                            }
+                        }
+                    } else {
+                        ui.label("");
+                    }
                     ui.horizontal(|ui| match l.iter().find(|x| x.0 == c).map(|x| &x.1) {
                         _ if now == "never" => {
                             ui.label(RichText::new("nothing is ever sent").size(z(12.5)).color(TEXT_SUBTLE()));
@@ -1736,6 +1788,8 @@ impl KubedogApp {
                         None => {}
                     });
                     if pick != now {
+                        // Another AI: its model isn't this one's.
+                        p.cluster_models.remove(&c);
                         if pick.is_empty() {
                             p.clusters.remove(&c);
                         } else {
@@ -1927,6 +1981,46 @@ mod tests {
         assert_eq!(route(&p, &s, &c(&["a", "c"]), Work::Chat).unwrap().id, "codex");
         assert!(route(&p, &s, &c(&["c", "d"]), Work::Chat).unwrap_err().contains("different"));
         assert_eq!(AiPrefs::from_json(&json!({"clusters": {"x": "gone"}})).clusters["x"], "never");
+    }
+
+    #[test]
+    fn a_model_per_cluster() {
+        let mut p = AiPrefs::default();
+        let s = Seen { claude: found(true), codex: found(true), ..Default::default() };
+        let c = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        p.models.insert("claude".into(), "usual".into());
+        p.split.push("claude".into());
+        p.work_models.insert("claude|agent".into(), "for-agent".into());
+        p.clusters.insert("a".into(), "claude".into());
+        p.clusters.insert("b".into(), "claude".into());
+        p.clusters.insert("d".into(), "claude".into());
+        p.cluster_models.insert("a".into(), "own-a".into());
+        p.cluster_models.insert("b".into(), "own-b".into());
+        // The cluster's own goes before the provider's, whatever the work.
+        assert_eq!(route(&p, &s, &c(&["a"]), Work::Chat).unwrap().model, "own-a");
+        assert_eq!(route(&p, &s, &c(&["a"]), Work::Agent).unwrap().model, "own-a");
+        // Without one: as before.
+        assert_eq!(route(&p, &s, &c(&["d"]), Work::Chat).unwrap().model, "usual");
+        assert_eq!(route(&p, &s, &c(&["d"]), Work::Agent).unwrap().model, "for-agent");
+        // With a cluster that has none of its own, the one that's set applies; two that differ can't go together.
+        assert_eq!(route(&p, &s, &c(&["a", "d", "z"]), Work::Chat).unwrap().model, "own-a");
+        assert!(route(&p, &s, &c(&["a", "b"]), Work::Chat).unwrap_err().contains("different models"));
+        // A model left behind for a cluster without an AI of its own does nothing, and isn't read back.
+        p.cluster_models.insert("z".into(), "stray".into());
+        assert_eq!(route(&p, &s, &c(&["z"]), Work::Chat).unwrap().model, route(&AiPrefs { cluster_models: HashMap::new(), ..p.clone() }, &s, &c(&["z"]), Work::Chat).unwrap().model);
+        p.clusters.insert("n".into(), "never".into());
+        p.cluster_models.insert("n".into(), "x".into());
+        let back = AiPrefs::from_json(&p.json());
+        let mut k: Vec<&String> = back.cluster_models.keys().collect();
+        k.sort();
+        assert_eq!(k, vec!["a", "b"]);
+        // Ollama's place follows the cluster's model: one in a cloud is a cloud.
+        let s2 = Seen { ollama: Some(vec![("big:cloud".into(), true), ("small".into(), false)]), ..Default::default() };
+        let mut q = AiPrefs::default();
+        q.clusters.insert("a".into(), "ollama".into());
+        assert_eq!(route(&q, &s2, &c(&["a"]), Work::Chat).unwrap().place, Place::Here);
+        q.cluster_models.insert("a".into(), "big:cloud".into());
+        assert_eq!(route(&q, &s2, &c(&["a"]), Work::Chat).unwrap().place, Place::Cloud);
     }
 
     #[test]

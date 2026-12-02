@@ -245,7 +245,9 @@ The short version is in the [README](../README.md). This is the whole list.
     but what runs them is switched off and it's ended when it reports using one. On macOS the system also
     keeps both out of your home folder (except their own). Elsewhere Codex has to be allowed first.
   - *Settings > AI* decides what may be sent where (facts, log lines, values; this computer, your server,
-    cloud; every AI carries the marker of its place), stand-ins for names, and per cluster which AI or never. Before the first
+    cloud; every AI carries the marker of its place), stand-ins for names, and per cluster which AI or never, with a model of its own
+    for that cluster if you want (it goes before the AI's usual model; two clusters with different models can't
+    be in one question; where the model runs still decides what may be sent). Before the first
     question about a
     cluster goes to a cloud, you see what will be sent, and nothing goes until you say yes. That yes holds for the
     kinds of things you saw (state only, log lines, values, real names instead of stand-ins): when a later

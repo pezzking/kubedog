@@ -855,7 +855,9 @@ impl KubedogApp {
         if let Some(t) = c.to.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(label(t.id)).size(z(13.0)).color(TEXT_MUTED()));
-                if t.id != "command" {
+                if t.id != "command" && self.prefs.ai.cluster_model(&c.facts.ctxs) {
+                    ui.add(egui::Label::new(RichText::new(&t.model).size(z(13.0)).color(TEXT_DEFAULT())).truncate()).on_hover_text("This cluster's own model: chosen in Settings > AI, under Per cluster.");
+                } else if t.id != "command" {
                     let work = c.work();
                     let was = self.prefs.ai.model_for(t.id, work);
                     let mut m = was.clone();
