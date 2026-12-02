@@ -538,6 +538,11 @@ The short version is in the [README](../README.md). This is the whole list.
   - Every change asks for confirmation first.
 - **Shells:** a built-in terminal docked at the bottom (⌘J), or your terminal app.
 - **Dashboards:** cluster and workloads overviews, a Service Map, and storage usage per volume claim.
+  - **Loose ends** on the storage usage page: claims that never got a volume (with why, where it's known: the
+    storage class doesn't exist, there's no default class, or the class waits for a pod to use the claim), claims
+    whose volume is gone, and volumes no claim holds (kept after their claim was deleted, cleaning up failed, or
+    free to be claimed). One list, worst first; a click opens the claim or the volume. What your account can't
+    read is named instead of shown as "none".
 - **Comfort:**
   - Back and Forward as in a browser: ⌘[ ⌘] or ⌘← ⌘→ (Alt+← Alt+→ elsewhere) and the mouse's side buttons, all the same as the ← on a page;
   - picks up where you left off (clusters, page, namespace, zoom, window size);

@@ -13,6 +13,73 @@ const CATCHING_UP_EVERY: Duration = Duration::from_secs(15);
 /// How long a gap between a claim and what the node reports is treated as "just made bigger".
 const CATCHING_UP_FOR: Duration = Duration::from_secs(300);
 
+/// With a capital first.
+fn up_first(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// A claim that waits this long for a volume counts as one that never bound.
+const NEVER_BOUND_AFTER: i64 = 300;
+
+/// A loose end of storage: a claim without a volume, or a volume without a claim.
+#[derive(Debug, PartialEq)]
+pub(super) struct Loose {
+    pub tone: Tone,
+    pub kind: Kind,
+    pub ns: String,
+    pub name: String,
+    pub what: String,
+    pub size: String,
+    /// Since when (the claim's or the volume's making), in Unix seconds.
+    pub since: Option<i64>,
+}
+
+/// Claims that never got a volume or lost it, and volumes no claim holds. `volumes`, `classes` and `pods` are
+/// None when they couldn't be read: then nothing is said that would need them.
+pub(super) fn loose_ends(claims: &[&Value], volumes: Option<&[&Value]>, classes: Option<&[&Value]>, pods: Option<&[&Value]>, now: i64) -> Vec<Loose> {
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let made = |o: &Value| o["metadata"]["creationTimestamp"].as_str().and_then(kube::parse_time);
+    let mut out = vec![];
+    for c in claims {
+        let (ns, name) = (s(&c["metadata"]["namespace"]), s(&c["metadata"]["name"]));
+        let one = |tone, what: String| Loose { tone, kind: Kind::PersistentVolumeClaims, ns: ns.clone(), name: name.clone(), what, size: s(&c["spec"]["resources"]["requests"]["storage"]), since: made(c) };
+        match c["status"]["phase"].as_str().unwrap_or("") {
+            "Lost" => out.push(one(Tone::Danger, "its volume is gone".into())),
+            "Pending" if made(c).map(|t| now - t >= NEVER_BOUND_AFTER).unwrap_or(false) => {
+                let class = c["spec"]["storageClassName"].as_str();
+                let found = classes.map(|l| match class {
+                    Some(n) => l.iter().find(|k| k["metadata"]["name"] == n).copied(),
+                    None => l.iter().find(|k| k["metadata"]["annotations"]["storageclass.kubernetes.io/is-default-class"] == "true").copied(),
+                });
+                let used = pods.map(|l| l.iter().any(|p| p["metadata"]["namespace"] == ns.as_str() && p["spec"]["volumes"].as_array().into_iter().flatten().any(|v| v["persistentVolumeClaim"]["claimName"] == name.as_str())));
+                out.push(match (class, found, used) {
+                    // A volume named by hand needs no class.
+                    (Some(n), Some(None), _) if !n.is_empty() && c["spec"]["volumeName"].is_null() => one(Tone::Warning, format!("never got a volume: its storage class {n} doesn't exist")),
+                    (None, Some(None), _) if c["spec"]["volumeName"].is_null() => one(Tone::Warning, "never got a volume: it names no storage class and the cluster has no default one".into()),
+                    (_, Some(Some(k)), Some(false)) if k["volumeBindingMode"] == "WaitForFirstConsumer" => one(Tone::Info, "waits for a pod to use it: its storage class makes the volume then".into()),
+                    _ => one(Tone::Warning, "never got a volume".into()),
+                });
+            }
+            _ => {}
+        }
+    }
+    for v in volumes.into_iter().flatten() {
+        let held = match (v["spec"]["claimRef"]["namespace"].as_str(), v["spec"]["claimRef"]["name"].as_str()) {
+            (Some(ns), Some(n)) => format!(" ({ns}/{n})"),
+            _ => String::new(),
+        };
+        let (tone, what) = match v["status"]["phase"].as_str().unwrap_or("") {
+            "Released" => (Tone::Warning, format!("its claim{held} is gone, the data is kept")),
+            "Failed" => (Tone::Danger, format!("cleaning it up after its claim{held} failed")),
+            "Available" => (Tone::Info, "no claim holds it: free to be claimed".to_string()),
+            _ => continue,
+        };
+        out.push(Loose { tone, kind: Kind::PersistentVolumes, ns: s(&v["spec"]["claimRef"]["namespace"]), name: s(&v["metadata"]["name"]), what, size: s(&v["spec"]["capacity"]["storage"]), since: made(v) });
+    }
+    out
+}
+
 /// Does the node report a clearly smaller file system than the claim says it has? `seen` in bytes. A file
 /// system is always somewhat smaller than its disk (more so on small ones), so only a wide gap counts.
 pub(super) fn behind(claim_obj: &Value, seen: f64) -> bool {
@@ -219,17 +286,21 @@ impl KubedogApp {
         let errors: Vec<String> = self.active.iter().filter_map(|c| self.claim_stats_state(c).1).collect();
         let loaded = self.active.iter().all(|c| self.claim_stats_state(c).0);
         let mut open: Option<Selected> = None;
+        let mut go: Option<super::podxray::Go> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(14.0, 14.0);
                 let tile = |ui: &mut Ui, label: &str, value: String, hint: String, accent: Color32| {
-                    Frame::new().fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_SUBTLE())).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(12)).show(ui, |ui| {
-                        ui.set_width(180.0);
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(label).size(z(12.0)).color(TEXT_SUBTLE()));
-                            ui.label(RichText::new(value).size(z(24.0)).strong().color(TEXT_DEFAULT()));
-                            ui.label(RichText::new(hint).size(z(11.5)).color(accent));
+                    // Its place is asked for first, so a tile that doesn't fit goes to the next row.
+                    ui.allocate_ui(egui::vec2(206.0, z(24.0) * 3.2 + 26.0), |ui| {
+                        Frame::new().fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_SUBTLE())).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(12)).show(ui, |ui| {
+                            ui.set_width(180.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(label).size(z(12.0)).color(TEXT_SUBTLE()));
+                                ui.label(RichText::new(value).size(z(24.0)).strong().color(TEXT_DEFAULT()));
+                                ui.label(RichText::new(hint).size(z(11.5)).color(accent));
+                            });
                         });
                     });
                 };
@@ -253,24 +324,60 @@ impl KubedogApp {
                 });
             }
             ui.add_space(12.0);
+            // Claims without a volume and volumes without a claim, as one short list.
+            let now = kube::now_secs();
+            let mut loose: Vec<super::ops::Item> = vec![];
+            let mut unread: Vec<String> = vec![];
+            let ctxs: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).cloned().collect();
+            for c in &ctxs {
+                let pre = if ctxs.len() > 1 { format!("{} · ", ctx_label(c)) } else { String::new() };
+                let Some(claims) = self.refs(c, Kind::PersistentVolumeClaims, "") else {
+                    unread.extend(self.missing(c, Kind::PersistentVolumeClaims).map(|m| format!("{pre}{m}")));
+                    continue;
+                };
+                let claims: Vec<&Value> = claims.into_iter().filter(|o| self.ns_ok(o["metadata"]["namespace"].as_str().unwrap_or(""))).collect();
+                let volumes = self.refs(c, Kind::PersistentVolumes, "");
+                if volumes.is_none() {
+                    unread.extend(self.missing(c, Kind::PersistentVolumes).map(|m| format!("{pre}{m}, so volumes without a claim aren't listed")));
+                }
+                // A volume belongs to no namespace: with namespaces chosen, only those whose claim was in one of them.
+                let volumes: Option<Vec<&Value>> = volumes.map(|l| l.into_iter().filter(|v| v["spec"]["claimRef"]["namespace"].as_str().map(|n| self.ns_ok(n)).unwrap_or_else(|| self.ns_ok(""))).collect());
+                let (classes, pods) = (self.refs(c, Kind::StorageClasses, ""), self.refs(c, Kind::Pods, ""));
+                for l in loose_ends(&claims, volumes.as_deref(), classes.as_deref(), pods.as_deref(), now) {
+                    let name = if l.kind == Kind::PersistentVolumeClaims { format!("{pre}{}/{}", l.ns, l.name) } else { format!("{pre}{}", l.name) };
+                    let age = l.since.map(|t| kube::human_duration((now - t).max(0))).unwrap_or_default();
+                    loose.push(super::ops::Item::new(l.tone, vec![name, l.what, if l.kind == Kind::PersistentVolumeClaims { "claim".into() } else { "volume".into() }, l.size, age]).go(Some(super::ops::obj(c, l.kind, &l.ns, &l.name))));
+                }
+            }
+            super::ops::worst_first(&mut loose);
+            if !loose.is_empty() || !unread.is_empty() || loaded {
+                let none = if unread.is_empty() { "None: every claim has its volume, and no volume is left without a claim." } else { "None found in what could be read." };
+                go = super::ops::table(ui, &format!("Loose ends ({})", loose.len()), "claims that never got a volume, and volumes no claim holds", &[("What", 0.34), ("Why", 0.40), ("Kind", 0.08), ("Size", 0.08), ("Age", 0.10)], &loose, 50, none);
+                for m in &unread {
+                    ui.label(RichText::new(up_first(m)).size(z(12.0)).color(WARNING()));
+                }
+                ui.add_space(12.0);
+            }
             for (c, o, u) in &rows {
                 let ns = o["metadata"]["namespace"].as_str().unwrap_or("").to_string();
                 let name = o["metadata"]["name"].as_str().unwrap_or("").to_string();
-                let size = o["status"]["capacity"]["storage"].as_str().unwrap_or("").to_string();
+                // A claim without a volume has no size yet: what it asked for, then.
+                let size = o["status"]["capacity"]["storage"].as_str().or(o["spec"]["resources"]["requests"]["storage"].as_str()).unwrap_or("–").to_string();
                 let class = o["spec"]["storageClassName"].as_str().unwrap_or("").to_string();
                 let phase = o["status"]["phase"].as_str().unwrap_or("").to_string();
                 let r = Frame::new().fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_SUBTLE())).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
+                    // Wrapped, so a small window shows the rest below instead of cutting it off.
+                    ui.horizontal_wrapped(|ui| {
                         ui.vertical(|ui| {
-                            ui.set_width(300.0);
+                            ui.set_width(300.0f32.min(ui.available_width()));
                             ui.add(egui::Label::new(RichText::new(format!("{ns}/{name}")).color(PRIMARY_TEXT())).truncate());
                             ui.label(RichText::new(format!("{size} · {class} · {phase}")).size(z(11.5)).color(TEXT_SUBTLE()));
                         });
                         match u {
                             Some(u) => {
                                 let frac = u.used / u.capacity.max(1.0);
-                                claim_bar(ui, 380.0, frac);
+                                claim_bar(ui, 380.0f32.min(ui.available_width() - 8.0).max(80.0), frac);
                                 ui.label(RichText::new(format!("{:.0}%", frac * 100.0)).strong().color(usage_color(frac)));
                                 ui.label(RichText::new(format!("{} used of {} · {} free", gib(u.used), gib(u.capacity), gib(u.available))).size(z(12.0)).color(TEXT_MUTED()));
                                 if u.inodes > 0.0 && u.inodes_used / u.inodes > 0.8 {
@@ -292,6 +399,8 @@ impl KubedogApp {
         });
         if let Some(s) = open {
             self.navigate(View::Resource(Kind::PersistentVolumeClaims), Some(s));
+        } else if let Some(g) = go {
+            self.go_to(g);
         }
     }
 
@@ -356,6 +465,46 @@ pub(super) fn claim_bar(ui: &mut Ui, width: f32, frac: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_loose_ends() {
+        use serde_json::json;
+        let now = kube::parse_time("2026-12-02T12:00:00Z").unwrap();
+        let claim = |name: &str, phase: &str, made: &str, class: Option<&str>| json!({"metadata": {"namespace": "shop", "name": name, "creationTimestamp": made}, "spec": {"storageClassName": class, "resources": {"requests": {"storage": "10Gi"}}}, "status": {"phase": phase}});
+        let vol = |name: &str, phase: &str, held: Option<&str>| json!({"metadata": {"name": name, "creationTimestamp": "2026-11-01T00:00:00Z"}, "spec": {"capacity": {"storage": "20Gi"}, "claimRef": held.map(|n| json!({"namespace": "shop", "name": n}))}, "status": {"phase": phase}});
+        let classes = [json!({"metadata": {"name": "fast"}, "volumeBindingMode": "Immediate"}), json!({"metadata": {"name": "local"}, "volumeBindingMode": "WaitForFirstConsumer"})];
+        let pods = [json!({"metadata": {"namespace": "shop", "name": "db-0"}, "spec": {"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "used"}}]}})];
+        let claims = [
+            claim("fine", "Bound", "2026-11-01T00:00:00Z", Some("fast")),
+            claim("new", "Pending", "2026-12-02T11:58:00Z", Some("fast")),
+            claim("stuck", "Pending", "2026-12-02T09:00:00Z", Some("fast")),
+            claim("typo", "Pending", "2026-12-02T09:00:00Z", Some("fsat")),
+            claim("noclass", "Pending", "2026-12-02T09:00:00Z", None),
+            claim("idle", "Pending", "2026-12-02T09:00:00Z", Some("local")),
+            claim("used", "Pending", "2026-12-02T09:00:00Z", Some("local")),
+            claim("lost", "Lost", "2026-11-01T00:00:00Z", Some("fast")),
+        ];
+        let vols = [vol("pv-bound", "Bound", Some("fine")), vol("pv-old", "Released", Some("gone")), vol("pv-free", "Available", None), vol("pv-bad", "Failed", Some("gone2"))];
+        let (c, v, k, p): (Vec<&Value>, Vec<&Value>, Vec<&Value>, Vec<&Value>) = (claims.iter().collect(), vols.iter().collect(), classes.iter().collect(), pods.iter().collect());
+        let said = |l: &[Loose]| l.iter().map(|x| (x.name.clone(), x.tone, x.what.clone())).collect::<Vec<_>>();
+        let all = loose_ends(&c, Some(&v), Some(&k), Some(&p), now);
+        assert_eq!(said(&all), vec![
+            ("stuck".to_string(), Tone::Warning, "never got a volume".to_string()),
+            ("typo".to_string(), Tone::Warning, "never got a volume: its storage class fsat doesn't exist".to_string()),
+            ("noclass".to_string(), Tone::Warning, "never got a volume: it names no storage class and the cluster has no default one".to_string()),
+            ("idle".to_string(), Tone::Info, "waits for a pod to use it: its storage class makes the volume then".to_string()),
+            ("used".to_string(), Tone::Warning, "never got a volume".to_string()),
+            ("lost".to_string(), Tone::Danger, "its volume is gone".to_string()),
+            ("pv-old".to_string(), Tone::Warning, "its claim (shop/gone) is gone, the data is kept".to_string()),
+            ("pv-free".to_string(), Tone::Info, "no claim holds it: free to be claimed".to_string()),
+            ("pv-bad".to_string(), Tone::Danger, "cleaning it up after its claim (shop/gone2) failed".to_string()),
+        ]);
+        assert_eq!((all[0].size.as_str(), all[6].size.as_str(), all[0].kind, all[6].kind), ("10Gi", "20Gi", Kind::PersistentVolumeClaims, Kind::PersistentVolumes));
+        // What couldn't be read isn't guessed: no volumes listed, and no word about classes or pods.
+        let few = loose_ends(&c, None, None, None, now);
+        assert_eq!(few.len(), 6);
+        assert!(few.iter().filter(|x| x.name != "lost").all(|x| x.what == "never got a volume"));
+    }
     use serde_json::json;
 
     #[test]

@@ -1321,7 +1321,7 @@ impl KubedogApp {
             View::Readiness => self.ready_kinds(),
             View::Security => self.security_kinds(),
             View::ServiceMap => vec![Kind::Ingresses, Kind::Services, Kind::EndpointSlices, Kind::Pods],
-            View::StorageUsage => vec![Kind::PersistentVolumeClaims, Kind::Pods],
+            View::StorageUsage => vec![Kind::PersistentVolumeClaims, Kind::Pods, Kind::PersistentVolumes, Kind::StorageClasses],
         }
     }
 
