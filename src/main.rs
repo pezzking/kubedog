@@ -7,6 +7,7 @@
 #![recursion_limit = "256"]
 
 mod app;
+mod cron;
 mod kube;
 mod logo;
 mod logparse;

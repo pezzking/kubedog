@@ -7823,6 +7823,8 @@ impl KubedogApp {
                         }
                     }
                     let v = match page.as_str() {
+                        // The list of any kind: KUBEDOG_SHOT_PAGE=list:CronJobs.
+                        p if p.starts_with("list:") => View::Resource(GROUPS.iter().flat_map(|g| g.1.iter().copied()).find(|k| format!("{k:?}") == p[5..]).unwrap_or(Kind::Pods)),
                         "deployments" => View::Resource(Kind::Deployments),
                         "nodes" => View::Resource(Kind::Nodes),
                         "namespaces" => View::Resource(Kind::Namespaces),

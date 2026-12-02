@@ -135,6 +135,7 @@ platform-specific.
 | `src/kube.rs` | Running `kubectl`/`helm` in the background, kubeconfig lookup, time helpers |
 | `src/resources.rs` | Resource kinds, sidebar groups, table columns and cells, quantities |
 | `src/logparse.rs` | Log level detection |
+| `src/cron.rs` | A CronJob's schedule read: when it was last due, and how its last run went |
 | `src/theme.rs` | Themes (backgrounds), accent colours, text sizes |
 | `src/menu.rs` | macOS menu bar |
 | `src/logo.rs` | The logo inside the program (window and Dock icon, start page, About) |
@@ -185,6 +186,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   with `auto` and channels that are on, of other kinds than Slack, Mattermost and Email, the top bar also says how many
   are paused
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
+- `KUBEDOG_SHOT_PAGE=list:<Kind>` (as the code names it: `list:CronJobs`, `list:PersistentVolumes`) shows the list of any kind
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels` (or 0, 1, 2) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;
   `KUBEDOG_SHOT_CHANNELS=1` makes up five channels (never saved, no keychain); with `KUBEDOG_SHOT_AIRGAPPED=on` only

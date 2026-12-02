@@ -473,18 +473,23 @@ pub(super) fn verdict(kind: Kind, o: &Value, now: i64) -> Verdict {
             }
         }
         Kind::CronJobs => {
-            let (last, good) = (time_of(&st["lastScheduleTime"]), time_of(&st["lastSuccessfulTime"]));
-            let active = st["active"].as_array().map(|a| a.len()).unwrap_or(0);
-            if spec["suspend"] == true {
-                (Tone::Muted, "Suspended".into(), vec![])
-            } else if active > 0 {
-                (Tone::Info, "Running now".into(), vec![])
-            } else {
-                match (last, good) {
-                    (None, _) => (Tone::Muted, "Not run yet".into(), vec![]),
-                    (Some(l), Some(g)) if g >= l => (Tone::Success, "Last run succeeded".into(), vec![]),
-                    (Some(_), Some(g)) => (Tone::Warning, "Last run did not succeed".into(), vec![format!("Last success {} ago.", kube::human_duration((now - g).max(0)))]),
-                    (Some(_), None) => (Tone::Warning, "No run has succeeded yet".into(), vec![]),
+            use crate::cron::Run;
+            let ago = |t: i64| kube::human_duration((now - t).max(0));
+            match crate::cron::run(o, now) {
+                Run::Suspended => (Tone::Muted, "Suspended".into(), vec![]),
+                Run::Running => (Tone::Info, "Running now".into(), vec![]),
+                Run::Never => (Tone::Muted, "Not run yet".into(), vec![]),
+                Run::Good => (Tone::Success, "Last run succeeded".into(), vec![]),
+                Run::Bad(Some(g)) => (Tone::Warning, "Last run did not succeed".into(), vec![format!("Last success {} ago.", ago(g))]),
+                Run::Bad(None) => (Tone::Warning, "No run has succeeded yet".into(), vec![]),
+                Run::Missed(due) => {
+                    let mut why = vec![format!("It was due {} ago (its schedule read in UTC) and no job was started for it.", ago(due))];
+                    match time_of(&st["lastScheduleTime"]) {
+                        Some(l) => why.push(format!("The last one was started {} ago.", ago(l))),
+                        None => why.push("None was ever started.".into()),
+                    }
+                    why.push("Usual causes: the cluster's controller was down at that time, or the run before was still going and runs may not overlap. The Events tab may say.".into());
+                    (Tone::Warning, "Missed its time".into(), why)
                 }
             }
         }

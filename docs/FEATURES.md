@@ -510,6 +510,11 @@ The short version is in the [README](../README.md). This is the whole list.
     pod placement over nodes, autoscaler and disruption budget, usage against requests and limits,
     containers and pods; tabs for Containers, Environment and Scheduling. Run now and Suspend for
     cron jobs, Pause and Resume rollout for deployments.
+  - **CronJobs say how the last run went**, in a "Last Run" column of the list and as the heading of a cron job's
+    page: Succeeded, Didn't succeed (with when one last did), Running, Suspended, Not run yet, or **Missed its
+    time**: by its schedule a run was due (more than three minutes ago) and no job was started for it, with when
+    it was due, when one was last started, and the usual causes. The schedule is read in UTC; for a cron job with
+    a time zone of its own, or a schedule rarer than once in two days, "missed" isn't said.
   - **Services, Ingresses, NetworkPolicies:** endpoints and where traffic goes, backends with their
     readiness, policy rules in words with the pods they select.
   - **The rest:** who uses a config map, secret, account or claim; autoscaler metrics; quota use;

@@ -486,7 +486,7 @@ impl Kind {
             DaemonSets => &["Current", "Ready", "Desired", "Up-to-date", "Available", "CPU Usage", "Memory Usage", "Age"],
             ReplicaSets => &["Desired", "Current", "Ready", "Age"],
             Jobs => &["Status", "Succeeded", "Failures", "Duration", "Age"],
-            CronJobs => &["Schedule", "Active Jobs", "Last Schedule", "Suspended", "Age"],
+            CronJobs => &["Schedule", "Active Jobs", "Last Schedule", "Last Run", "Suspended", "Age"],
             Services => &["Type", "Cluster IP", "External IP", "Ports", "Age"],
             Ingresses => &["Class", "Hosts", "Backends", "Answer", "TLS", "Address", "Age"],
             EndpointSlices => &["Address Type", "Ports", "Endpoints", "Age"],
@@ -733,6 +733,17 @@ impl Kind {
                         .unwrap_or_else(|| "-".into())),
                     Tone::Muted,
                 ),
+                {
+                    use crate::cron::Run;
+                    match crate::cron::run(o, crate::kube::now_secs()) {
+                        Run::Suspended => toned(t("Suspended"), Tone::Muted),
+                        Run::Running => toned(t("Running"), Tone::Info),
+                        Run::Never => toned(t("Not run yet"), Tone::Muted),
+                        Run::Good => toned(t("Succeeded"), Tone::Success),
+                        Run::Bad(_) => toned(t("Didn't succeed"), Tone::Warning),
+                        Run::Missed(_) => toned(t("Missed its time"), Tone::Warning),
+                    }
+                },
                 if spec["suspend"].as_bool() == Some(true) { toned(t("Yes"), Tone::Warning) } else { toned(t("No"), Tone::Muted) },
                 age_cell(created),
             ],
