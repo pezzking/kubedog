@@ -258,7 +258,9 @@ The short version is in the [README](../README.md). This is the whole list.
   - *Cases:* a card per case, with where it was reported and when, or why it wasn't, and **Send again**.
   - *What it did:* every step, newest first: began watching, opened a case, AI investigated, sent, not sent (and
     why), held back, solved. Chips to show only some of them, the last 500 lines, and **Copy as text**.
-  - *Ask about the cases:* a box at the bottom of the page, on every tab. A question typed there goes to the AI chat
+  - *Ask about the cases:* a rounded box in the middle of the bottom of the page, on every tab, three lines high.
+    At its bottom right it names the AI that will answer, with its model to choose (the same choice as in the
+    chat's panel and Settings > AI, kept for the next questions too), and the button to send. A question typed there goes to the AI chat
     (the panel on the right opens with the answer), the same way and under the same rules as one asked in the panel:
     what may be sent where, the look at what will be sent before a first question goes to a cloud, look-ups. With it
     go which open clusters are watched and how, the cases (open ones first, with since when, the likely cause and

@@ -208,7 +208,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_NAMES=1` asks for short names of long cluster names, as when they're opened; `KUBEDOG_SHOT_RESUME=1`
   starts from the clusters chosen last time (a picture otherwise starts with none)
 - `KUBEDOG_SHOT_RESIZE=1` opens the Resize dialog on a volume claim's page (`KUBEDOG_SHOT_PAGE=obj:PersistentVolumeClaims`); a dialog needs a few more frames, e.g. `KUBEDOG_SHOT_MOUSE="hold 5,5 6,6; hold 7,7 8,8"`
-- `KUBEDOG_SHOT_TYPED=text` puts text in the AI chat's box (with `KUBEDOG_SHOT_AI=chat`)
+- `KUBEDOG_SHOT_TYPED=text` puts text in the AI chat's box (with `KUBEDOG_SHOT_AI=chat`); on `KUBEDOG_SHOT_PAGE=agent` it goes in the question box of the page, and `KUBEDOG_SHOT_AI=1` with `KUBEDOG_SHOT_PREFS='{"ai":{"on":true}}'` shows a made-up AI and model in it
 - `KUBEDOG_SHOT_MENU=1` builds the macOS menu bar in a picture too, and prints what was built;
   `KUBEDOG_SHOT_TIMING=1` prints how long a list page takes to lay out per frame
 

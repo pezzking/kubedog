@@ -370,11 +370,11 @@ impl KubedogApp {
     /// The box under the page: a question about the cases and what the agent did. It goes to the chat that
     /// follows the page (the panel on the right), so the same rules hold as for every other question.
     fn agent_ask(&mut self, ui: &mut Ui) {
-        ui.separator();
         if self.screenshot.is_some() && self.agent.ask.is_empty() {
             self.agent.ask = std::env::var("KUBEDOG_SHOT_TYPED").unwrap_or_default();
         }
         if !self.prefs.ai.on {
+            ui.separator();
             ui.horizontal_wrapped(|ui| {
                 said(ui, "Turn AI on to ask about the cases here.", TEXT_SUBTLE());
                 if button(ui, "Settings > AI", false, false) {
@@ -384,6 +384,11 @@ impl KubedogApp {
             });
             return;
         }
+        // Which AIs are on this computer, so the box can say who answers. For pictures: made up, nothing is looked at.
+        if self.screenshot.is_some() && self.ai.seen.is_none() && std::env::var("KUBEDOG_SHOT_AI").is_ok() {
+            self.ai.seen = Some(ai::made_up());
+        }
+        self.ai_look(false);
         let wait = self.ai_here_waits();
         let mut text = std::mem::take(&mut self.agent.ask);
         let hint = wait.unwrap_or("Ask about the cases: what broke, why it keeps coming back, what to check");
@@ -395,12 +400,44 @@ impl KubedogApp {
                 }
             });
         }
-        let go = ui.add_enabled_ui(wait.is_none(), |ui| aichat::question_box(ui, "agent-ask", &mut text, hint)).inner;
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        let go = ui.add_enabled_ui(wait.is_none(), |ui| aichat::ask_box(ui, "agent-ask", &mut text, hint, u(1150.0), |ui| self.agent_answers(ui))).inner;
+        ui.add_space(8.0);
         if go && wait.is_none() {
             self.ai_ask_here(text.trim().to_string());
         } else {
             self.agent.ask = text;
+        }
+    }
+
+    /// In the question box: the AI that will answer and its model, to choose as in the chat's panel (the same
+    /// choice, kept the same way: Settings > AI shows it too). What may be sent there is still decided, and shown,
+    /// before anything goes. Drawn from right to left.
+    fn agent_answers(&mut self, ui: &mut Ui) {
+        if self.ai.seen.is_none() {
+            return;
+        }
+        let shown: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).cloned().collect();
+        match self.ai_route(&shown, ai::Work::Chat) {
+            Ok(t) => {
+                if t.id != "command" {
+                    let was = self.prefs.ai.model_for(t.id, ai::Work::Chat);
+                    let mut m = was.clone();
+                    let list = self.ai_models(t.id);
+                    let w = (ui.available_width() - u(120.0)).clamp(u(90.0), u(230.0));
+                    if self.model_menu(ui, "agent", t.id, &mut m, &list, w) {
+                        self.ai_fetch(t.id);
+                    }
+                    if m != was {
+                        self.prefs.ai.set_model_for(t.id, ai::Work::Chat, &m);
+                        self.save();
+                    }
+                }
+                ui.label(RichText::new(ai::label(t.id)).size(z(13.0)).color(TEXT_MUTED())).on_hover_text("Answers the questions asked here. Which AI is used is chosen in Settings > AI.");
+            }
+            Err(e) => {
+                ui.add(egui::Label::new(RichText::new(&e).size(z(12.5)).color(TEXT_SUBTLE())).truncate()).on_hover_text(e);
+            }
         }
     }
 

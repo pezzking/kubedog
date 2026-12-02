@@ -388,7 +388,7 @@ impl KubedogApp {
 
     /// Which way questions about these clusters go.
     /// What the conversation is for decides the model, where the provider has one per kind of work.
-    fn ai_route(&self, ctxs: &[String], work: super::ai::Work) -> Result<Use, String> {
+    pub(super) fn ai_route(&self, ctxs: &[String], work: super::ai::Work) -> Result<Use, String> {
         let seen = self.ai.seen.clone().unwrap_or_default();
         let to = super::ai::route(&self.prefs.ai, &seen, ctxs, work)?;
         if self.prefs.ai.facts[to.place as usize] { Ok(to) } else { Err("Facts may not be sent there (Settings > AI).".into()) }
@@ -1193,6 +1193,38 @@ pub(super) fn question_box(ui: &mut Ui, salt: &str, text: &mut String, hint: &st
             go = true;
             r.request_focus();
         }
+    });
+    go && full
+}
+
+/// The question box of a page: one rounded box in the middle, no wider than `most`, about three lines high, with
+/// the hint at its top left and, at its bottom right, who answers (`foot` draws that) and the button to send.
+/// True when it's to be sent, as for `question_box`.
+pub(super) fn ask_box(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, most: f32, foot: impl FnOnce(&mut Ui)) -> bool {
+    let full = !text.trim().is_empty();
+    let mut go = false;
+    let all = ui.available_width();
+    let w = all.min(most);
+    ui.horizontal(|ui| {
+        ui.add_space(((all - w) / 2.0).floor().max(0.0));
+        Frame::new().fill(BG_SUBTLE()).stroke(Stroke::new(1.0, BORDER_DEFAULT())).corner_radius(CornerRadius::same(14)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+            let inner = (w - 30.0).max(u(120.0));
+            ui.set_width(inner);
+            ui.vertical(|ui| {
+                let r = egui::ScrollArea::vertical().id_salt(salt).max_height(u(150.0)).show(ui, |ui| {
+                    ui.add(egui::TextEdit::multiline(text).hint_text(hint).frame(Frame::NONE).desired_width(inner).desired_rows(3).return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter)))
+                }).inner;
+                go = r.has_focus() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if !modifiers.shift)));
+                ui.allocate_ui_with_layout(egui::vec2(inner, u(40.0)), Layout::right_to_left(Align::Center), |ui| {
+                    if send_button(ui, full).clicked() {
+                        go = true;
+                        r.request_focus();
+                    }
+                    ui.add_space(4.0);
+                    foot(ui);
+                });
+            });
+        });
     });
     go && full
 }
