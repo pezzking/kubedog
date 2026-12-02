@@ -3907,7 +3907,7 @@ fn log_job(text: &str, size: f32, color: Color32, mark: &str) -> egui::text::Lay
 
 /// The ground behind the text looked for in a log line.
 fn log_mark_bg() -> Color32 {
-    Color32::from_rgb(255, 214, 64)
+    MARK_BG()
 }
 
 /// Adds a log line to what's drawn already (the pod's name in front of it, in the merged view).
@@ -3919,7 +3919,7 @@ fn log_append(j: &mut egui::text::LayoutJob, text: &str, size: f32, color: Color
         let mut one = |a: usize, b: usize, marked: bool| {
             if a < b {
                 // Marked: dark letters on a bright ground, whatever colour the line has (yellow on yellow is lost).
-                let (color, background) = if marked { (Color32::from_rgb(24, 20, 8), log_mark_bg()) } else { (c, Color32::TRANSPARENT) };
+                let (color, background) = if marked { (MARK_TEXT(), log_mark_bg()) } else { (c, Color32::TRANSPARENT) };
                 j.append(&text[a..b], 0.0, egui::TextFormat { font_id: font.clone(), color, background, ..Default::default() });
             }
         };

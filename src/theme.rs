@@ -250,6 +250,18 @@ colours! {
     LOG_BG => log_bg, WARN_BG => warn_bg, ERROR_BG => error_bg,
 }
 
+/// The ground behind text that was looked for (in logs), and the letters on it: the same in every theme, so the
+/// place stands out on lines of any colour.
+#[allow(non_snake_case)]
+pub fn MARK_BG() -> Color32 {
+    Color32::from_rgb(255, 214, 64)
+}
+
+#[allow(non_snake_case)]
+pub fn MARK_TEXT() -> Color32 {
+    Color32::from_rgb(24, 20, 8)
+}
+
 macro_rules! tints {
     ($($name:ident => $field:ident),* $(,)?) => {
         $(

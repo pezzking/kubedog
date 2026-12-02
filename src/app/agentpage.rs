@@ -417,7 +417,14 @@ impl KubedogApp {
         if self.ai.seen.is_none() {
             return;
         }
-        let shown: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).cloned().collect();
+        // The clusters a question from here is about, as `ai_go_on` takes them: the page's, and those of the chat
+        // it would go on in. So the box names the AI the question really goes to.
+        let mut shown: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).cloned().collect();
+        for x in self.ai.chat.iter().filter(|c| c.work() != ai::Work::Agent).flat_map(|c| &c.facts.ctxs) {
+            if !shown.contains(x) {
+                shown.push(x.clone());
+            }
+        }
         match self.ai_route(&shown, ai::Work::Chat) {
             Ok(t) => {
                 if t.id != "command" {
