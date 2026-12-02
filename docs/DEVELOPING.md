@@ -31,7 +31,7 @@ question it has Apple check the Mac app, tags the version here, makes a release 
 Mac disk image, the Windows installer and `SHA256SUMS`, and writes the Homebrew formula and cask. The Mac program is
 signed with the "Developer ID Application" certificate in the keychain (found by its kind; no name is in the script) and
 comes as `Kubedog.app` in a `.dmg`; what that needs once is at the top of the script too. Notes for
-a release go in `plans/release-notes-<version>.md`. Names that must never appear in a program go, one per line, in
+a release go in `plans/releasenotes/release-notes-<version>.md`. Names that must never appear in a program go, one per line, in
 `plans/never-publish.txt`; the script stops when it finds one.
 
 ## Platforms

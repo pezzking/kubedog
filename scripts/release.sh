@@ -277,7 +277,7 @@ say "Tag and release"
 git tag -a "$TAG" -m "Kubedog $V"
 git push -q origin "$TAG"
 NOTES="$WORK/notes.md"
-if [ -f "plans/release-notes-$V.md" ]; then cp "plans/release-notes-$V.md" "$NOTES"; else : > "$NOTES"; fi
+if [ -f "plans/releasenotes/release-notes-$V.md" ]; then cp "plans/releasenotes/release-notes-$V.md" "$NOTES"; else : > "$NOTES"; fi
 cat >> "$NOTES" <<NOTES_END
 
 **Install:** on a Mac (Apple silicon) \`brew install --cask pezzking/tap/kubedog-app\`, or the \`.dmg\` below, signed and checked by Apple. For Linux and Windows, take the file for your system below. See the [README](https://github.com/$GH_REPO#install).
