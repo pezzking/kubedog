@@ -25,6 +25,8 @@ pub(super) struct Chat {
     /// What was sent, word for word.
     sent: Turns,
     kept: (usize, usize),
+    /// Characters nobody sees that were in what goes with the next question; they're taken out.
+    unseen: usize,
     /// Follows the page that's open: each question gets its facts.
     page: bool,
     /// How many facts it began with, and those of the page at the last question.
@@ -69,6 +71,8 @@ struct Log {
     text: String,
     kept: (usize, usize),
     names: usize,
+    /// Characters nobody sees that were taken out.
+    unseen: usize,
     open: bool,
 }
 
@@ -158,7 +162,7 @@ impl Chat {
         }
     }
     fn new(facts: Facts, names: Standins) -> Chat {
-        Chat { base: facts.list.len(), facts, names, to: None, way: None, fresh: None, shown: vec![], sent: vec![], kept: (0, 0), logs: vec![], page: false, cur: vec![], told: HashSet::new(), next_ids: vec![], next: String::new(), what: String::new(), what_told: String::new(), rounds: 0, ask_look: None, looking: None, steps: vec![], always: false, turn: 0, turn_ids: vec![], alone: false, peek: None, pending: Some(FIRST.into()), confirm: false, run: None, err: None, input: String::new(), see: false, list: false }
+        Chat { base: facts.list.len(), facts, names, to: None, way: None, fresh: None, shown: vec![], sent: vec![], kept: (0, 0), unseen: 0, logs: vec![], page: false, cur: vec![], told: HashSet::new(), next_ids: vec![], next: String::new(), what: String::new(), what_told: String::new(), rounds: 0, ask_look: None, looking: None, steps: vec![], always: false, turn: 0, turn_ids: vec![], alone: false, peek: None, pending: Some(FIRST.into()), confirm: false, run: None, err: None, input: String::new(), see: false, list: false }
     }
 
     /// The companion's: no question to the person first.
@@ -463,6 +467,7 @@ impl KubedogApp {
         let ids = c.due();
         let names = p_names(self, to).then_some(&c.names);
         let (t, l, v) = self.ai_sheet(&c.facts, &ids, to.place, names, 24_000);
+        let unseen = super::aifacts::unseen_in(&c.facts, &ids, self.prefs.ai.may(super::aifacts::Class::Log, to.place), self.prefs.ai.may(super::aifacts::Class::Value, to.place)) + if c.page && c.what != c.what_told { super::aifacts::unseen_count(&c.what) } else { 0 };
         let mut next = String::new();
         if c.page && c.what != c.what_told {
             let w = scrub(&c.what);
@@ -475,6 +480,7 @@ impl KubedogApp {
             c.next = next;
             c.next_ids = ids;
             c.kept = (l, v);
+            c.unseen = unseen;
         }
     }
 
@@ -484,13 +490,14 @@ impl KubedogApp {
         c.pending = None;
         c.confirm = false;
         c.err = None;
+        let unseen = c.unseen + super::aifacts::unseen_count(&q);
         let mut asked = scrub(&q);
         if hide {
             asked = c.names.hide(&asked);
         }
         let text = format!("{}{}Question: {asked}", c.next, if c.next.is_empty() { "" } else { "\n" });
         let names = if hide { c.names.used(&text) } else { 0 };
-        c.logs.push(Log { at: c.shown.len(), text: text.clone(), kept: c.kept, names, open: false });
+        c.logs.push(Log { at: c.shown.len(), text: text.clone(), kept: c.kept, names, unseen, open: false });
         c.see = false;
         c.list = false;
         c.turn = c.sent.len();
@@ -906,7 +913,7 @@ impl KubedogApp {
                     if let Some(l) = c.logs.iter_mut().find(|l| l.at == i) {
                         ui.add_space(4.0);
                         let more = if i > 0 && c.fresh != Some(i) { ", with the conversation above" } else { "" };
-                        fold(ui, &format!("{}{more}", sent_words("What was sent", &l.text, l.kept, l.names)), &mut l.open);
+                        fold(ui, &format!("{}{more}", sent_words("What was sent", &l.text, l.kept, l.names, l.unseen)), &mut l.open);
                         if l.open {
                             mono(ui, &l.text);
                         }
@@ -983,7 +990,7 @@ impl KubedogApp {
                 let before = c.sent.iter().map(|(me, t)| if *me { t.clone() } else { format!("(its answer)\n{t}") }).collect::<Vec<_>>().join("\n\n");
                 let all = format!("{before}{}{}{}Question: {q}", if before.is_empty() { "" } else { "\n\n" }, c.next, if c.next.is_empty() { "" } else { "\n" });
                 let names = if hide { c.names.used(&all) } else { 0 };
-                fold(ui, &sent_words("What will be sent", &all, c.kept, names), &mut c.see);
+                fold(ui, &sent_words("What will be sent", &all, c.kept, names, c.unseen + super::aifacts::unseen_count(c.pending.as_deref().unwrap_or(""))), &mut c.see);
                 if c.see {
                     mono(ui, &all);
                 }
@@ -1041,7 +1048,7 @@ impl KubedogApp {
         }
         c.pending = None;
         let first = std::mem::take(&mut c.next);
-        c.logs = [(0, first.clone()), (2, "Question: Is het ernstig?".to_string())].into_iter().map(|(at, text)| Log { at, names: c.names.used(&text), text, kept: c.kept, open: false }).collect();
+        c.logs = [(0, first.clone()), (2, "Question: Is het ernstig?".to_string())].into_iter().map(|(at, text)| Log { at, names: c.names.used(&text), text, kept: c.kept, unseen: 0, open: false }).collect();
         if std::env::var("KUBEDOG_SHOT_AI").map(|v| v == "look").unwrap_or(false) {
             let ctx = c.facts.ctxs.first().cloned().unwrap_or_default();
             let look = |tool, name: &str, previous| Look { tool, ctx: ctx.clone(), kind: Kind::Pods, ns: "shop".into(), name: name.into(), container: String::new(), previous, find: String::new() };
@@ -1160,9 +1167,9 @@ pub(super) fn fold(ui: &mut Ui, head: &str, open: &mut bool) {
     }
 }
 
-fn sent_words(head: &str, text: &str, kept: (usize, usize), names: usize) -> String {
+fn sent_words(head: &str, text: &str, kept: (usize, usize), names: usize, unseen: usize) -> String {
     let back = [(kept.0, "log line"), (kept.1, "value")].into_iter().filter(|x| x.0 > 0).map(|x| many(x.0 as i64, x.1)).collect::<Vec<_>>().join(" and ");
-    format!("{head}: about {} tokens{}{}", text.len() / 4, if back.is_empty() { String::new() } else { format!("; {back} kept back") }, if names > 0 { format!("; {} replaced", many(names as i64, "name")) } else { String::new() })
+    format!("{head}: about {} tokens{}{}", text.len() / 4, if back.is_empty() { String::new() } else { format!("; {back} kept back") }, if names > 0 { format!("; {} replaced", many(names as i64, "name")) } else { String::new() }) + &if unseen > 0 { format!("; {} taken out", many(unseen as i64, "hidden character")) } else { String::new() }
 }
 
 fn facts_list(ui: &mut Ui, f: &Facts, open: &mut bool, go: &mut Option<Go>) {
@@ -1310,7 +1317,7 @@ mod tests {
         c.sent.push((false, "LOOK {}".into()));
         c.sent.push((true, "results".into()));
         c.steps.push(Step { at: 1, words: "w".into(), text: "t".into(), open: false });
-        c.logs.push(Log { at: 0, text: "s".into(), kept: (0, 0), names: 0, open: false });
+        c.logs.push(Log { at: 0, text: "s".into(), kept: (0, 0), names: 0, unseen: 0, open: false });
         c.shown.push((true, "q".into()));
         c.undo();
         assert!(c.logs.is_empty() && c.steps.is_empty());

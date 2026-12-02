@@ -247,6 +247,9 @@ The short version is in the [README](../README.md). This is the whole list.
     question about a
     cluster goes to a cloud, you see what will be sent. Ollama's cloud models count as cloud.
   - What looks like a secret is taken out (a filter can miss things); secret values are never read for it.
+  - Characters nobody sees are taken out too: zero-width ones, marks that turn the direction of text, and "tag"
+    letters, with which a log line or a name could carry orders for the AI that you can't read. "What will be
+    sent" says how many were taken out ("3 hidden characters taken out"). The same holds for messages to channels.
     Keys are in the system's keychain. Kubedog doesn't keep conversations, and asks
     Claude Code and Codex not to.
 - **Ai Agent** (a page under Superpowers, right after Incident Room, with "1 new" when there's a new case). It

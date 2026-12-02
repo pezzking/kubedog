@@ -94,9 +94,33 @@ fn value_at(t: &str, mut i: usize, flag: bool) -> Option<usize> {
     (i < b.len()).then_some(i)
 }
 
-/// Takes out what looks like a secret. Better too much than too little.
+/// A character that isn't seen on screen but is read by an AI: zero-width ones, marks that turn the direction
+/// of text, and the "tag" letters, with which a log line or a name can carry orders nobody sees.
+pub(super) fn unseen(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
+        | 0x2060..=0x206F | 0x3164 | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A
+        | 0xE0000..=0xE007F | 0xE0100..=0xE01EF)
+}
+
+/// How many such characters a text has.
+pub(super) fn unseen_count(t: &str) -> usize {
+    t.chars().filter(|c| unseen(*c)).count()
+}
+
+/// The text without them.
+pub(super) fn seen_only(t: &str) -> String {
+    if t.chars().any(unseen) { t.chars().filter(|c| !unseen(*c)).collect() } else { t.to_string() }
+}
+
+/// How many characters nobody sees are in the facts that would be sent (they're taken out, see `scrub`).
+pub(super) fn unseen_in(f: &Facts, which: &[usize], logs: bool, values: bool) -> usize {
+    which.iter().filter_map(|i| f.list.get(*i)).filter(|x| !matches!((x.class, logs, values), (Class::Log, false, _) | (Class::Value, _, false))).map(|x| unseen_count(&x.text)).sum()
+}
+
+/// Takes out what looks like a secret, and characters nobody sees. Better too much than too little.
 pub(super) fn scrub(t: &str) -> String {
-    let mut s = t.to_string();
+    let mut s = seen_only(t);
     // Whole keys and certificates.
     while let Some(a) = s.find("-----BEGIN ") {
         let end = s[a..].find("-----END ").and_then(|e| s[a + e + 9..].find("-----").map(|x| a + e + 9 + x + 5)).unwrap_or(s.len());
@@ -487,6 +511,23 @@ mod tests {
         }
         assert!(scrub("image web@sha256:4eb6016ef7d2f38b2433b5135092e6d7db2d85a8bc2be54ccf46da8f5e0fa8d6").contains("sha256:4eb6"));
         assert!(scrub("uid 8f14e45f-ceea-467f-a1b2-c3d4e5f60718").contains("8f14e45f"));
+    }
+
+    #[test]
+    fn characters_nobody_sees_are_taken_out() {
+        // Zero-width, a turned direction, a soft hyphen, and "tag" letters that spell a word unseen.
+        let tags: String = "do it".chars().map(|c| char::from_u32(0xE0000 + c as u32).unwrap()).collect();
+        let t = format!("pod web\u{200b}-1 failed\u{202e} txet\u{202c} pass\u{00ad}word {tags}\u{feff}");
+        assert_eq!(unseen_count(&t), 5 + 5);
+        assert_eq!(scrub(&t), "pod web-1 failed txet password ");
+        // What's seen stays, in any writing, with its line breaks and tabs.
+        for t in ["Readiness probe failed", "Größe über 5 GiB\n\tnächste Zeile", "ポッドが起動しません", "état: prêt ✓"] {
+            assert_eq!((unseen_count(t), seen_only(t)), (0, t.to_string()));
+        }
+        // Counted only in what would go.
+        let f = Facts { title: String::new(), ctxs: vec![], list: vec![Fact { text: "a\u{200b}".into(), class: Class::State, go: None }, Fact { text: "b\u{200b}\u{200b}".into(), class: Class::Log, go: None }] };
+        assert_eq!(unseen_in(&f, &[0, 1], true, true), 3);
+        assert_eq!(unseen_in(&f, &[0, 1], false, true), 1);
     }
 
     #[test]

@@ -986,6 +986,9 @@ impl KubedogApp {
     /// Sends a conversation to where the route leads. The only way out.
     pub(super) fn ai_send(&mut self, to: Use, brief: String, turns: Turns, test: bool) -> Result<Running, String> {
         self.ai_gate()?;
+        // The last look before anything goes: no character nobody sees, wherever the text came from.
+        let brief = super::aifacts::seen_only(&brief);
+        let turns: Turns = turns.into_iter().map(|(q, t)| (q, super::aifacts::seen_only(&t))).collect();
         let seen = self.ai.seen.clone().unwrap_or_default();
         self.ai.n += 1;
         let id = self.ai.n;
