@@ -149,6 +149,9 @@ for Elasticsearch and Pulsar.
 Clusters on AWS (EKS) or Google Cloud (GKE)? **Settings > Clusters** signs in and lists them by name: no `aws`,
 `gcloud` or helper program needed.
 
+A bell at the top lists what changed while Kubedog was open (a new problem, an ended login, a cluster that
+stopped answering, a newer version); a click goes there.
+
 Something doesn't work? **Settings > Doctor** checks what Kubedog needs (kubectl, the kubeconfig files, the keychain,
 a proxy, whether each open cluster answers and its login still holds) and says what to do about what isn't right.
 

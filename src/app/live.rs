@@ -546,7 +546,7 @@ impl KubedogApp {
     /// After a list was read whole: watch it from there, when a page in front shows it.
     pub(super) fn live_start(&mut self, key: &str, ctx: &str, kind: Kind, rv: String) {
         let front = self.live_front.get(key).map(|t| t.elapsed().as_secs() < IDLE_SECS).unwrap_or(false);
-        let off = self.live_off.get(key).map(|t| t.elapsed().as_secs() < OFF_SECS).unwrap_or(false);
+        let off = self.live_is_off(key);
         let here = format!("list|{ctx}|");
         if !self.live_on() || !front || off || self.live.contains_key(key) || self.live.keys().filter(|k| k.starts_with(&here)).count() >= MOST {
             return;
@@ -622,6 +622,11 @@ impl KubedogApp {
                 self.fetch_list(&ctx, kind);
             }
         }
+    }
+
+    /// This list isn't followed for a while: its watch ended too soon or broke, so it's read now and then.
+    pub(super) fn live_is_off(&self, key: &str) -> bool {
+        self.live_off.get(key).map(|t| t.elapsed().as_secs() < OFF_SECS).unwrap_or(false)
     }
 
     /// For Settings: the slowest of the last reads of the open clusters, and how many lists are followed now.

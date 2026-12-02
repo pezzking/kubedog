@@ -88,6 +88,7 @@ use columns::ColAction;
 mod dash;
 mod doctor;
 mod cloud;
+mod feed;
 mod netmap;
 mod storage;
 mod terminal;
@@ -549,6 +550,7 @@ pub struct KubedogApp {
     speed: live::Speed,
     /// What Settings > Doctor found: Kubedog's own setup, checked.
     doctor: doctor::Doctor,
+    feed: feed::Feed,
     /// Adding clusters from AWS and Google Cloud, in Settings > Clusters.
     cloud: cloud::Cloud,
     /// The start-up choice ("reconnect") has been acted on.
@@ -734,6 +736,7 @@ impl KubedogApp {
             kept_at: HashMap::new(),
             speed: live::Speed::default(),
             doctor: doctor::Doctor::default(),
+            feed: feed::Feed::default(),
             cloud: cloud::Cloud::default(),
             startup_done: false,
             chord: None,
@@ -4767,6 +4770,7 @@ impl KubedogApp {
                 }
                 self.ai_top(ui);
                 self.update_top(ui);
+                self.feed_top(ui);
                 if columns::top_icon(ui, false, columns::draw_refresh).on_hover_text("Refresh (⌘R)").clicked() {
                     self.rights_again();
                     self.refresh_current(true);
@@ -8324,6 +8328,8 @@ impl eframe::App for KubedogApp {
         }
         self.update_tick();
         self.relogin_tick();
+        self.feed_tick();
+        self.feed_window(&ctx);
         self.maybe_screenshot(&ctx);
         self.shortcuts(&ctx);
         if !self.demo && !self.contexts_loading && self.connected {

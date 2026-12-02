@@ -104,7 +104,7 @@ pub(super) fn oc_program(k: &Kubectl) -> Option<std::path::PathBuf> {
 
 impl KubedogApp {
     /// The open clusters that said the login has ended, in the order they're open.
-    fn logged_out_clusters(&self) -> Vec<String> {
+    pub(super) fn logged_out_clusters(&self) -> Vec<String> {
         if self.screenshot.is_some() {
             return if std::env::var("KUBEDOG_SHOT_RELOGIN").is_ok() { self.active.clone() } else { vec![] };
         }

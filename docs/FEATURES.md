@@ -565,6 +565,14 @@ The short version is in the [README](../README.md). This is the whole list.
     and describe clusters. Nothing is made or changed in a cloud. Not offered while Air-gapped is on, in the demo,
     or when Kubedog works through a Linux in WSL. A cluster whose cloud login ended gets **Sign in again**.
   - Clusters that are already in a kubeconfig file with `aws` or `gcloud` as their helper work as before.
+- **What changed** (the bell at the top, there once something happened): one list, newest first, of what
+  changed while Kubedog was open: a new problem the Ai Agent opened a case for, or one that's solved; a login that
+  ended, or is back; a cluster that stopped answering, or answers again; a list that can't be followed and is read
+  every few seconds instead; a newer Kubedog. Only changes: something that stays wrong is said once, and what a
+  cluster shows when you open it isn't a change. A cluster that refuses (no rights) isn't "stopped answering". A
+  click on a line goes to what it's about; a dot on the bell says there's something new. Made from what Kubedog
+  already knows (nothing is read for it), kept for the last 200 lines until Kubedog closes, never given to an AI
+  or a channel.
 - **Doctor** (Settings > Doctor): a check of what Kubedog needs to work, with what to do next to each thing that
   isn't right. On this computer: kubectl (where it is, its version, how long it takes to start), helm and `oc`,
   whether each kubeconfig file opens and how many clusters it gave, the settings file, the system's keychain, and a

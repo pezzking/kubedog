@@ -134,6 +134,7 @@ platform-specific.
 | `src/cloudauth.rs` | Signing in to AWS and Google Cloud without their programs: AWS's signing, tokens for EKS and GKE, profiles, the browser sign-in, the clusters' list, the kubeconfig file Kubedog writes, and `kubedog --cluster-token` (what kubectl starts for a token). No drawing; every request through `Ask`, only to the clouds' own hosts (`host_ok`) |
 | `src/app/cloud.rs` | Settings > Clusters > Clusters on AWS and Google Cloud: the card, its threads, the settings' list of cloud clusters |
 | `src/app/doctor.rs` | Settings > Doctor: the check of Kubedog's own setup (`Facts` in, `checks` out; nothing of it is a fact for an AI) |
+| `src/app/feed.rs` | What changed: the bell at the top and its list |
 | `src/app/terminal.rs` | Built-in terminal (portable-pty + vt100) and external terminal apps |
 | `src/kube.rs` | Running `kubectl`/`helm` in the background, kubeconfig lookup, time helpers |
 | `src/resources.rs` | Resource kinds, sidebar groups, table columns and cells, quantities |
@@ -217,6 +218,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_MENU=1` builds the macOS menu bar in a picture too, and prints what was built;
   `KUBEDOG_SHOT_TIMING=1` prints how long a list page takes to lay out per frame
 
+- `KUBEDOG_SHOT_FEED=1` opens the list under the bell with made-up lines (a window needs a few more frames: `KUBEDOG_SHOT_MOUSE="hold 5,5 6,6; hold 7,7 8,8"`)
 - `KUBEDOG_SHOT_AI=waits-look` (or `waits-yes`) shows the line at the top of the window for a hidden chat that waits for a yes
 - `KUBEDOG_SHOT_AI=1` (or `confirm`, `look`, or `chat` for the chat about a page) shows the AI panel with a made-up answer (on a workload's page, `KUBEDOG_SHOT_PAGE=deploy`, with proposal buttons); nothing is ever asked in a screenshot
 
