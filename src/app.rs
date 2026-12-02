@@ -669,6 +669,8 @@ impl KubedogApp {
     pub fn new(egui_ctx: egui::Context, screenshot: Option<String>) -> Self {
         let (tx, rx) = channel();
         let kubectl = Kubectl::detect();
+        // A picture asks its stand-in kubectl by name, as the pictures were always made.
+        live::direct_set(screenshot.is_none() || std::env::var("KUBEDOG_SHOT_LIVE").is_ok());
         let mut app = KubedogApp {
             egui_ctx,
             // Sample data is only shown when asked for (the start page offers it when kubectl is missing).
@@ -1012,6 +1014,8 @@ impl KubedogApp {
         let reach = self.reach(&ctx);
         let known = self.namespaces.get(&ctx).cloned().unwrap_or_default();
         let live = self.live_on() && live::gv(kind).is_some();
+        // By its path also when lists aren't followed: only the watch after it is left out.
+        let direct = live || (live::direct() && live::gv(kind).is_some());
         let kept = first && self.kept_on();
         // One to three namespaces are chosen: those are asked for on the side, and are usually there sooner.
         let chosen: Vec<String> = if first && live && kind.namespaced() { self.ns_chosen().into_iter().filter(|_| self.ns_ctx.as_deref().map(|c| c == ctx).unwrap_or(true)).collect() } else { vec![] };
@@ -1031,22 +1035,32 @@ impl KubedogApp {
             // (see scope.rs). Nothing is asked across the cluster then.
             let limited = if kind == Kind::Namespaces || kind.namespaced() { reach.limit(k, &ctx, kind == Kind::Secrets) } else { None };
             if let Some(patterns) = limited {
+                let began = Instant::now();
+                let mut bytes = None;
                 let result = if kind == Kind::Namespaces {
                     let may = reach.may_list_namespaces(k, &ctx);
                     limited_namespace_items(k, &ctx, &patterns, may)
                 } else if kind.namespaced() {
-                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces(k, &ctx, kind, &names))
+                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces_how(k, &ctx, kind, &names, live::direct())).map(|(items, b)| {
+                        bytes = Some(b);
+                        items
+                    })
                 } else {
                     let [o, how] = secrets::output(kind);
-                    k.run(&["--context".into(), ctx.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
-                        .and_then(|j| secrets::items(kind, &j))
+                    live::read_direct(k, &ctx, kind, None, direct).unwrap_or_else(|| {
+                        k.run(&["--context".into(), ctx.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
+                            .and_then(|j| secrets::items(kind, &j))
+                    })
                 };
                 let result = match result {
                     Err(e) if kind == Kind::CustomResourceDefinitions && is_refusal(&e) => Ok(crds::discovered(k, &ctx)),
                     r => r,
                 };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
-                return Msg::List { key, result, rows, how: None };
+                // How long it took is said in Doctor for these too. Nothing is followed from here.
+                let ms = (began.elapsed().as_millis() as u64).max(1);
+                let how = bytes.filter(|_| result.is_ok()).map(|bytes| kube::ListHow { rv: None, first_ms: ms, all_ms: ms, bytes });
+                return Msg::List { key, result, rows, how };
             }
             // A kind of the whole cluster (nodes, volumes) the account may not list isn't tried.
             if !kind.namespaced() && kind != Kind::Namespaces && !reach.may_list(k, &ctx, kind.resource()) {
@@ -1062,7 +1076,7 @@ impl KubedogApp {
             }
             let mut how = None;
             let mut read = None;
-            if live {
+            if direct {
                 if !chosen.is_empty() {
                     let (k, ctx, tx, egui_ctx, key) = (k.clone(), ctx.clone(), tx.clone(), egui_ctx.clone(), key.clone());
                     std::thread::spawn(move || {
@@ -1089,7 +1103,10 @@ impl KubedogApp {
                     }
                 });
                 match got {
-                    Ok((items, h)) => {
+                    Ok((items, mut h)) => {
+                        if !live {
+                            h.rv = None;
+                        }
                         how = Some(h);
                         read = Some(Ok(items));
                     }
@@ -2590,7 +2607,12 @@ fn visible_namespaces(k: &Kubectl, ctx: &str) -> Result<Vec<String>, String> {
             .and_then(|j| kube::parse_items(&j))
             .map(|items| items.iter().filter_map(|o| o["metadata"]["name"].as_str().map(String::from)).collect::<Vec<_>>())
     };
-    get("namespaces").or_else(|e| get("projects.project.openshift.io").map_err(|_| e))
+    let names = |items: Vec<Value>| items.iter().filter_map(|o| o["metadata"]["name"].as_str().map(String::from)).collect::<Vec<_>>();
+    let all = match live::read_direct(k, ctx, Kind::Namespaces, None, live::direct()) {
+        Some(r) => r.map(names),
+        None => get("namespaces"),
+    };
+    all.or_else(|e| get("projects.project.openshift.io").map_err(|_| e))
 }
 
 /// A limited cluster's namespace patterns as names: plain names as given, patterns matched
@@ -2634,24 +2656,31 @@ fn top_in_namespaces(k: &Kubectl, ctx: &str, names: &[String]) -> Result<String,
 
 /// One kind of object from each of these namespaces, read side by side.
 fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String]) -> Result<Vec<Value>, String> {
-    let results: Vec<Result<Vec<Value>, String>> = std::thread::scope(|sc| {
+    get_in_namespaces_how(k, ctx, kind, names, live::direct()).map(|x| x.0)
+}
+
+/// `direct`: each namespace's list by its path where the kind has one (never secrets).
+/// With the items: how many bytes kubectl gave for them.
+fn get_in_namespaces_how(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], direct: bool) -> Result<(Vec<Value>, u64), String> {
+    let results: Vec<Result<(Vec<Value>, u64), String>> = std::thread::scope(|sc| {
         let hs: Vec<_> = names
             .iter()
             .map(|ns| {
                 let [o, how] = secrets::output(kind);
                 let args: Vec<String> = vec!["--context".into(), ctx.into(), "-n".into(), ns.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
-                sc.spawn(move || k.run(&args).and_then(|j| secrets::items(kind, &j)))
+                sc.spawn(move || live::read_direct_size(k, ctx, kind, Some(ns), direct).unwrap_or_else(|| k.run(&args).and_then(|j| secrets::items(kind, &j).map(|i| (i, j.len() as u64)))))
             })
             .collect();
         hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("failed".into()))).collect()
     });
     let mut items = vec![];
     let mut first_err = None;
-    let mut ok = 0;
+    let (mut ok, mut bytes) = (0, 0);
     for r in results {
         match r {
-            Ok(mut v) => {
+            Ok((mut v, b)) => {
                 ok += 1;
+                bytes += b;
                 items.append(&mut v);
             }
             Err(e) => {
@@ -2662,7 +2691,7 @@ fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String]) -> Re
     if ok == 0 {
         return Err(first_err.unwrap_or_else(|| "nothing could be read".into()));
     }
-    Ok(items)
+    Ok((items, bytes))
 }
 
 /// The Namespaces list of a limited cluster: the real ones that match when they can be read,
@@ -2672,9 +2701,10 @@ fn limited_namespace_items(k: &Kubectl, ctx: &str, patterns: &[String], may_list
     if !may_list && !patterns.iter().any(|p| is_pattern(p)) {
         return Ok(patterns.iter().map(|n| serde_json::json!({"metadata": {"name": n}, "status": {"phase": "Active"}})).collect());
     }
-    let all = k
-        .run(&["--context".into(), ctx.into(), "get".into(), "namespaces".into(), "-o".into(), "json".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
-        .and_then(|j| kube::parse_items(&j));
+    let all = live::read_direct(k, ctx, Kind::Namespaces, None, live::direct()).unwrap_or_else(|| {
+        k.run(&["--context".into(), ctx.into(), "get".into(), "namespaces".into(), "-o".into(), "json".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
+            .and_then(|j| kube::parse_items(&j))
+    });
     let matches = |n: &str| patterns.iter().any(|p| if is_pattern(p) { glob_match(p, n) } else { p == n });
     if let Ok(items) = all {
         return Ok(items.into_iter().filter(|o| o["metadata"]["name"].as_str().map(|n| matches(n)).unwrap_or(false)).collect());

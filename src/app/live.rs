@@ -117,6 +117,54 @@ pub(super) fn path(kind: Kind, ns: Option<&str>) -> Option<String> {
     }
 }
 
+/// Whether Kubedog reads by path at all here. Off until the app says so: a picture and a test ask a stand-in
+/// kubectl by name.
+static DIRECT: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn direct_set(on: bool) {
+    DIRECT.store(on, Ordering::Relaxed);
+}
+
+pub(super) fn direct() -> bool {
+    // A test says itself which way it asks.
+    !cfg!(test) && DIRECT.load(Ordering::Relaxed)
+}
+
+/// A whole list by its path, in the cluster or one namespace. kubectl then doesn't first ask the cluster for all
+/// it offers (about a hundred requests, slow through some proxies). None: not read this way (secrets, a kind
+/// without a path, a cluster that doesn't know the path), so it's asked for by name as before.
+pub(super) fn read_direct(k: &Kubectl, ctx: &str, kind: Kind, ns: Option<&str>, direct: bool) -> Option<Result<Vec<Value>, String>> {
+    read_direct_size(k, ctx, kind, ns, direct).map(|r| r.map(|x| x.0))
+}
+
+/// The same, with how many bytes came.
+pub(super) fn read_direct_size(k: &Kubectl, ctx: &str, kind: Kind, ns: Option<&str>, direct: bool) -> Option<Result<(Vec<Value>, u64), String>> {
+    if !direct || path(kind, ns).is_none() {
+        return None;
+    }
+    match read_list(k, ctx, kind, ns, |_| {}) {
+        Ok((items, h)) => Some(Ok((items, h.bytes))),
+        Err(e) if try_other(&e) => None,
+        Err(e) => Some(Err(e)),
+    }
+}
+
+/// The smallest read of a kind's list (one object at most), to learn whether the account may list it: for
+/// `kind` or `kind@namespace`, in kubectl's names. None for secrets (a read would bring a value) and for kinds
+/// without a path.
+pub(super) fn probe_args(ctx: &str, resource: &str) -> Option<Vec<String>> {
+    let (what, ns) = match resource.split_once('@') {
+        Some((r, n)) => (r, Some(n)),
+        None => (resource, None),
+    };
+    let path = match (what, ns) {
+        // Not a page of its own, but asked about for the usage of nodes.
+        ("nodes.metrics.k8s.io", None) => "/apis/metrics.k8s.io/v1beta1/nodes".to_string(),
+        _ => path(GROUPS.iter().flat_map(|g| g.1.iter()).copied().find(|k| k.resource() == what)?, ns)?,
+    };
+    Some(vec!["--context".into(), ctx.into(), "get".into(), "--raw".into(), format!("{path}?limit=1"), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
+}
+
 /// Whether a failed `read_list` is about this way of reading (an older cluster without that version, a kubectl
 /// that doesn't know it), so the list is asked for the way it always was. Anything else is the cluster's answer.
 pub(super) fn try_other(e: &str) -> bool {

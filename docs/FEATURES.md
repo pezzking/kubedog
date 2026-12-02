@@ -33,9 +33,18 @@ The short version is in the [README](../README.md). This is the whole list.
     running per list: at most 8 per cluster, ended half a minute after you leave the page, and each ended and
     started again by itself every minute. When a watch ends any other way (the cluster can't be reached, a kubectl
     that failed, one that hangs), the list is read again, so an error shows as it did before. Where it can't be done the list is read again as before, every
-    few seconds: secrets (always, so their values never come along), an account that reads only some namespaces,
+    few seconds: secrets (always, so their values never come along), an account that reads only some namespaces
+    (read again each time, by address),
     custom kinds, a cluster or kubectl that doesn't answer that way, and for ten minutes after a watch couldn't be
     kept up. The refresh button reads the page's lists anew.
+  - **Lists are read by their address in the cluster, not by name.** Asked by name (`get pods`), kubectl first
+    asks the cluster for everything it offers: about a hundred requests, which takes seconds through some proxies,
+    on the first read and again every few hours. By address it asks once. So also for an account that reads only
+    some namespaces (each namespace by its address, side by side), for the list of namespaces, when lists aren't
+    followed, and for the question about rights: that is the smallest read of the list (one object at most), and
+    only the cluster's plain refusal counts as a no. One slow question keeps no other read of the cluster waiting.
+    Still asked by name: secrets (so their values never come along, and the question about them, asked only when
+    secrets are read), usage (`kubectl top`), custom kinds, and a cluster that doesn't know the address.
   - **Rows show while a list is still being read:** the first time a list is read, its rows appear as they arrive
     ("86 so far, still reading"), and with one to three namespaces chosen those are asked for on the side and are
     usually there first ("Still reading the other namespaces"). Only the table shows such rows: everything that

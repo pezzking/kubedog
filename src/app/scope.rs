@@ -37,6 +37,9 @@ pub(super) struct Asked {
     mark: String,
     /// When the cluster last gave no answer: it isn't asked again right away.
     silent: Option<Instant>,
+    /// One per question that's being asked, so each is asked once however many reads start together, and a slow
+    /// question keeps no other waiting.
+    asking: HashMap<String, Arc<Mutex<()>>>,
 }
 
 /// How long a cluster that gave no answer is left alone.
@@ -57,7 +60,7 @@ pub(super) fn checked(known: &Known, contexts: &[kube::ContextInfo]) {
     let mut clusters = known.clusters.lock().unwrap_or_else(|e| e.into_inner());
     let before = clusters.len();
     // One that's being asked right now is left: its answers get the new mark's check the next time.
-    clusters.retain(|ctx, one| one.try_lock().map(|a| now.get(ctx) == Some(&a.mark)).unwrap_or(true));
+    clusters.retain(|ctx, one| one.try_lock().map(|a| !a.asking.is_empty() || now.get(ctx) == Some(&a.mark)).unwrap_or(true));
     if clusters.len() != before {
         changed(known);
     }
@@ -107,17 +110,48 @@ pub(super) fn said(answer: &Result<String, String>) -> Option<bool> {
 /// is. An answer that isn't known isn't kept and counts as "may": the read then goes as before and says itself what
 /// was refused.
 pub(super) fn may_list(k: &Kubectl, ctx: &str, known: &Known, resource: &str) -> bool {
-    // The list of clusters is held for a moment only; the cluster's own answers while it's asked, so it is asked
-    // once however many of its reads start together.
+    may_list_how(k, ctx, known, resource, live::direct())
+}
+
+/// What the smallest read of a list says about the right: it came, it was refused in the cluster's own plain
+/// words, or (None) nothing can be said from it and kubectl is asked the question.
+pub(super) fn probed(answer: &Result<String, String>) -> Option<Option<bool>> {
+    match answer {
+        Ok(_) => Some(Some(true)),
+        Err(e) if e.contains("is forbidden") => Some(Some(false)),
+        // A cluster or kubectl that doesn't know this path.
+        Err(e) if live::try_other(e) => None,
+        // No connection, a login that ended: not known.
+        Err(_) => Some(None),
+    }
+}
+
+/// `direct`: asked with the smallest read of the list by its path where the kind has one, which kubectl answers
+/// without first asking the cluster for all it offers. Never for secrets.
+pub(super) fn may_list_how(k: &Kubectl, ctx: &str, known: &Known, resource: &str, direct: bool) -> bool {
+    // The cluster's answers are held for a moment only, never while it's asked: a question kubectl is slow with
+    // (it first asks the cluster for all it offers) keeps no other read waiting.
     let one = one(known, ctx);
-    let mut m = one.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(b) = m.may.get(resource) {
+    let wait = {
+        let mut m = one.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = m.may.get(resource) {
+            return *b;
+        }
+        if m.silent.is_some_and(|t| t.elapsed() < AGAIN) {
+            return true;
+        }
+        m.asking.entry(resource.to_string()).or_default().clone()
+    };
+    let _mine = wait.lock().unwrap_or_else(|e| e.into_inner());
+    // Answered while this one waited for the same question.
+    if let Some(b) = one.lock().unwrap_or_else(|e| e.into_inner()).may.get(resource) {
         return *b;
     }
-    if m.silent.is_some_and(|t| t.elapsed() < AGAIN) {
-        return true;
-    }
-    match said(&k.run(&check_args(ctx, resource))) {
+    let probe = if direct { live::probe_args(ctx, resource).and_then(|a| probed(&k.run(&a))) } else { None };
+    let answer = probe.unwrap_or_else(|| said(&k.run(&check_args(ctx, resource))));
+    let mut m = one.lock().unwrap_or_else(|e| e.into_inner());
+    m.asking.remove(resource);
+    match answer {
         Some(b) => {
             if m.may.is_empty() {
                 m.mark = known.marks.lock().unwrap_or_else(|e| e.into_inner()).get(ctx).cloned().unwrap_or_default();
@@ -140,11 +174,13 @@ pub(super) fn refusal(resource: &str) -> String {
 }
 
 /// Asks what's needed to know where a cluster is read.
-pub(super) fn of(k: &Kubectl, ctx: &str, known: &Known) -> Scope {
+/// Secrets are asked about only for a read of secrets (`secrets`): that question can't go by a path, and no
+/// other page should wait for it.
+pub(super) fn of(k: &Kubectl, ctx: &str, known: &Known, secrets: bool) -> Scope {
     let all = may_list(k, ctx, known, "pods");
     // Whoever may read nothing everywhere isn't asked about secrets.
     if all {
-        Scope { all, secrets: may_list(k, ctx, known, "secrets"), namespaces: true }
+        Scope { all, secrets: !secrets || may_list(k, ctx, known, "secrets"), namespaces: true }
     } else {
         Scope { all, secrets: false, namespaces: may_list(k, ctx, known, "namespaces") }
     }
@@ -153,7 +189,8 @@ pub(super) fn of(k: &Kubectl, ctx: &str, known: &Known) -> Scope {
 /// The scope from answers that are there, without asking.
 fn scope_from(may: &HashMap<String, bool>) -> Option<Scope> {
     let all = *may.get("pods")?;
-    Some(if all { Scope { all, secrets: *may.get("secrets")?, namespaces: true } } else { Scope { all, secrets: false, namespaces: *may.get("namespaces")? } })
+    // Secrets not asked about yet: nothing is held back as far as is known.
+    Some(if all { Scope { all, secrets: may.get("secrets").copied().unwrap_or(true), namespaces: true } } else { Scope { all, secrets: false, namespaces: *may.get("namespaces")? } })
 }
 
 /// In words, what these answers say the account may not read; empty when nothing is held back. Only what Kubedog
@@ -211,7 +248,7 @@ pub(super) fn load(v: &Value) -> Rights {
         let mark = x["of"].as_str().unwrap_or("").to_string();
         let may: HashMap<String, bool> = x["may"].as_object().into_iter().flatten().filter_map(|(k, b)| Some((k.clone(), b.as_bool()?))).collect();
         if !mark.is_empty() && !may.is_empty() {
-            clusters.insert(ctx.clone(), Arc::new(Mutex::new(Asked { may, mark, silent: None })));
+            clusters.insert(ctx.clone(), Arc::new(Mutex::new(Asked { may, mark, silent: None, asking: Default::default() })));
         }
     }
     Rights { clusters: Mutex::new(clusters), marks: Default::default(), changed: Default::default() }
@@ -233,7 +270,7 @@ impl Reach {
         if let Some(l) = &self.set {
             return Some(l.clone());
         }
-        limit_for(of(k, ctx, &self.known), secrets, &self.own)
+        limit_for(of(k, ctx, &self.known, secrets), secrets, &self.own)
     }
 
     /// kubectl's answers to one read, made where this cluster is read: one answer for the whole cluster, or one per
@@ -279,7 +316,7 @@ impl Reach {
     /// Whether the namespaces themselves may be listed. With namespaces listed in the settings and no * among them
     /// it isn't asked: the names are known.
     pub(super) fn may_list_namespaces(&self, k: &Kubectl, ctx: &str) -> bool {
-        of(k, ctx, &self.known).namespaces
+        of(k, ctx, &self.known, false).namespaces
     }
 }
 
@@ -407,6 +444,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_right_is_asked_by_the_smallest_read() {
+        let raw = |p: &str| vec!["--context".to_string(), "shop".into(), "get".into(), "--raw".into(), p.into(), "--request-timeout=15s".into()];
+        assert_eq!(live::probe_args("shop", "pods"), Some(raw("/api/v1/pods?limit=1")));
+        assert_eq!(live::probe_args("shop", "pods@web"), Some(raw("/api/v1/namespaces/web/pods?limit=1")));
+        assert_eq!(live::probe_args("shop", "nodes"), Some(raw("/api/v1/nodes?limit=1")));
+        assert_eq!(live::probe_args("shop", "deployments.apps"), Some(raw("/apis/apps/v1/deployments?limit=1")));
+        // A read of secrets would bring a value: that question stays kubectl's. So do kinds without a path.
+        assert_eq!(live::probe_args("shop", "secrets"), None);
+        assert_eq!(live::probe_args("shop", "secrets@web"), None);
+        assert_eq!(live::probe_args("shop", "nodes.metrics.k8s.io"), Some(raw("/apis/metrics.k8s.io/v1beta1/nodes?limit=1")));
+        assert_eq!(live::probe_args("shop", "routes.route.openshift.io"), None);
+        assert_eq!(live::probe_args("shop", "pods@Not a name"), None);
+        assert_eq!(probed(&Ok("{}".into())), Some(Some(true)));
+        assert_eq!(probed(&Err("Error from server (Forbidden): pods is forbidden: User \"dev\" cannot list resource \"pods\" in API group \"\" at the cluster scope".into())), Some(Some(false)));
+        // Not the cluster's plain refusal: not known, and never a no.
+        assert_eq!(probed(&Err("Unable to connect to the server: dial tcp 192.0.2.1:6443: i/o timeout".into())), Some(None));
+        assert_eq!(probed(&Err("error: You must be logged in to the server (Unauthorized)".into())), Some(None));
+        assert_eq!(probed(&Err("Forbidden".into())), Some(None));
+        // The path isn't known there: kubectl is asked the question as before.
+        assert_eq!(probed(&Err("Error from server (NotFound): the server could not find the requested resource".into())), None);
+    }
+
+    /// The first rows of Pods come without one call by name: every such call makes kubectl first ask the cluster
+    /// for all it offers, which takes seconds through some proxies. Here a call by name leaves a mark and fails.
+    #[cfg(unix)]
+    #[test]
+    fn pods_are_read_without_a_call_by_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let list = r#"{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"5"},"items":[{"metadata":{"name":"web-1","namespace":"shop"}}]}"#;
+        let no = r#"Error from server (Forbidden): pods is forbidden: User \"dev\" cannot list resource \"pods\" in API group \"\" at the cluster scope"#;
+        for limited in [false, true] {
+            let p = std::env::temp_dir().join(format!("kubedog-direct-{}-{limited}", std::process::id()));
+            let mark = p.with_extension("named");
+            let _ = std::fs::remove_file(&mark);
+            let refused = if limited { format!("*'--raw /api/v1/pods'*|*'--raw /api/v1/namespaces?'*) echo \"{no}\" >&2; exit 1;;") } else { String::new() };
+            std::fs::write(&p, format!("#!/bin/sh\ncase \"$*\" in {refused} *--raw*) echo '{list}';; *) echo \"$*\" >> '{}'; exit 1;; esac\n", mark.display())).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let k = Kubectl { bin: Some(p.clone()), kubeconfig: None, helm: None, cnpg: None, wsl: None };
+            let known: Known = Default::default();
+            assert_eq!(may_list_how(&k, "shop", &known, "pods", true), !limited);
+            let items = if limited {
+                assert!(!may_list_how(&k, "shop", &known, "namespaces", true));
+                assert_eq!(limit_for(scope_from(&one(&known, "shop").lock().unwrap().may).unwrap(), false, "shop"), Some(vec!["shop".to_string()]));
+                get_in_namespaces_how(&k, "shop", Kind::Pods, &["shop".to_string()], true).unwrap().0
+            } else {
+                assert_eq!(scope_from(&one(&known, "shop").lock().unwrap().may).map(|s| (s.all, s.secrets)), Some((true, true)));
+                live::read_direct(&k, "shop", Kind::Pods, None, true).unwrap().unwrap()
+            };
+            assert_eq!(items[0]["metadata"]["name"], "web-1");
+            let named = std::fs::read_to_string(&mark).unwrap_or_default();
+            assert_eq!(named, "", "asked by name");
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
+    /// A question kubectl is slow with (here: three seconds) keeps no other question of the cluster waiting.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_question_holds_no_other() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = std::env::temp_dir().join(format!("kubedog-slow-{}", std::process::id()));
+        std::fs::write(&p, "#!/bin/sh\ncase \"$*\" in *--raw*) echo '{}';; *) sleep 3; echo yes;; esac\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let k = Kubectl { bin: Some(p.clone()), kubeconfig: None, helm: None, cnpg: None, wsl: None };
+        let known: Known = Default::default();
+        std::thread::scope(|sc| {
+            let slow = sc.spawn(|| may_list_how(&k, "shop", &known, "routes.route.openshift.io", true));
+            std::thread::sleep(Duration::from_millis(300));
+            let began = Instant::now();
+            assert!(may_list_how(&k, "shop", &known, "pods", true));
+            assert!(began.elapsed() < Duration::from_secs(2), "waited for the slow one");
+            assert!(slow.join().unwrap());
+        });
+        assert_eq!(one(&known, "shop").lock().unwrap().may.len(), 2);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
     fn only_a_plain_no_is_no() {
         assert_eq!(said(&Ok("yes\n".into())), Some(true));
         assert_eq!(said(&Ok("no\n".into())), Some(false));
@@ -446,7 +561,7 @@ mod tests {
         // Another cluster's answers can be put in and read meanwhile, and the window's side never waits.
         knows(&k, "shop", &[("pods", false), ("namespaces", false), ("nodes", false)]);
         assert!(k.clusters.try_lock().is_ok() && dead.try_lock().is_err());
-        assert_eq!(of(&Kubectl::detect(), "shop", &k), Scope { all: false, secrets: false, namespaces: false });
+        assert_eq!(of(&Kubectl::detect(), "shop", &k, true), Scope { all: false, secrets: false, namespaces: false });
         assert!(!may_list(&Kubectl::detect(), "shop", &k, "nodes"));
         // While it's held nothing is written, and it's tried again later.
         assert!(saved(&k).is_none());
@@ -471,7 +586,7 @@ mod tests {
         // Read again at the next start, however much later: nothing is asked for what's there.
         let again: Known = Arc::new(load(&v));
         checked(&again, &[info("shop", "dev")]);
-        assert_eq!(of(&Kubectl::detect(), "shop", &again), Scope { all: true, secrets: false, namespaces: true });
+        assert_eq!(of(&Kubectl::detect(), "shop", &again, true), Scope { all: true, secrets: false, namespaces: true });
         assert!(may_list(&Kubectl::detect(), "shop", &again, "nodes"));
         // A cluster that's no longer in the kubeconfig is dropped, and that is written.
         assert!(!again.clusters.lock().unwrap().contains_key("gone") && again.changed.load(std::sync::atomic::Ordering::Relaxed));
