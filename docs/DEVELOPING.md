@@ -217,6 +217,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_MENU=1` builds the macOS menu bar in a picture too, and prints what was built;
   `KUBEDOG_SHOT_TIMING=1` prints how long a list page takes to lay out per frame
 
+- `KUBEDOG_SHOT_AI=waits-look` (or `waits-yes`) shows the line at the top of the window for a hidden chat that waits for a yes
 - `KUBEDOG_SHOT_AI=1` (or `confirm`, `look`, or `chat` for the chat about a page) shows the AI panel with a made-up answer (on a workload's page, `KUBEDOG_SHOT_PAGE=deploy`, with proposal buttons); nothing is ever asked in a screenshot
 
 The full list is in `maybe_screenshot` in `src/app.rs`.

@@ -941,8 +941,8 @@ pub(super) struct AiState {
     /// What the open page drew, for the AI.
     pub notes: Vec<(Class, String, Option<super::podxray::Go>)>,
     pub n: u64,
-    /// (cluster, backend) that were shown what's sent.
-    pub shown: HashSet<(String, String)>,
+    /// (cluster, backend) that were shown what's sent, with the kinds of things the yes was for.
+    pub shown: HashMap<(String, String), super::aichat::Mark>,
     pub key_draft: HashMap<String, String>,
     pub key_word: HashMap<String, String>,
     /// The keychain name each provider's key row was last drawn for: when its address changes, that key goes.

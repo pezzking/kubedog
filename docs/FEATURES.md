@@ -225,6 +225,8 @@ The short version is in the [README](../README.md). This is the whole list.
     events, logs, usage); Kubedog checks it, runs kubectl and gives the result back as facts. No secrets, no
     commands in pods, no changes, only the conversation's clusters, and the same filter and routing.
     Suggested changes are text; Kubedog never applies them.
+    When it asks for a yes while the chat is hidden, the question is at the top of the window on every page,
+    with Read it and No (the same yes as in the chat).
   - **Proposed changes as buttons** (when "may suggest changes" is on): the AI may end an answer by proposing to
     restart or to scale a workload that one of its facts is about. Under the last answer that shows as a button
     ("Restart deployment web…", "Scale deployment web to 3…"). A click only opens the same question as the
@@ -245,7 +247,11 @@ The short version is in the [README](../README.md). This is the whole list.
   - *Settings > AI* decides what may be sent where (facts, log lines, values; this computer, your server,
     cloud; every AI carries the marker of its place), stand-ins for names, and per cluster which AI or never. Before the first
     question about a
-    cluster goes to a cloud, you see what will be sent. Ollama's cloud models count as cloud.
+    cluster goes to a cloud, you see what will be sent, and nothing goes until you say yes. That yes holds for the
+    kinds of things you saw (state only, log lines, values, real names instead of stand-ins): when a later
+    question would send a kind that wasn't in it, you're asked again, and told what's new. It's kept until
+    Kubedog closes. With the chat hidden, a line at the top of the window says it waits; the yes is given
+    where the text is shown. Ollama's cloud models count as cloud.
   - What looks like a secret is taken out (a filter can miss things); secret values are never read for it.
   - Characters nobody sees are taken out too: zero-width ones, marks that turn the direction of text, and "tag"
     letters, with which a log line or a name could carry orders for the AI that you can't read. "What will be

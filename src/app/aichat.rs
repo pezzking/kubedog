@@ -57,11 +57,74 @@ pub(super) struct Chat {
     /// Waits for a look around, or for a yes.
     pending: Option<String>,
     confirm: bool,
+    /// What goes with the next question, by kind, and what of it is new since the last yes.
+    mark: Mark,
+    news: String,
     run: Option<Running>,
     err: Option<String>,
     input: String,
     see: bool,
     list: bool,
+}
+
+/// The kinds of things in what's sent: never the things themselves. A yes is kept as one of these.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(super) struct Mark {
+    pub logs: bool,
+    pub values: bool,
+    /// Real names, not stand-ins.
+    pub names: bool,
+}
+
+impl Mark {
+    /// The kinds among these facts that are let through.
+    fn of(f: &Facts, ids: &[usize], logs: bool, values: bool, real_names: bool) -> Mark {
+        let has = |c: super::aifacts::Class| ids.iter().filter_map(|i| f.list.get(*i)).any(|x| x.class == c);
+        Mark { logs: logs && has(super::aifacts::Class::Log), values: values && has(super::aifacts::Class::Value), names: real_names }
+    }
+
+    pub(super) fn with(self, o: Mark) -> Mark {
+        Mark { logs: self.logs || o.logs, values: self.values || o.values, names: self.names || o.names }
+    }
+
+    /// What `going` has that this yes didn't cover.
+    fn lacks(self, going: Mark) -> Vec<&'static str> {
+        [(going.logs && !self.logs, "log lines"), (going.values && !self.values, "values (such as environment variables)"), (going.names && !self.names, "real names instead of stand-ins")].into_iter().filter(|x| x.0).map(|x| x.1).collect()
+    }
+}
+
+/// Is a yes needed before this goes? Yes when nothing was agreed for this cluster and service, or when a kind of
+/// thing goes that the yes didn't cover. The same kinds, or fewer, go without asking again.
+pub(super) fn needs_yes(agreed: Option<Mark>, going: Mark) -> bool {
+    agreed.map(|a| !a.lacks(going).is_empty()).unwrap_or(true)
+}
+
+/// What a chat whose panel is hidden waits for.
+#[derive(Debug, PartialEq)]
+pub(super) enum Waits<'a> {
+    /// A yes to what will be sent: only given in the panel, where it's shown.
+    Yes,
+    /// A yes or no to look-ups.
+    Look(&'a [Look]),
+}
+
+/// Nothing while the panel is open (it asks there), and never for the agent's own conversation.
+pub(super) fn waits(hidden: bool, alone: bool, confirm: bool, look: Option<&[Look]>) -> Option<Waits<'_>> {
+    if !hidden || alone {
+        None
+    } else if confirm {
+        Some(Waits::Yes)
+    } else {
+        look.map(Waits::Look)
+    }
+}
+
+/// Why it's asked, in words.
+pub(super) fn yes_words(agreed: Option<Mark>, going: Mark) -> String {
+    match agreed {
+        None => "This is what will be sent. It's the first question about this cluster to this service.".into(),
+        Some(a) => format!("This is what will be sent. New since you said yes for this cluster and service: {}.", a.lacks(going).join(", ")),
+    }
 }
 
 /// What went with one question.
@@ -162,7 +225,7 @@ impl Chat {
         }
     }
     fn new(facts: Facts, names: Standins) -> Chat {
-        Chat { base: facts.list.len(), facts, names, to: None, way: None, fresh: None, shown: vec![], sent: vec![], kept: (0, 0), unseen: 0, logs: vec![], page: false, cur: vec![], told: HashSet::new(), next_ids: vec![], next: String::new(), what: String::new(), what_told: String::new(), rounds: 0, ask_look: None, looking: None, steps: vec![], always: false, turn: 0, turn_ids: vec![], alone: false, peek: None, pending: Some(FIRST.into()), confirm: false, run: None, err: None, input: String::new(), see: false, list: false }
+        Chat { base: facts.list.len(), facts, names, to: None, way: None, fresh: None, shown: vec![], sent: vec![], kept: (0, 0), unseen: 0, logs: vec![], page: false, cur: vec![], told: HashSet::new(), next_ids: vec![], next: String::new(), what: String::new(), what_told: String::new(), rounds: 0, ask_look: None, looking: None, steps: vec![], always: false, turn: 0, turn_ids: vec![], alone: false, peek: None, pending: Some(FIRST.into()), confirm: false, mark: Mark::default(), news: String::new(), run: None, err: None, input: String::new(), see: false, list: false }
     }
 
     /// The companion's: no question to the person first.
@@ -336,12 +399,13 @@ impl KubedogApp {
     /// Why a question typed under a page can't go now: the chat in the panel waits for an answer or a yes.
     pub(super) fn ai_here_waits(&self) -> Option<&'static str> {
         let c = self.ai.chat.as_ref().filter(|c| !c.alone)?;
+        let hidden = self.ai.hidden;
         if c.busy() || (c.pending.is_some() && c.err.is_none() && !c.confirm) {
-            Some("Waiting for the answer, in the panel on the right")
+            Some(if hidden { "Waiting for the answer, in the AI chat (the AI button at the top)" } else { "Waiting for the answer, in the panel on the right" })
         } else if c.confirm {
-            Some("First say yes in the panel on the right: it shows what will be sent")
+            Some(if hidden { "First say yes in the AI chat: Show, at the top of the window, opens it with what will be sent" } else { "First say yes in the panel on the right: it shows what will be sent" })
         } else if c.ask_look.is_some() {
-            Some("The AI wants to look something up: say yes or no in the panel on the right")
+            Some(if hidden { "The AI wants to look something up: say yes or no at the top of the window" } else { "The AI wants to look something up: say yes or no in the panel on the right" })
         } else {
             None
         }
@@ -433,9 +497,16 @@ impl KubedogApp {
             c.cur.clear();
         }
         let alone = self.ai.chat.as_ref().map(|c| c.alone).unwrap_or(false);
-        let new = !alone && to.place == Place::Cloud && ctxs.iter().any(|x| !self.ai.shown.contains(&(x.clone(), to.id.to_string())));
+        // What goes is made ready first, so the yes is about that and nothing else.
         self.ai_prepare(&to);
+        let mark = self.ai.chat.as_ref().map(|c| Mark::of(&c.facts, &c.next_ids, self.prefs.ai.may(super::aifacts::Class::Log, to.place), self.prefs.ai.may(super::aifacts::Class::Value, to.place), !p_names(self, &to))).unwrap_or_default();
+        // The cluster whose yes covers least decides.
+        let agreed: Vec<Option<Mark>> = ctxs.iter().map(|x| self.ai.shown.get(&(x.clone(), to.id.to_string())).copied()).collect();
+        let worst = agreed.iter().copied().find(|a| a.is_none()).or(agreed.iter().copied().find(|a| needs_yes(*a, mark))).flatten();
+        let new = !alone && to.place == Place::Cloud && agreed.iter().any(|a| needs_yes(*a, mark));
         if let Some(c) = self.ai.chat.as_mut() {
+            c.mark = mark;
+            c.news = if new { yes_words(worst, mark) } else { String::new() };
             c.err = None;
             c.to = Some(to.clone());
             c.confirm = new;
@@ -512,7 +583,8 @@ impl KubedogApp {
         // (Ollama can be here for one model and a cloud for the next.)
         if to.place == Place::Cloud && !c.alone {
             for x in &c.facts.ctxs {
-                self.ai.shown.insert((x.clone(), to.id.to_string()));
+                let e = self.ai.shown.entry((x.clone(), to.id.to_string())).or_default();
+                *e = e.with(c.mark);
             }
         }
         let b = self.ai_brief(&to);
@@ -693,6 +765,55 @@ impl KubedogApp {
         }
     }
 
+    /// The person's yes or no to the look-ups that wait. The one way, wherever the buttons are drawn.
+    fn ai_may(&mut self, yes: bool) {
+        match (yes, self.ai.chat.as_mut().and_then(|c| c.ask_look.take())) {
+            (true, Some((l, refused))) => self.ai_run_looks(l, refused),
+            (false, Some((l, _))) => {
+                let no: Vec<String> = l.iter().map(|x| format!("{}: the person didn't allow it", x.words())).collect();
+                self.ai_more(&Facts::default(), &no, "Not allowed".into());
+            }
+            _ => {}
+        }
+    }
+
+    /// What the chat waits for while its panel is hidden: shown at the top of the window, on every page.
+    pub(super) fn ai_strip(&mut self, ui: &mut Ui) {
+        let Some(c) = &self.ai.chat else { return };
+        let Some(w) = waits(self.ai.hidden, c.alone, c.confirm, c.ask_look.as_ref().map(|l| l.0.as_slice())) else { return };
+        let several = c.facts.ctxs.len() > 1;
+        let text = match &w {
+            Waits::Yes => "The AI chat waits for you: it shows what will be sent, and sends nothing until you say yes there.".to_string(),
+            Waits::Look(l) => format!("The AI wants Kubedog to read: {}", l.iter().map(|x| format!("{}{}", x.words(), if several { format!(" ({})", ctx_label(&x.ctx)) } else { String::new() })).collect::<Vec<_>>().join("; ")),
+        };
+        let look = matches!(w, Waits::Look(_));
+        let (mut may, mut show) = (None, false);
+        egui::Panel::top("ai-strip").resizable(false).frame(Frame::new().fill(BG_CARD()).inner_margin(Margin::symmetric(22, 8)).stroke(Stroke::new(1.0, BORDER_DEFAULT()))).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("✨").size(z(14.0)).color(PRIMARY_TEXT()));
+                let room = (ui.available_width() - u(if look { 250.0 } else { 90.0 })).max(u(160.0));
+                ui.allocate_ui(egui::vec2(room, 0.0), |ui| ui.add(egui::Label::new(RichText::new(&text).size(z(13.5)).color(TEXT_DEFAULT())).wrap()));
+                if look {
+                    if button(ui, "Read it", true, false) {
+                        may = Some(true);
+                    }
+                    if button(ui, "No", false, false) {
+                        may = Some(false);
+                    }
+                }
+                if button(ui, "Show", !look, false) {
+                    show = true;
+                }
+            });
+        });
+        if let Some(yes) = may {
+            self.ai_may(yes);
+        }
+        if show {
+            self.ai.hidden = false;
+        }
+    }
+
     pub(super) fn ai_panel(&mut self, ui: &mut Ui) {
         let Some(mut c) = self.ai.chat.take() else { return };
         let mut keep = true;
@@ -797,7 +918,7 @@ impl KubedogApp {
         if c.confirm || c.to.is_some() {
             egui::Panel::bottom("ai-foot").resizable(false).frame(Frame::new().fill(BG_DEFAULT()).inner_margin(Margin { left: 0, right: 0, top: 8, bottom: 8 })).show(ui, |ui| {
                 if c.confirm {
-                    said(ui, "This is what will be sent. It's the first question about this cluster to this service.", TEXT_DEFAULT());
+                    said(ui, &c.news.clone(), TEXT_DEFAULT());
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if button(ui, "Send it", true, false) {
@@ -1000,13 +1121,8 @@ impl KubedogApp {
         if keep && !anew {
             self.ai.chat = Some(c);
         }
-        match (may, self.ai.chat.as_mut().and_then(|c| if may.is_some() { c.ask_look.take() } else { None })) {
-            (Some(true), Some((l, refused))) => self.ai_run_looks(l, refused),
-            (Some(false), Some((l, _))) => {
-                let no: Vec<String> = l.iter().map(|x| format!("{}: the person didn't allow it", x.words())).collect();
-                self.ai_more(&Facts::default(), &no, "Not allowed".into());
-            }
-            _ => {}
+        if let Some(yes) = may {
+            self.ai_may(yes);
         }
         if anew {
             self.ai_open();
@@ -1028,6 +1144,22 @@ impl KubedogApp {
         }
     }
 
+    /// For pictures: a hidden chat that waits ("waits-look" for look-ups, "waits-yes" for what will be sent).
+    pub(super) fn ai_canned_waits(&mut self, look: bool) {
+        let ctx = self.contexts.first().map(|c| c.name.clone()).unwrap_or_default();
+        let sel = Selected { ctx: ctx.clone(), kind: Kind::Deployments, ns: "shop".into(), name: "web".into() };
+        let mut c = Chat::made_up(&sel);
+        if look {
+            let one = |tool, kind, name: &str| Look { tool, ctx: ctx.clone(), kind, ns: "shop".into(), name: name.into(), container: String::new(), previous: false, find: String::new() };
+            c.ask_look = Some((vec![one(aitools::Tool::Logs, Kind::Pods, "web-1"), one(aitools::Tool::Events, Kind::Deployments, "web")], vec![]));
+        } else {
+            c.confirm = true;
+            c.news = yes_words(None, Mark::default());
+        }
+        self.ai.chat = Some(c);
+        self.ai.hidden = true;
+    }
+
     /// For pictures: a panel with a made-up answer. Nothing is asked.
     pub(super) fn ai_canned(&mut self, f: Facts) {
         let mut names = Standins::default();
@@ -1043,6 +1175,7 @@ impl KubedogApp {
         let Some(c) = self.ai.chat.as_mut() else { return };
         if std::env::var("KUBEDOG_SHOT_AI").map(|v| v == "confirm").unwrap_or(false) {
             c.confirm = true;
+            c.news = yes_words(None, Mark::default());
             c.see = true;
             return;
         }
@@ -1346,6 +1479,55 @@ mod tests {
         assert!(frame(vec![key(egui::Modifiers::NONE)], &mut text) && text == before);
         text.clear();
         assert!(!frame(vec![key(egui::Modifiers::NONE)], &mut text) && text.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_chat_asks_at_the_top() {
+        let l = vec![Look { tool: aitools::Tool::Events, ctx: "shop".into(), kind: Kind::Pods, ns: "shop".into(), name: "web-1".into(), container: String::new(), previous: false, find: String::new() }];
+        // With the panel open, it asks there and nowhere else.
+        assert_eq!(waits(false, false, true, Some(&l)), None);
+        // The agent's own conversation never asks the person.
+        assert_eq!(waits(true, true, false, Some(&l)), None);
+        assert_eq!(waits(true, false, false, None), None);
+        assert_eq!(waits(true, false, false, Some(&l)), Some(Waits::Look(&l)));
+        // What will be sent is agreed where it's shown: the top only leads there.
+        assert_eq!(waits(true, false, true, Some(&l)), Some(Waits::Yes));
+        // A no from the top goes the same way as one in the panel: the look-ups are gone, nothing was read.
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.prefs.ai.on = true;
+        a.ai_canned_waits(true);
+        assert!(a.ai_here_waits().unwrap().contains("top of the window"));
+        a.ai_may(false);
+        let c = a.ai.chat.as_ref().unwrap();
+        assert!(c.ask_look.is_none() && c.looking.is_none());
+    }
+
+    #[test]
+    fn a_yes_holds_for_what_was_shown() {
+        let state = Mark::default();
+        let logs = Mark { logs: true, ..state };
+        let all = Mark { logs: true, values: true, names: true };
+        // Never agreed: always asked, even for the least.
+        assert!(needs_yes(None, state));
+        // The same kinds, or fewer: not asked again, so a new page with the same kinds of facts doesn't ask.
+        assert!(!needs_yes(Some(state), state) && !needs_yes(Some(logs), state) && !needs_yes(Some(all), logs));
+        // Something of a kind that wasn't in what was shown: asked, and it says which.
+        assert!(needs_yes(Some(state), logs) && needs_yes(Some(logs), all));
+        assert!(yes_words(Some(logs), all).contains("values") && yes_words(Some(logs), all).contains("real names") && !yes_words(Some(logs), all).contains("log lines"));
+        assert!(yes_words(None, all).contains("first question"));
+        // Real names where stand-ins were agreed.
+        assert!(needs_yes(Some(Mark { logs: true, values: true, names: false }), Mark { names: true, ..state }));
+        // A yes grows with what was agreed, and never by itself.
+        assert_eq!(state.with(logs).with(Mark { values: true, ..state }), Mark { logs: true, values: true, names: false });
+        // The mark is made of kinds only: what settings hold back isn't in it.
+        let mut f = Facts::default();
+        f.add(super::super::aifacts::Class::State, "3 of 5 ready", None);
+        f.add(super::super::aifacts::Class::Log, "a log line", None);
+        f.add(super::super::aifacts::Class::Value, "A=b", None);
+        assert_eq!(Mark::of(&f, &[0], true, true, false), state);
+        assert_eq!(Mark::of(&f, &[0, 1, 2], true, false, false), logs);
+        assert_eq!(Mark::of(&f, &[0, 1, 2], false, false, true), Mark { names: true, ..state });
+        assert_eq!(Mark::of(&f, &[0, 2], true, true, true), Mark { logs: false, values: true, names: true });
     }
 
     #[test]

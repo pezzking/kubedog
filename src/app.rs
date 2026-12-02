@@ -8360,6 +8360,14 @@ impl eframe::App for KubedogApp {
         if self.screenshot.is_some() && self.ai.chat.is_none() && std::env::var("KUBEDOG_SHOT_AI").map(|v| v == "chat").unwrap_or(false) {
             self.ai_canned_chat();
         }
+        if self.screenshot.is_some() && self.ai.chat.is_none() {
+            match std::env::var("KUBEDOG_SHOT_AI").as_deref() {
+                Ok("waits-look") => self.ai_canned_waits(true),
+                Ok("waits-yes") => self.ai_canned_waits(false),
+                _ => {}
+            }
+        }
+        self.ai_strip(ui);
         let ai_open = self.ai.chat.is_some() && !self.ai.hidden;
         if ai_open {
             egui::Panel::right("ai-panel")
