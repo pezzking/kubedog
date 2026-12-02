@@ -472,7 +472,20 @@ pub struct Device {
 /// A start address of AWS's sign-in: `https://<name>.awsapps.com/start` and the like. It's only sent to AWS, but
 /// a typed one is still checked for its shape.
 pub fn start_url_ok(u: &str) -> bool {
-    host_of(u).is_some_and(|h| h.ends_with(".awsapps.com") || h.ends_with(".aws.amazon.com") || h.ends_with(".amazonaws.com")) && u.len() <= 300 && u.bytes().all(|b| b.is_ascii_graphic())
+    host_of(u).is_some_and(|h| h.ends_with(".awsapps.com") || h.ends_with(".app.aws") || h.ends_with(".aws.amazon.com") || h.ends_with(".amazonaws.com")) && u.len() <= 300 && u.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// A start address as it's kept and compared: however it was typed (a `/` or `#/` at the end, capitals in the
+/// host), the same sign-in gets the same name in the keychain.
+pub fn start_url_norm(u: &str) -> String {
+    let u = u.trim().trim_end_matches(['/', '#']);
+    match u.strip_prefix("https://").or_else(|| u.strip_prefix("HTTPS://")) {
+        Some(rest) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            format!("https://{}{path}", host.to_lowercase())
+        }
+        None => u.to_string(),
+    }
 }
 
 fn post_json(ask: Ask, url: String, body: Value) -> Result<(u16, Value), String> {
@@ -507,12 +520,16 @@ pub fn sso_poll(ask: Ask, sso_region: &str, start_url: &str, d: &Device, t: i64)
     }
 }
 
+/// What an ended sign-in's error carries, as against a network that's away.
+pub const SIGN_IN_AGAIN: &str = "Sign in again";
+
 /// A sign-in that still holds, renewed without the browser when AWS allows that. Err: the person has to sign in again.
 pub fn sso_fresh(ask: Ask, s: &Sso, t: i64) -> Result<Sso, String> {
     if s.access_until - t > 120 {
         return Ok(s.clone());
     }
-    let ended = "The sign-in with AWS has ended. Sign in again.";
+    let ended = format!("The sign-in with AWS has ended. {SIGN_IN_AGAIN}.");
+    let ended = ended.as_str();
     let Some(refresh) = &s.refresh else { return Err(ended.into()) };
     if !region_ok(&s.sso_region) {
         return Err(ended.into());
@@ -869,11 +886,28 @@ pub fn login_name(login: &str) -> String {
     format!("cloud-{login}")
 }
 
-pub fn keep(name: &str, secret: &str) -> Result<(), String> {
-    keychain(name)?.set_password(secret).map_err(|_| "The system's keychain didn't take the login.".to_string())
+/// Windows' keychain takes about 1,280 letters in one entry, and a sign-in or a key file is longer: what's long
+/// is kept in parts, on every system the same way.
+const PART: usize = 1000;
+const PARTS: &str = "\u{1}parts:";
+
+/// A secret as the entries it's kept in: the first under the name itself, the others under `name.1`, `name.2`…
+pub fn in_parts(secret: &str) -> Vec<String> {
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() <= PART && !secret.starts_with(PARTS) {
+        return vec![secret.to_string()];
+    }
+    let mut out: Vec<String> = chars.chunks(PART).map(|c| c.iter().collect()).collect();
+    out.insert(0, format!("{PARTS}{}", out.len()));
+    out
 }
 
-pub fn kept(name: &str) -> Result<Option<String>, String> {
+/// How many more entries follow a first one.
+pub fn parts_after(first: &str) -> usize {
+    first.strip_prefix(PARTS).and_then(|n| n.parse().ok()).filter(|n| *n <= 64).unwrap_or(0)
+}
+
+fn one(name: &str) -> Result<Option<String>, String> {
     match keychain(name)?.get_password() {
         Ok(s) => Ok(Some(s)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -881,9 +915,43 @@ pub fn kept(name: &str) -> Result<Option<String>, String> {
     }
 }
 
+pub fn keep(name: &str, secret: &str) -> Result<(), String> {
+    let before = one(name).ok().flatten().map(|f| parts_after(&f)).unwrap_or(0);
+    let parts = in_parts(secret);
+    for (i, p) in parts.iter().enumerate() {
+        let entry = if i == 0 { name.to_string() } else { format!("{name}.{i}") };
+        keychain(&entry)?.set_password(p).map_err(|_| "The system's keychain didn't take the login.".to_string())?;
+    }
+    // What a longer one left behind.
+    for i in parts.len()..=before {
+        if let Ok(e) = keychain(&format!("{name}.{i}")) {
+            let _ = e.delete_credential();
+        }
+    }
+    Ok(())
+}
+
+pub fn kept(name: &str) -> Result<Option<String>, String> {
+    let Some(first) = one(name)? else { return Ok(None) };
+    let n = parts_after(&first);
+    if n == 0 {
+        return Ok(Some(first));
+    }
+    let mut all = String::new();
+    for i in 1..=n {
+        // A part that's gone: as if there were no login.
+        let Some(p) = one(&format!("{name}.{i}"))? else { return Ok(None) };
+        all.push_str(&p);
+    }
+    Ok(Some(all))
+}
+
 pub fn forget(name: &str) {
-    if let Ok(e) = keychain(name) {
-        let _ = e.delete_credential();
+    let n = one(name).ok().flatten().map(|f| parts_after(&f)).unwrap_or(0);
+    for i in 0..=n {
+        if let Ok(e) = keychain(&if i == 0 { name.to_string() } else { format!("{name}.{i}") }) {
+            let _ = e.delete_credential();
+        }
     }
 }
 
@@ -945,15 +1013,27 @@ pub fn profile_keys(w: &World, name: &str, region: &str, depth: u8) -> Result<Ke
 
 /// The keychain id of a browser sign-in: one per start address, so a profile and the dialog share it.
 pub fn sso_login_id(start_url: &str, sso_region: &str) -> String {
-    format!("sso-{}", &sha256(format!("{start_url}|{sso_region}").as_bytes())[..20])
+    format!("sso-{}", &sha256(format!("{}|{}", start_url_norm(start_url), sso_region.trim().to_lowercase()).as_bytes())[..20])
 }
 
 pub fn sso_way_keys(w: &World, login: &str, account: &str, role: &str) -> Result<Keys, String> {
     let name = login_name(login);
     cached_keys(w, &format!("cloud-cache-sso-{}", &sha256(format!("{login}|{account}|{role}").as_bytes())[..24]), &|| {
         let text = (w.kept)(&name)?.ok_or_else(|| ended("there is no sign-in with AWS for this cluster. Sign in from Kubedog (Settings > Clusters)."))?;
-        let s = serde_json::from_str::<Value>(&text).ok().as_ref().and_then(Sso::from_json).ok_or_else(|| ended("the sign-in with AWS can't be read. Sign in again from Kubedog."))?;
-        let fresh = sso_fresh(w.ask, &s, w.now).map_err(|e| ended(&e))?;
+        let read = |text: &str| serde_json::from_str::<Value>(text).ok().as_ref().and_then(Sso::from_json);
+        let s = read(&text).ok_or_else(|| ended("the sign-in with AWS can't be read. Sign in again from Kubedog."))?;
+        let fresh = match sso_fresh(w.ask, &s, w.now) {
+            Ok(f) => f,
+            // Only a sign-in that has ended asks for a new one; a network that's away doesn't.
+            Err(e) if e.contains(SIGN_IN_AGAIN) => {
+                // Several kubectl start at once: another may have renewed it a moment ago.
+                match (w.kept)(&name)?.as_deref().and_then(read).filter(|other| *other != s && other.access_until - w.now > 120) {
+                    Some(other) => other,
+                    None => return Err(ended(&e)),
+                }
+            }
+            Err(e) => return Err(e),
+        };
         if fresh != s {
             let _ = (w.keep)(&name, &fresh.json().to_string());
         }
@@ -1059,6 +1139,29 @@ mod tests {
         assert!(b64_read("not base64!").is_none());
         assert_eq!(enc("a b/c+d=e~f"), "a%20b%2Fc%2Bd%3De~f");
         assert_eq!(hex(&[0, 255, 16]), "00ff10");
+    }
+
+    #[test]
+    fn long_secrets_are_kept_in_parts() {
+        assert_eq!(in_parts("short"), ["short"]);
+        let long: String = "é".repeat(2500);
+        let parts = in_parts(&long);
+        assert_eq!((parts.len(), parts_after(&parts[0])), (4, 3));
+        // Each fits Windows' keychain (2,560 bytes, two per letter).
+        assert!(parts.iter().all(|p| p.encode_utf16().count() * 2 <= 2560));
+        assert_eq!(parts[1..].concat(), long);
+        assert_eq!(parts_after("short"), 0);
+        assert_eq!(parts_after(&format!("{PARTS}9999")), 0);
+    }
+
+    #[test]
+    fn a_start_address_however_typed() {
+        for typed in ["https://example.awsapps.com/start", " https://Example.awsapps.com/start/ ", "https://example.awsapps.com/start#/", "https://example.awsapps.com/start/#"] {
+            assert_eq!(start_url_norm(typed), "https://example.awsapps.com/start", "{typed}");
+            assert_eq!(sso_login_id(typed, "EU-central-1 "), sso_login_id("https://example.awsapps.com/start", "eu-central-1"));
+        }
+        assert!(start_url_ok("https://ssoins-0123456789abcdef.portal.eu-central-1.app.aws"));
+        assert_ne!(sso_login_id("https://example.awsapps.com/start", "eu-central-1"), sso_login_id("https://other.awsapps.com/start", "eu-central-1"));
     }
 
     #[test]
@@ -1294,6 +1397,24 @@ mod tests {
         assert_eq!(Entry::from_json(&odd), None);
     }
 
+    /// The note a service account signs, checked by another program. By hand, with a key made for the try:
+    /// `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out key.pem`, then
+    /// `KUBEDOG_TEST_KEY=key.pem KUBEDOG_TEST_OUT=dir cargo test a_note_signed -- --ignored`, then
+    /// `openssl dgst -sha256 -verify <(openssl pkey -in key.pem -pubout) -signature dir/sig dir/text`.
+    #[test]
+    #[ignore]
+    fn a_note_signed_for_real() {
+        let pem = std::fs::read_to_string(std::env::var("KUBEDOG_TEST_KEY").expect("KUBEDOG_TEST_KEY")).unwrap();
+        let jwt = google_jwt("reader@example-project.iam.gserviceaccount.com", &pem, 1440938160).unwrap();
+        let parts: Vec<&str> = jwt.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let claims: Value = serde_json::from_slice(&b64_read(parts[1]).unwrap()).unwrap();
+        assert_eq!((claims["aud"].as_str(), claims["exp"].as_i64()), (Some("https://oauth2.googleapis.com/token"), Some(1440941760)));
+        let out = std::path::PathBuf::from(std::env::var("KUBEDOG_TEST_OUT").expect("KUBEDOG_TEST_OUT"));
+        std::fs::write(out.join("text"), format!("{}.{}", parts[0], parts[1])).unwrap();
+        std::fs::write(out.join("sig"), b64_read(parts[2]).unwrap()).unwrap();
+    }
+
     /// A keychain in memory.
     fn world<'a>(ask: Ask<'a>, store: &'a RefCell<HashMap<String, String>>, kept: &'a dyn Fn(&str) -> Result<Option<String>, String>, keep: &'a dyn Fn(&str, &str) -> Result<(), String>, home: &std::path::Path, now: i64) -> World<'a> {
         let _ = store;
@@ -1345,6 +1466,17 @@ mod tests {
         assert_eq!(token(&w, &g).unwrap(), ("ya29.made-up".to_string(), now + 3540));
         token(&w, &g).unwrap();
         assert_eq!(cloud.asked.borrow().len(), before + 1);
+        // A browser sign-in that can't be renewed because the network is away isn't "log in again"…
+        let old = Sso { sso_region: "eu-central-1".into(), start_url: "https://example.awsapps.com/start".into(), client_id: "c".into(), client_secret: "s".into(), access: "a".into(), access_until: now - 10, refresh: Some("r".into()) };
+        keep(&login_name("sso-abc"), &old.json().to_string()).unwrap();
+        let sso = Way::AwsSso { login: "sso-abc".into(), account: "123456789012".into(), role: "Viewer".into(), region: "eu-west-1".into(), cluster: "shop".into() };
+        let e = token(&w, &sso).unwrap_err();
+        assert!(!e.starts_with(ENDED), "{e}");
+        // …one that AWS won't renew is.
+        let gone = Cloud::new(vec![("https://oidc.eu-central-1.amazonaws.com/token", 400, json!({ "error": "invalid_grant" }).to_string())]);
+        let ask_gone = |r: &Req| gone.ask(r);
+        let w_gone = world(&ask_gone, &store, &kept, &keep, &home, now);
+        assert!(token(&w_gone, &sso).unwrap_err().starts_with(ENDED));
         // gcloud's saved login isn't there.
         assert!(token(&w, &Way::GoogleSaved).unwrap_err().starts_with(ENDED));
         let _ = std::fs::remove_dir_all(&home);

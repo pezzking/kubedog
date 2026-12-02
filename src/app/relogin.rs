@@ -247,9 +247,9 @@ impl KubedogApp {
             .iter()
             .map(|ctx| {
                 let what = match self.contexts.iter().find(|c| c.name == *ctx) {
+                    Some(c) if self.cloud_cluster(&c.name) => Offer::Cloud,
                     // For a picture: a made-up login by oc.
                     Some(_) if self.screenshot.is_some() => offer(&ContextInfo { name: ctx.clone(), cluster: "api-shop-example-com:6443".into(), user: "dev/api-shop-example-com:6443".into(), namespace: String::new(), server: "https://api.shop.example.com:6443".into(), source: String::new() }, false, has_oc),
-                    Some(c) if self.cloud_cluster(&c.name) => Offer::Cloud,
                     Some(c) => offer(c, self.kubectl.wsl.is_some(), has_oc),
                     None => Offer::Unknown,
                 };
@@ -309,7 +309,7 @@ impl KubedogApp {
                 say(ui, "Kubedog works through your Linux in WSL: run the line there, then press Refresh.");
             }
             if has(|o| matches!(o, Offer::Cloud)) {
-                say(ui, "Sign in again opens Settings > Clusters, where the cloud's sign-in is (Add from AWS or Add from Google Cloud); the cluster itself stays as it is. Then press Refresh.");
+                say(ui, "Sign in again opens Settings > Clusters. A cluster added with AWS's browser sign-in has Sign in again there; for the others, check the profile, the keys or gcloud's saved login the cluster uses. Then press Refresh.");
             }
             if has(|o| matches!(o, Offer::Unknown)) {
                 say(ui, "Where there's no button: log in the way you usually do for that cluster, then press Refresh.");
@@ -344,6 +344,8 @@ mod tests {
 
     #[test]
     fn a_login_that_ended() {
+        // What Kubedog's own login helper says for a cloud cluster, as kubectl passes it on.
+        assert!(logged_out(&format!("kubedog: {}: the sign-in with AWS has ended. Sign in again.\nUnable to connect to the server: getting credentials: exec: executable kubedog failed with exit code 1", crate::cloudauth::ENDED)));
         assert!(logged_out("error: You must be logged in to the server (Unauthorized)"));
         assert!(logged_out("error: the server has asked for the client to provide credentials"));
         assert!(logged_out("error: Unauthorized"));

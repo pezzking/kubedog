@@ -108,6 +108,8 @@ pub(super) struct Cloud {
     google_found: Option<Vec<Found>>,
     /// "place/name" of what's ticked.
     picks: HashSet<String>,
+    /// Logins put in the keychain while this card was open: those no cluster ends up using are taken out again.
+    made: Vec<String>,
 }
 
 /// The regions typed, as AWS writes them; what isn't one is named.
@@ -260,6 +262,38 @@ impl KubedogApp {
         }
     }
 
+    /// Takes the logins made here that no cluster uses out of the keychain again.
+    fn cloud_tidy(&mut self) {
+        if self.screenshot.is_some() || self.demo || self.cloud.busy.is_some() {
+            return;
+        }
+        for login in std::mem::take(&mut self.cloud.made) {
+            if !self.prefs.cloud.iter().any(|e| e.way.login() == Some(login.as_str())) {
+                cloudauth::forget(&cloudauth::login_name(&login));
+            }
+        }
+    }
+
+    /// Signs in again for a cluster added through the browser sign-in: the address and region come from the login
+    /// that was kept, so nothing has to be typed again.
+    fn cloud_again(&mut self, way: &Way) {
+        let Way::AwsSso { login, account, role, .. } = way else { return };
+        if self.screenshot.is_some() || self.cloud_closed().is_some() {
+            return;
+        }
+        let kept = cloudauth::kept(&cloudauth::login_name(login)).ok().flatten().and_then(|t| serde_json::from_str::<Value>(&t).ok()).as_ref().and_then(cloudauth::Sso::from_json);
+        self.cloud.open = Some(Which::Aws);
+        self.cloud.how = AwsHow::Browser;
+        (self.cloud.account, self.cloud.role) = (account.clone(), role.clone());
+        match kept {
+            Some(s) => {
+                (self.cloud.start_url, self.cloud.sso_region) = (s.start_url, s.sso_region);
+                self.cloud_sign_in();
+            }
+            None => self.cloud.error = Some("The sign-in isn't in the keychain any more: type its address and region, and sign in.".into()),
+        }
+    }
+
     /// Whether a cluster is one Kubedog signs in to itself.
     pub(super) fn cloud_cluster(&self, ctx: &str) -> bool {
         self.prefs.cloud.iter().any(|e| e.context == ctx)
@@ -299,6 +333,7 @@ impl KubedogApp {
                     self.cloud.poll_at = Some(Instant::now() + Duration::from_secs(wait));
                 }
                 Event::Signed(Ok(Some((login, accounts)))) => {
+                    self.cloud.made.push(login.clone());
                     self.cloud.device = None;
                     self.cloud.poll_at = None;
                     self.cloud.sso_login = Some(login);
@@ -321,6 +356,9 @@ impl KubedogApp {
                     self.cloud.aws_found = found;
                 }
                 Event::GoogleReady(Ok((login, project, projects))) => {
+                    if let Login::GoogleKey(id) = &login {
+                        self.cloud.made.push(id.clone());
+                    }
                     self.cloud.google = Some(login);
                     if self.cloud.project.is_empty() {
                         self.cloud.project = if project.is_empty() { projects.first().map(|p| p.0.clone()).unwrap_or_default() } else { project };
@@ -338,6 +376,7 @@ impl KubedogApp {
                         self.prefs.cloud.push(e);
                     }
                     self.cloud.picks.clear();
+                    self.cloud_tidy();
                     self.cloud_write();
                     self.save();
                     self.load_contexts_from_files();
@@ -405,6 +444,9 @@ impl KubedogApp {
         };
         // Typed keys go to the keychain now and out of the boxes.
         let typed = matches!(login, Login::Keys(_)).then(|| (self.cloud.key_id.trim().to_string(), std::mem::take(&mut self.cloud.key_secret)));
+        if let Login::Keys(l) = &login {
+            self.cloud.made.push(l.clone());
+        }
         self.cloud.listed_with = Some(login.clone());
         self.cloud.aws_found.clear();
         self.cloud_do("Asking AWS for your clusters…", move || {
@@ -494,7 +536,7 @@ impl KubedogApp {
     }
 
     fn cloud_sign_in(&mut self) {
-        let (region, url) = (self.cloud.sso_region.trim().to_lowercase(), self.cloud.start_url.trim().to_string());
+        let (region, url) = (self.cloud.sso_region.trim().to_lowercase(), cloudauth::start_url_norm(&self.cloud.start_url));
         if !cloudauth::region_ok(&region) || !cloudauth::start_url_ok(&url) {
             self.cloud.error = Some("Type the sign-in's address (like https://example.awsapps.com/start) and its region (like eu-west-1).".into());
             return;
@@ -517,7 +559,7 @@ impl KubedogApp {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
             return;
         }
-        let (region, url) = (self.cloud.sso_region.trim().to_lowercase(), self.cloud.start_url.trim().to_string());
+        let (region, url) = (self.cloud.sso_region.trim().to_lowercase(), cloudauth::start_url_norm(&self.cloud.start_url));
         self.cloud.poll_at = None;
         self.cloud_do("Waiting for the sign-in in your browser…", move || {
             let signed = || -> Result<Option<(String, Vec<(String, String)>)>, String> {
@@ -540,6 +582,7 @@ impl KubedogApp {
         self.cloud_poll(ui);
         let closed = self.cloud_closed();
         let mut remove: Option<String> = None;
+        let (mut again, mut tidy) = (None::<Way>, false);
         card(ui, |ui| {
             ui.label(RichText::new("Clusters on AWS and Google Cloud").size(z(15.0)).strong().color(TEXT_DEFAULT()));
             ui.add(egui::Label::new(RichText::new("Sign in, see your EKS and GKE clusters by name and tick the ones you want. Kubedog signs in itself: no aws, gcloud or helper programs are needed. It only lists and reads; logins are kept in the system's keychain.").size(z(12.0)).color(TEXT_SUBTLE())).wrap());
@@ -547,12 +590,15 @@ impl KubedogApp {
             for e in self.prefs.cloud.clone() {
                 ui.horizontal(|ui| {
                     // Room is kept for the × at the end; what doesn't fit is cut, with the whole in a tip.
-                    let room = (ui.available_width() - u(40.0)).max(u(80.0));
+                    let room = (ui.available_width() - if matches!(e.way, Way::AwsSso { .. }) { u(150.0) } else { u(40.0) }).max(u(80.0));
                     ui.allocate_ui_with_layout(egui::vec2(room, ui.spacing().interact_size.y), Layout::left_to_right(Align::Center), |ui| {
                         ui.add(egui::Label::new(RichText::new(format!("{}  ", e.context)).monospace().size(z(12.0)).color(TEXT_DEFAULT())).truncate()).on_hover_text(&e.context);
                         ui.add(egui::Label::new(RichText::new(way_said(&e.way)).size(z(11.5)).color(TEXT_SUBTLE())).truncate()).on_hover_text(way_said(&e.way));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if matches!(e.way, Way::AwsSso { .. }) && closed.is_none() && ui.small_button("Sign in again").on_hover_text("Opens AWS's sign-in page for this cluster's login. Its address and region are remembered.").clicked() {
+                            again = Some(e.way.clone());
+                        }
                         if ui.add(egui::Button::new(RichText::new("×").size(z(15.0)).color(TEXT_SUBTLE())).frame(false)).on_hover_text("Take this cluster out of Kubedog. Nothing changes in the cloud; its login leaves the keychain when no other cluster uses it.").clicked() {
                             remove = Some(e.context.clone());
                         }
@@ -568,6 +614,7 @@ impl KubedogApp {
                 for (which, label) in [(Which::Aws, "Add from AWS"), (Which::Google, "Add from Google Cloud")] {
                     if button(ui, label, self.cloud.open == Some(which), false) {
                         self.cloud.open = if self.cloud.open == Some(which) { None } else { Some(which) };
+                        tidy = true;
                         self.cloud.error = None;
                         self.cloud.picks.clear();
                     }
@@ -592,6 +639,12 @@ impl KubedogApp {
         });
         if let Some(c) = remove {
             self.cloud_remove(&c);
+        }
+        if tidy {
+            self.cloud_tidy();
+        }
+        if let Some(way) = again {
+            self.cloud_again(&way);
         }
     }
 

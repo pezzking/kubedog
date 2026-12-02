@@ -312,7 +312,8 @@ impl KubedogApp {
             let n = names.len();
             for (i, name) in names.iter().enumerate() {
                 let info = self.contexts.iter().find(|c| &c.name == name).cloned();
-                ui.horizontal(|ui| {
+                // Wrapped, so a small window shows the name box and the colours below instead of cutting them off.
+                ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         if ui.add_enabled(i > 0, egui::Button::new(RichText::new("▲").size(z(9.0))).frame(false)).on_hover_text("Move up").clicked() {
@@ -325,7 +326,7 @@ impl KubedogApp {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
                     ctx_mark(ui.painter(), r, name);
                     ui.vertical(|ui| {
-                        ui.set_width(320.0);
+                        ui.set_width(320.0f32.min(ui.available_width() - 8.0).max(120.0));
                         ui.add(egui::Label::new(RichText::new(name).size(z(13.5)).color(TEXT_DEFAULT())).truncate());
                         let host = info.as_ref().map(|c| c.server.trim_start_matches("https://").to_string()).unwrap_or_default();
                         ui.add(egui::Label::new(RichText::new(host).size(z(11.5)).color(TEXT_SUBTLE())).truncate());
