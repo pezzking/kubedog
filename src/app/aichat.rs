@@ -779,6 +779,10 @@ impl KubedogApp {
 
     /// What the chat waits for while its panel is hidden: shown at the top of the window, on every page.
     pub(super) fn ai_strip(&mut self, ui: &mut Ui) {
+        // (AI switched off meanwhile: nothing is offered, as nothing can be read or sent for it.)
+        if !self.prefs.ai.on {
+            return;
+        }
         let Some(c) = &self.ai.chat else { return };
         let Some(w) = waits(self.ai.hidden, c.alone, c.confirm, c.ask_look.as_ref().map(|l| l.0.as_slice())) else { return };
         let several = c.facts.ctxs.len() > 1;
@@ -1481,6 +1485,44 @@ mod tests {
         assert!(frame(vec![key(egui::Modifiers::NONE)], &mut text) && text == before);
         text.clear();
         assert!(!frame(vec![key(egui::Modifiers::NONE)], &mut text) && text.is_empty());
+    }
+
+    #[test]
+    fn a_yes_is_asked_again_for_a_new_kind() {
+        // A picture: nothing can be sent, whatever happens here.
+        let chat = || {
+            let mut f = Facts { title: "web".into(), ctxs: vec!["shop".into()], list: vec![] };
+            f.add(super::super::aifacts::Class::State, "0 of 3 ready", None);
+            f.add(super::super::aifacts::Class::Log, "error: out of memory", None);
+            Chat::new(f, Standins::default())
+        };
+        let app = |agreed: Option<Mark>| {
+            let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+            a.prefs.ai.on = true;
+            a.prefs.ai.choice = "claude".into();
+            a.prefs.ai.logs[Place::Cloud as usize] = true;
+            a.ai.seen = Some(super::super::ai::made_up());
+            if let Some(m) = agreed {
+                a.ai.shown.insert(("shop".into(), "claude".into()), m);
+            }
+            a.ai.chat = Some(chat());
+            a.ai_go_on();
+            a
+        };
+        // Never agreed: asked, as the first question.
+        let a = app(None);
+        let c = a.ai.chat.as_ref().unwrap();
+        assert!(c.confirm && c.news.contains("first question"));
+        // A yes that was for state only, and now a log line is due: asked again, and it says what's new.
+        let a = app(Some(Mark::default()));
+        let c = a.ai.chat.as_ref().unwrap();
+        assert!(c.confirm && c.news.contains("log lines"), "{}", c.news);
+        assert_eq!(c.mark, Mark { logs: true, values: false, names: !a.prefs.ai.names[Place::Cloud as usize] });
+        // The yes isn't widened by being asked: only "Send it" does that.
+        assert_eq!(a.ai.shown[&("shop".to_string(), "claude".to_string())], Mark::default());
+        // A yes that covered all of it: not asked again.
+        let a = app(Some(Mark { logs: true, values: true, names: true }));
+        assert!(!a.ai.chat.as_ref().unwrap().confirm);
     }
 
     #[test]

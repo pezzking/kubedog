@@ -1182,7 +1182,7 @@ impl KubedogApp {
         });
         if p.on {
             // For pictures: made up, nothing is looked at.
-            if self.screenshot.is_some() && self.ai.seen.is_none() && std::env::var("KUBEDOG_SHOT_AI").is_ok() {
+            if self.screenshot.is_some() && self.ai.seen.is_none() && (std::env::var("KUBEDOG_SHOT_AI").is_ok() || std::env::var("KUBEDOG_SHOT_AI_OPEN").is_ok()) {
                 self.ai.seen = Some(made_up());
             }
             self.ai_look(false);
@@ -1448,7 +1448,7 @@ impl KubedogApp {
             let seen = self.ai.seen.clone().unwrap_or_default();
             if let Ok(t) = route(&as_if, &seen, &[], Work::Chat) {
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if self.ai.test.is_some() {
                         ui.spinner();
                     } else if button(ui, &format!("Try {} with a made-up question", label(id)), false, false) {
@@ -1715,7 +1715,7 @@ impl KubedogApp {
             }).collect();
             ui.painter().set(back, egui::Shape::Vec(shapes));
             ui.add_space(8.0);
-            work::said(ui, "What looks like a secret is taken out first. Before the first question about a cluster goes to a cloud, you see what will be sent; not for what the Ai-health-agent (5) sends when you let it, nor for later look-ups (4).", TEXT_SUBTLE());
+            work::said(ui, "What looks like a secret is taken out first. Before the first question about a cluster goes to a cloud, you see what will be sent, and again when a later one would send a kind of thing that wasn't in it (log lines, values, real names); not for what the Ai-health-agent (5) sends when you let it, nor for later look-ups (4).", TEXT_SUBTLE());
         });
     }
 
@@ -1724,12 +1724,21 @@ impl KubedogApp {
         let l = self.ai.seen.as_ref().map(|s| ways(p, s, &names)).unwrap_or_default();
         card(ui, |ui| {
             pg::panel(ui, "3. Per cluster", "the same as in 1 unless you choose otherwise");
-            egui::Grid::new("ai-clusters").num_columns(4).spacing(egui::vec2(u(16.0), u(8.0))).show(ui, |ui| {
+            {
+                // A row per cluster that goes on a next line where the window is narrow.
+                let whole = ui.available_width();
+                let name_w = u(150.0).min(whole * 0.4);
+                let h = ui.spacing().interact_size.y;
+                let narrow = whole < u(700.0);
                 for c in names {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = u(12.0);
+                    ui.allocate_ui_with_layout(egui::vec2(name_w, h), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_min_width(name_w);
+                        ui.set_max_width(name_w);
                         let (d, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
                         ui.painter().circle_filled(d.center(), 3.5, context_color(&c));
-                        ui.label(RichText::new(ctx_label(&c)).size(z(14.0)).color(TEXT_DEFAULT())).on_hover_text(&c);
+                        ui.add(egui::Label::new(RichText::new(ctx_label(&c)).size(z(14.0)).color(TEXT_DEFAULT())).truncate()).on_hover_text(&c);
                     });
                     let now = p.clusters.get(&c).cloned().unwrap_or_default();
                     let mut pick = now.clone();
@@ -1744,12 +1753,17 @@ impl KubedogApp {
                             ui.selectable_value(&mut pick, b.0.into(), b.1);
                         }
                     });
+                    // Where there's little room, the rest goes on a line of its own, under the choice.
+                    if narrow {
+                        ui.end_row();
+                        ui.add_space(u(14.0));
+                    }
                     // The model, where the cluster has an AI of its own that takes one.
                     if !matches!(now.as_str(), "" | "never" | "command") {
                         let was = p.cluster_models.get(&c).cloned().unwrap_or_default();
                         let mut m = was.clone();
                         let known = self.ai_models(&now);
-                        ui.horizontal(|ui| {
+                        {
                         ui.label(RichText::new("model").size(z(12.5)).color(TEXT_SUBTLE()));
                         if known.is_empty() {
                             ui.add_sized(egui::vec2(u(120.0), ui.spacing().interact_size.y), egui::TextEdit::singleline(&mut m).hint_text("as in 1")).on_hover_text("The model for questions about this cluster. Empty: the one chosen in 1.");
@@ -1762,7 +1776,7 @@ impl KubedogApp {
                                 }
                             });
                         }
-                        });
+                        }
                         let m = m.trim().to_string();
                         if m != was {
                             if m.is_empty() {
@@ -1771,10 +1785,8 @@ impl KubedogApp {
                                 p.cluster_models.insert(c.clone(), m);
                             }
                         }
-                    } else {
-                        ui.label("");
                     }
-                    ui.horizontal(|ui| match l.iter().find(|x| x.0 == c).map(|x| &x.1) {
+                    match l.iter().find(|x| x.0 == c).map(|x| &x.1) {
                         _ if now == "never" => {
                             ui.label(RichText::new("nothing is ever sent").size(z(12.5)).color(TEXT_SUBTLE()));
                         }
@@ -1783,10 +1795,10 @@ impl KubedogApp {
                             ui.label(RichText::new(label(w.id)).size(z(12.5)).color(TEXT_MUTED()));
                         }
                         Some(Err(e)) => {
-                            ui.label(RichText::new(truncate(e, 90)).size(z(12.5)).color(WARNING()));
+                            ui.add(egui::Label::new(RichText::new(truncate(e, 90)).size(z(12.5)).color(WARNING())).wrap());
                         }
                         None => {}
-                    });
+                    }
                     if pick != now {
                         // Another AI: its model isn't this one's.
                         p.cluster_models.remove(&c);
@@ -1796,9 +1808,10 @@ impl KubedogApp {
                             p.clusters.insert(c.clone(), pick);
                         }
                     }
-                    ui.end_row();
+                    });
+                    ui.add_space(u(4.0));
                 }
-            });
+            }
         });
     }
 

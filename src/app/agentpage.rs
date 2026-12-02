@@ -734,7 +734,10 @@ impl KubedogApp {
         } else {
             "Nothing yet: the AI looks at a new problem once it has stayed for 20 seconds."
         };
+        // An AI's own words for why it couldn't, and model names: values for the AI that reads this page.
+        aipage::class(aifacts::Class::Value);
         let go = ops::table(ui, "Investigations", &work_heading(&tones), &[("When", 1.0), ("Cluster", 1.0), ("About", 1.6), ("State", 2.8), ("Took", 0.8), ("AI", 1.4)], &items, 200, none);
+        aipage::class(aifacts::Class::State);
         said(ui, "Kept while Kubedog is open.", TEXT_PLACEHOLDER());
         go
     }

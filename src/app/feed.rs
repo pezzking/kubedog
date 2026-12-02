@@ -25,7 +25,8 @@ pub(super) enum To {
 /// What is known at one moment. Two of these, one after the other, give the lines.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub(super) struct Snap {
-    /// The clusters that are open. One that wasn't open before gives no lines: what it shows first isn't a change.
+    /// The open clusters that gave at least one answer (or error) to a read. One that hadn't yet gives no lines:
+    /// what a cluster shows first isn't a change.
     pub(super) open: BTreeSet<String>,
     /// The cases that aren't old: id -> (cluster, what it's about with its state, gone).
     pub(super) cases: BTreeMap<u64, (String, String, bool)>,
@@ -45,9 +46,14 @@ pub(super) fn unreachable(e: &str) -> bool {
     !relogin::logged_out(e) && ["unable to connect to the server", "connection refused", "i/o timeout", "no such host", "tls handshake timeout", "network is unreachable", "context deadline exceeded"].iter().any(|w| l.contains(w))
 }
 
-/// Of the answers a cluster gave (when, its error), the newest decides, as for an ended login.
-pub(super) fn newest_unreachable<T: Ord>(answers: impl Iterator<Item = (T, Option<String>)>) -> bool {
-    answers.max_by(|a, b| a.0.cmp(&b.0)).is_some_and(|(_, e)| e.as_deref().is_some_and(unreachable))
+/// Reads older than this say nothing about now.
+pub(super) const RECENT: u64 = 60;
+
+/// Of the last read of each of a cluster's lists (how many seconds ago, its error): it doesn't answer when every
+/// read of the last minute couldn't reach it, and there is one. One slow list among good answers isn't that.
+pub(super) fn none_reached(answers: impl Iterator<Item = (u64, Option<String>)>) -> bool {
+    let recent: Vec<Option<String>> = answers.filter(|a| a.0 <= RECENT).map(|a| a.1).collect();
+    !recent.is_empty() && recent.iter().all(|e| e.as_deref().is_some_and(unreachable))
 }
 
 /// The lines for what changed from `a` to `b`: only changes, so something that stays wrong is said once.
@@ -102,6 +108,8 @@ pub(super) struct Feed {
     pub(super) open: bool,
     looked: Option<Instant>,
     shot: bool,
+    /// Lists that were said to be read instead of followed: said once per cluster and kind, however often it breaks.
+    reading: BTreeSet<(String, String)>,
 }
 
 impl Feed {
@@ -139,14 +147,19 @@ fn draw_bell(p: &egui::Painter, c: egui::Pos2, col: Color32) {
 
 impl KubedogApp {
     fn feed_snap(&self) -> Snap {
-        let mut s = Snap { open: self.active.iter().cloned().collect(), newer: self.update_there(), ..Default::default() };
+        let mut s = Snap { newer: self.update_there(), ..Default::default() };
         for c in self.companion.cases.iter().filter(|c| !c.old) {
             s.cases.insert(c.id, (c.sel.ctx.clone(), format!("{}, {}", companion::about(&c.sel), c.head), c.gone.is_some()));
         }
         s.out = self.logged_out_clusters().into_iter().collect();
+        s.reading = self.feed.reading.clone();
         for c in &self.active {
             let pre = format!("list|{c}|");
-            if newest_unreachable(self.lists.iter().filter(|(k, _)| k.starts_with(&pre)).filter_map(|(_, l)| Some((l.fetched?, l.error.clone())))) {
+            let reads: Vec<(u64, Option<String>)> = self.lists.iter().filter(|(k, _)| k.starts_with(&pre)).filter_map(|(_, l)| Some((l.fetched?.elapsed().as_secs(), l.error.clone()))).collect();
+            if !reads.is_empty() {
+                s.open.insert(c.clone());
+            }
+            if none_reached(reads.into_iter()) {
                 s.silent.insert(c.clone());
             }
         }
@@ -182,6 +195,7 @@ impl KubedogApp {
         }
         self.feed.looked = Some(Instant::now());
         let now = self.feed_snap();
+        self.feed.reading = now.reading.clone();
         if now != self.feed.before {
             let l = changes(&self.feed.before, &now, &|c| ctx_label(c));
             self.feed.add(kube::now_secs(), l);
@@ -324,6 +338,13 @@ mod tests {
         let mut first = Snap { open: set(&["shop"]), out: set(&["shop"]), silent: set(&["shop"]), ..Default::default() };
         first.reading.insert(("shop".into(), "Pods".into()));
         assert!(changes(&Snap::default(), &first, &label).is_empty());
+        // As it goes in the app: opened (nothing read yet, so not in `open`), then its first read fails. No line;
+        // and none while it stays so.
+        let nothing_yet = Snap::default();
+        let failed = Snap { open: set(&["shop"]), silent: set(&["shop"]), ..Default::default() };
+        assert!(changes(&nothing_yet, &failed, &label).is_empty() && changes(&failed, &failed, &label).is_empty());
+        // When it answers after all, that is said.
+        assert_eq!(changes(&failed, &Snap { open: set(&["shop"]), ..Default::default() }, &label)[0].1, "shop answers again");
         // A newer Kubedog known at the start is said, once.
         let v = Snap { newer: Some("9.9.9".into()), ..Default::default() };
         assert_eq!(changes(&Snap::default(), &v, &label)[0].1, "Kubedog 9.9.9 is there");
@@ -357,10 +378,16 @@ mod tests {
         assert!(unreachable("The connection to the server 192.0.2.1:6443 was refused - did you specify the right host or port? connection refused"));
         assert!(!unreachable("Error from server (Forbidden): pods is forbidden: User \"jo\" cannot list resource \"pods\""));
         assert!(!unreachable("error: You must be logged in to the server (Unauthorized)"));
-        // The newest answer decides.
-        assert!(newest_unreachable([(1, None), (2, Some("dial tcp: i/o timeout".to_string()))].into_iter()));
-        assert!(!newest_unreachable([(3, None), (2, Some("dial tcp: i/o timeout".to_string()))].into_iter()));
-        assert!(!newest_unreachable(std::iter::empty::<(i32, Option<String>)>()));
+        let t = || Some("dial tcp: i/o timeout".to_string());
+        // Every read of the last minute failed to reach it: it doesn't answer.
+        assert!(none_reached([(2, t()), (9, t())].into_iter()));
+        // One slow list among good answers isn't that; nor is a refusal.
+        assert!(!none_reached([(2, t()), (9, None)].into_iter()));
+        assert!(!none_reached([(2, t()), (9, Some("pods is forbidden".to_string()))].into_iter()));
+        // A good answer from long ago says nothing about now; without any recent read nothing is known.
+        assert!(none_reached([(2, t()), (RECENT + 1, None)].into_iter()));
+        assert!(!none_reached([(RECENT + 1, t())].into_iter()));
+        assert!(!none_reached(std::iter::empty()));
     }
 
     #[test]
