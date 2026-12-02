@@ -86,6 +86,7 @@ mod oscatalog;
 mod columns;
 use columns::ColAction;
 mod dash;
+mod doctor;
 mod netmap;
 mod storage;
 mod terminal;
@@ -545,6 +546,8 @@ pub struct KubedogApp {
     kept_at: HashMap<String, Instant>,
     /// What "Measure" in Settings found: how long kubectl takes to start and the clusters to answer.
     speed: live::Speed,
+    /// What Settings > Doctor found: Kubedog's own setup, checked.
+    doctor: doctor::Doctor,
     /// The start-up choice ("reconnect") has been acted on.
     startup_done: bool,
     /// "G" was pressed: the next letter goes to a page (see Settings → Shortcuts).
@@ -727,6 +730,7 @@ impl KubedogApp {
             live_off: HashMap::new(),
             kept_at: HashMap::new(),
             speed: live::Speed::default(),
+            doctor: doctor::Doctor::default(),
             startup_done: false,
             chord: None,
             settings_section: "General",
@@ -1584,6 +1588,8 @@ impl KubedogApp {
                 Msg::Text { key, result } => {
                     if key == "speed" {
                         self.on_speed(&result);
+                    } else if key == "doctor" {
+                        self.on_doctor(&result);
                     } else if let Some(ctx) = key.strip_prefix("pvcstats|") {
                         let ctx = ctx.to_string();
                         self.on_claim_stats(&ctx, result);

@@ -95,7 +95,7 @@ fn why(stderr: &str) -> String {
     truncate(line.trim_start_matches("error: "), 220)
 }
 
-fn oc_program(k: &Kubectl) -> Option<std::path::PathBuf> {
+pub(super) fn oc_program(k: &Kubectl) -> Option<std::path::PathBuf> {
     // kubectl may itself be oc, on computers that only have that one.
     kube::find_program("oc").or_else(|| k.bin.clone().filter(|b| b.file_stem().is_some_and(|s| s == "oc")))
 }

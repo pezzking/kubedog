@@ -186,6 +186,11 @@ pub(super) fn restricted(may: &HashMap<String, bool>) -> Vec<String> {
     out
 }
 
+/// What the account may not read in this cluster, as far as it was asked. Nothing is asked here.
+pub(super) fn restricted_in(known: &Known, ctx: &str) -> Vec<String> {
+    known.clusters.try_lock().ok().and_then(|m| m.get(ctx).cloned()).and_then(|one| one.try_lock().ok().map(|a| restricted(&a.may))).unwrap_or_default()
+}
+
 /// The answers as they're written in the settings. None while a cluster is being asked: written the next time.
 pub(super) fn saved(known: &Known) -> Option<Value> {
     let clusters = known.clusters.try_lock().ok()?;

@@ -537,6 +537,14 @@ The short version is in the [README](../README.md). This is the whole list.
     until they're allowed for the session.
   - Every change asks for confirmation first.
 - **Shells:** a built-in terminal docked at the bottom (⌘J), or your terminal app.
+- **Doctor** (Settings > Doctor): a check of what Kubedog needs to work, with what to do next to each thing that
+  isn't right. On this computer: kubectl (where it is, its version, how long it takes to start), helm and `oc`,
+  whether each kubeconfig file opens and how many clusters it gave, the settings file, the system's keychain, and a
+  proxy named in the environment (its host only). For each open cluster: whether it answers and how fast, whether
+  its login has ended, whether kubectl is more than one version from the cluster's, and what your account may not
+  read there (as the cluster said before; nothing new is asked). With AI on, which AI programs were found. What's
+  wrong comes first. It only reads; clusters that aren't open aren't asked; nothing it finds is saved, sent, or
+  given to an AI. It can't say when a login will end.
 - **Dashboards:** cluster and workloads overviews, a Service Map, and storage usage per volume claim.
   - **Loose ends** on the storage usage page: claims that never got a volume (with why, where it's known: the
     storage class doesn't exist, there's no default class, or the class waits for a pod to use the claim), claims
