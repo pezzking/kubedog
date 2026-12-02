@@ -537,6 +537,22 @@ The short version is in the [README](../README.md). This is the whole list.
     until they're allowed for the session.
   - Every change asks for confirmation first.
 - **Shells:** a built-in terminal docked at the bottom (⌘J), or your terminal app.
+- **Clusters on AWS (EKS) and Google Cloud (GKE), without their programs** (Settings > Clusters, and the start
+  page): sign in, see your clusters by name, tick the ones you want. No `aws`, `gcloud` or helper program is needed.
+  - **AWS:** a profile of `~/.aws` (keys, or "act as this role" through another profile; read only, and read again
+    whenever a token is needed), AWS's sign-in in the browser (IAM Identity Center: Kubedog shows a code and opens
+    AWS's page; then you choose the account and the role), or access keys you type. You name the regions to look in.
+  - **Google Cloud:** gcloud's saved login on this computer (read only), or a service account's key file (read
+    once, then kept in the keychain). You choose or type the project. "Sign in with Google" in the browser isn't
+    offered: Google has to approve Kubedog for that first.
+  - **How it works:** the clusters go into a kubeconfig file of Kubedog's own, in which Kubedog itself is kubectl's
+    login helper (`kubedog --cluster-token …`: it prints a token and does nothing else). So the same file works in
+    your terminal. The file holds no secret; logins are in the system's keychain, and leave it when the last
+    cluster that uses them is taken out.
+  - **What it asks:** only AWS's and Google's own addresses, over HTTPS with certificates checked, to sign in, list
+    and describe clusters. Nothing is made or changed in a cloud. Not offered while Air-gapped is on, in the demo,
+    or when Kubedog works through a Linux in WSL. A cluster whose cloud login ended gets **Sign in again**.
+  - Clusters that are already in a kubeconfig file with `aws` or `gcloud` as their helper work as before.
 - **Doctor** (Settings > Doctor): a check of what Kubedog needs to work, with what to do next to each thing that
   isn't right. On this computer: kubectl (where it is, its version, how long it takes to start), helm and `oc`,
   whether each kubeconfig file opens and how many clusters it gave, the settings file, the system's keychain, and a

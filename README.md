@@ -146,6 +146,9 @@ No `kubectl` on the computer? The first page says so and how to install it, and 
 look around in. Optional extras: `helm` for the Helm page, the `kubectl cnpg` plugin for live Postgres state, `curl`
 for Elasticsearch and Pulsar.
 
+Clusters on AWS (EKS) or Google Cloud (GKE)? **Settings > Clusters** signs in and lists them by name: no `aws`,
+`gcloud` or helper program needed.
+
 Something doesn't work? **Settings > Doctor** checks what Kubedog needs (kubectl, the kubeconfig files, the keychain,
 a proxy, whether each open cluster answers and its login still holds) and says what to do about what isn't right.
 

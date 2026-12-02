@@ -394,6 +394,8 @@ impl KubedogApp {
         // Where the clusters come from: the files Kubedog reads, with adding one and pasting a kubeconfig.
         ui.add_space(14.0);
         self.kubeconfig_files_card(ui);
+        ui.add_space(14.0);
+        self.cloud_card(ui);
 
         ui.add_space(14.0);
         ui.horizontal(|ui| {

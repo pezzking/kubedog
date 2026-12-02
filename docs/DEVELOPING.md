@@ -131,6 +131,8 @@ platform-specific.
 | `src/app/netmap.rs` | Service Map, ingress TLS certificate check |
 | `src/app/certs.rs` | Certificates: a small DER/X.509 reader, and how a secret shows them |
 | `src/app/storage.rs` | Storage usage per volume claim (kubelet stats), and the loose ends: claims without a volume, volumes without a claim |
+| `src/cloudauth.rs` | Signing in to AWS and Google Cloud without their programs: AWS's signing, tokens for EKS and GKE, profiles, the browser sign-in, the clusters' list, the kubeconfig file Kubedog writes, and `kubedog --cluster-token` (what kubectl starts for a token). No drawing; every request through `Ask`, only to the clouds' own hosts (`host_ok`) |
+| `src/app/cloud.rs` | Settings > Clusters > Clusters on AWS and Google Cloud: the card, its threads, the settings' list of cloud clusters |
 | `src/app/doctor.rs` | Settings > Doctor: the check of Kubedog's own setup (`Facts` in, `checks` out; nothing of it is a fact for an AI) |
 | `src/app/terminal.rs` | Built-in terminal (portable-pty + vt100) and external terminal apps |
 | `src/kube.rs` | Running `kubectl`/`helm` in the background, kubeconfig lookup, time helpers |
@@ -167,7 +169,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_LIVE=1` reads lists the way the app does outside pictures (`get --raw`, then a watch: the stand-in
   kubectl has to answer those; `KUBEDOG_SHOT_LIVE_SECS=2` makes a watch last that many seconds instead of 60), `KUBEDOG_SHOT_AT=3000` takes the picture that many milliseconds after the first frame
   whether something is still loading or not (a list while it arrives, a list after a watch brought changes), and
-  `KUBEDOG_SHOT_KEPT=1` keeps and shows the rows of last time, in the folder `HOME` points at. `KUBEDOG_SHOT_DOCTOR=1` fills Settings > Doctor with made-up findings (nothing is checked in a picture). `KUBEDOG_SHOT_SPEED=1` shows made-up numbers under "Where the time goes" in Settings > General (nothing is measured in a picture). Without
+  `KUBEDOG_SHOT_KEPT=1` keeps and shows the rows of last time, in the folder `HOME` points at. `KUBEDOG_SHOT_CLOUD=aws` (or `aws-browser`, `google`) opens the cloud card in Settings > Clusters with made-up clusters (nothing is read or asked in a picture). `KUBEDOG_SHOT_DOCTOR=1` fills Settings > Doctor with made-up findings (nothing is checked in a picture). `KUBEDOG_SHOT_SPEED=1` shows made-up numbers under "Where the time goes" in Settings > General (nothing is measured in a picture). Without
   `KUBEDOG_SHOT_LIVE` a picture reads lists the old way (`get <kind> -o json`), starts no watch and keeps nothing.
 - `KUBEDOG_SHOT_LOGFILTER=text` fills the logs' filter box (on `KUBEDOG_SHOT_PAGE=logs` and the pods side by side), `KUBEDOG_SHOT_LOGMARK=1` ticks "Highlight only", and `KUBEDOG_SHOT_LOGGO="back back"` (or `on`) goes to the line with the text before (or the next), once per word; `KUBEDOG_SHOT_LOGSOURCE=0` hides the `[pod/name/container]` in front of the lines
 - `KUBEDOG_SHOT_PAGE=pods` with `KUBEDOG_SHOT_PICK=name,name,...` and `KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave`:

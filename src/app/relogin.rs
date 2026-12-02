@@ -32,6 +32,8 @@ pub(super) enum Offer {
     NoOc,
     /// The whole app works through a Linux in WSL: its browser isn't ours. The line to run there.
     InLinux(String),
+    /// A cluster on AWS or Google Cloud that Kubedog signs in to itself: done in Settings > Clusters.
+    Cloud,
     /// Not a login `oc` made: Kubedog doesn't know how this cluster is logged in to.
     Unknown,
 }
@@ -247,13 +249,14 @@ impl KubedogApp {
                 let what = match self.contexts.iter().find(|c| c.name == *ctx) {
                     // For a picture: a made-up login by oc.
                     Some(_) if self.screenshot.is_some() => offer(&ContextInfo { name: ctx.clone(), cluster: "api-shop-example-com:6443".into(), user: "dev/api-shop-example-com:6443".into(), namespace: String::new(), server: "https://api.shop.example.com:6443".into(), source: String::new() }, false, has_oc),
+                    Some(c) if self.cloud_cluster(&c.name) => Offer::Cloud,
                     Some(c) => offer(c, self.kubectl.wsl.is_some(), has_oc),
                     None => Offer::Unknown,
                 };
                 (ctx.clone(), what)
             })
             .collect();
-        let (mut start, mut stop, mut hide) = (None, None, false);
+        let (mut start, mut stop, mut hide, mut to_settings) = (None, None, false, false);
         Frame::new().fill(WARN_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             for (ctx, what) in &offers {
@@ -279,6 +282,11 @@ impl KubedogApp {
                                 ui.ctx().copy_text(line.clone());
                             }
                         }
+                        Offer::Cloud => {
+                            if button(ui, "Sign in again", true, false) {
+                                to_settings = true;
+                            }
+                        }
                         Offer::NoOc | Offer::Unknown => {}
                     }
                 });
@@ -300,6 +308,9 @@ impl KubedogApp {
             if has(|o| matches!(o, Offer::InLinux(_))) {
                 say(ui, "Kubedog works through your Linux in WSL: run the line there, then press Refresh.");
             }
+            if has(|o| matches!(o, Offer::Cloud)) {
+                say(ui, "Sign in again opens Settings > Clusters, where the cloud's sign-in is (Add from AWS or Add from Google Cloud); the cluster itself stays as it is. Then press Refresh.");
+            }
             if has(|o| matches!(o, Offer::Unknown)) {
                 say(ui, "Where there's no button: log in the way you usually do for that cluster, then press Refresh.");
             }
@@ -315,6 +326,10 @@ impl KubedogApp {
         }
         if hide {
             self.relogin.hidden = offers.into_iter().map(|x| x.0).collect();
+        }
+        if to_settings {
+            self.settings_section = "Clusters";
+            self.navigate(View::Settings, None);
         }
     }
 }

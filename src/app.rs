@@ -87,6 +87,7 @@ mod columns;
 use columns::ColAction;
 mod dash;
 mod doctor;
+mod cloud;
 mod netmap;
 mod storage;
 mod terminal;
@@ -548,6 +549,8 @@ pub struct KubedogApp {
     speed: live::Speed,
     /// What Settings > Doctor found: Kubedog's own setup, checked.
     doctor: doctor::Doctor,
+    /// Adding clusters from AWS and Google Cloud, in Settings > Clusters.
+    cloud: cloud::Cloud,
     /// The start-up choice ("reconnect") has been acted on.
     startup_done: bool,
     /// "G" was pressed: the next letter goes to a page (see Settings → Shortcuts).
@@ -731,6 +734,7 @@ impl KubedogApp {
             kept_at: HashMap::new(),
             speed: live::Speed::default(),
             doctor: doctor::Doctor::default(),
+            cloud: cloud::Cloud::default(),
             startup_done: false,
             chord: None,
             settings_section: "General",
@@ -865,6 +869,8 @@ impl KubedogApp {
         app.log_prefs.source = app.prefs.log_source;
         app.log_prefs.keep_all = app.prefs.log_highlight;
         app.log_prefs.since = SINCE_CHOICES.iter().copied().find(|x| *x == app.prefs.log_since).unwrap_or(DEFAULT_SINCE);
+        // Where Kubedog is can have changed (an update moves it): the cloud clusters' file names it.
+        app.cloud_write();
         app.apply_kubeconfigs();
         app.wsl_app_start();
         if app.kubectl.bin.is_none() {
@@ -1590,6 +1596,8 @@ impl KubedogApp {
                         self.on_speed(&result);
                     } else if key == "doctor" {
                         self.on_doctor(&result);
+                    } else if key == "cloud" {
+                        self.on_cloud();
                     } else if let Some(ctx) = key.strip_prefix("pvcstats|") {
                         let ctx = ctx.to_string();
                         self.on_claim_stats(&ctx, result);
@@ -2869,6 +2877,8 @@ pub(crate) struct Prefs {
     airgapped_auto: bool,
     /// Kubeconfig files Kubedog reads, in order (first one wins on a name clash).
     kubeconfigs: Vec<KubeFile>,
+    /// Clusters on AWS and Google Cloud that Kubedog signs in to itself. No secret: addresses and how to log in.
+    cloud: Vec<crate::cloudauth::Entry>,
     /// Contexts hidden from the start page (Kubedog only; the files aren't touched).
     hidden_contexts: Vec<String>,
     /// "start" (show the start page, the default) or "reconnect" (open the last clusters).
@@ -3041,6 +3051,7 @@ impl Default for Prefs {
             keep_lists: false,
             airgapped_auto: false,
             kubeconfigs: vec![],
+            cloud: vec![],
             hidden_contexts: vec![],
             startup: "reconnect".into(),
             first_page: "pods".into(),
@@ -3124,6 +3135,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         live_lists: v["live_lists"].as_bool().unwrap_or(true),
         keep_lists: v["keep_lists"].as_bool().unwrap_or(false),
         airgapped_auto: v["airgapped"].as_bool().unwrap_or(false) && v["airgapped_auto"].as_bool().unwrap_or(false),
+        cloud: v["cloud"].as_array().map(|a| a.iter().filter_map(crate::cloudauth::Entry::from_json).collect()).unwrap_or_default(),
         kubeconfigs: v["kubeconfigs"]
             .as_array()
             .map(|a| {
@@ -3281,6 +3293,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "live_lists": p.live_lists,
         "keep_lists": p.keep_lists,
         "airgapped_auto": p.airgapped_auto,
+        "cloud": p.cloud.iter().map(|e| e.json()).collect::<Vec<_>>(),
         "kubeconfigs": p.kubeconfigs.iter().map(|f| serde_json::json!({"path": f.path, "enabled": f.enabled, "managed": f.managed})).collect::<Vec<_>>(),
         "hidden_contexts": p.hidden_contexts,
         "sidebar": p.sidebar,

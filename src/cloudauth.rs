@@ -806,10 +806,6 @@ impl Way {
             _ => None,
         }
     }
-
-    pub fn aws(&self) -> bool {
-        matches!(self, Way::AwsProfile { .. } | Way::AwsKeys { .. } | Way::AwsSso { .. })
-    }
 }
 
 /// A cluster Kubedog signs in to itself, as it's remembered in the settings (no secret).
@@ -952,7 +948,7 @@ pub fn sso_login_id(start_url: &str, sso_region: &str) -> String {
     format!("sso-{}", &sha256(format!("{start_url}|{sso_region}").as_bytes())[..20])
 }
 
-fn sso_way_keys(w: &World, login: &str, account: &str, role: &str) -> Result<Keys, String> {
+pub fn sso_way_keys(w: &World, login: &str, account: &str, role: &str) -> Result<Keys, String> {
     let name = login_name(login);
     cached_keys(w, &format!("cloud-cache-sso-{}", &sha256(format!("{login}|{account}|{role}").as_bytes())[..24]), &|| {
         let text = (w.kept)(&name)?.ok_or_else(|| ended("there is no sign-in with AWS for this cluster. Sign in from Kubedog (Settings > Clusters)."))?;
@@ -965,16 +961,37 @@ fn sso_way_keys(w: &World, login: &str, account: &str, role: &str) -> Result<Key
     })
 }
 
+/// A short mark of a text, for a keychain name: says nothing of the text itself.
+pub fn mark(s: &str) -> String {
+    sha256(s.as_bytes())[..16].to_string()
+}
+
+/// Keys that were typed in, from the keychain.
+pub fn typed_keys(w: &World, login: &str) -> Result<Keys, String> {
+    let gone = || ended("its login isn't in the keychain any more. Add the cluster again in Kubedog (Settings > Clusters).");
+    let v: Value = (w.kept)(&login_name(login))?.and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(gone)?;
+    Ok(Keys { id: v["id"].as_str().ok_or_else(gone)?.into(), secret: v["secret"].as_str().ok_or_else(gone)?.into(), token: None, until: None })
+}
+
+/// Takes what was kept for a cluster out of the keychain: the tokens kept for their time, and with `login` the
+/// login itself (when no other cluster uses it).
+pub fn forget_way(way: &Way, login: bool) {
+    match way {
+        Way::AwsSso { login, account, role, .. } => forget(&format!("cloud-cache-sso-{}", &sha256(format!("{login}|{account}|{role}").as_bytes())[..24])),
+        Way::GoogleKey { login } => forget(&format!("cloud-cache-google-{login}")),
+        _ => {}
+    }
+    if let (true, Some(l)) = (login, way.login()) {
+        forget(&login_name(l));
+    }
+}
+
 /// The token for a cluster, and when it ends. This is all `kubedog --cluster-token` does.
 pub fn token(w: &World, way: &Way) -> Result<(String, i64), String> {
     let no_login = || ended("its login isn't in the keychain any more. Add the cluster again in Kubedog (Settings > Clusters).");
     match way {
         Way::AwsProfile { profile, region, cluster } => Ok((eks_token(&profile_keys(w, profile, region, 0)?, region, cluster, w.now)?, w.now + EKS_TOKEN_SECS)),
-        Way::AwsKeys { login, region, cluster } => {
-            let v: Value = (w.kept)(&login_name(login))?.and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(no_login)?;
-            let keys = Keys { id: v["id"].as_str().ok_or_else(no_login)?.into(), secret: v["secret"].as_str().ok_or_else(no_login)?.into(), token: None, until: None };
-            Ok((eks_token(&keys, region, cluster, w.now)?, w.now + EKS_TOKEN_SECS))
-        }
+        Way::AwsKeys { login, region, cluster } => Ok((eks_token(&typed_keys(w, login)?, region, cluster, w.now)?, w.now + EKS_TOKEN_SECS)),
         Way::AwsSso { login, account, role, region, cluster } => Ok((eks_token(&sso_way_keys(w, login, account, role)?, region, cluster, w.now)?, w.now + EKS_TOKEN_SECS)),
         Way::GoogleSaved | Way::GoogleKey { .. } => {
             let (cache, text) = match way {

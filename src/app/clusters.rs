@@ -224,8 +224,11 @@ impl KubedogApp {
                         self.prefs.kubeconfigs[i].enabled = on;
                         changed = true;
                     }
-                    ui.add(egui::Label::new(RichText::new(short_path(&f.path)).monospace().size(z(12.0)).color(if f.enabled { TEXT_DEFAULT() } else { TEXT_PLACEHOLDER() })).truncate())
-                        .on_hover_text(&f.path);
+                    // Room is kept for what follows the path, so a long one is cut instead of pushing the page wider.
+                    let room = (ui.available_width() - u(230.0)).max(u(80.0));
+                    ui.allocate_ui_with_layout(egui::vec2(room, ui.spacing().interact_size.y), Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(short_path(&f.path)).monospace().size(z(12.0)).color(if f.enabled { TEXT_DEFAULT() } else { TEXT_PLACEHOLDER() })).truncate()).on_hover_text(&f.path);
+                    });
                     if f.managed {
                         chip(ui, "added in Kubedog");
                     }
@@ -242,6 +245,7 @@ impl KubedogApp {
             }
             if let Some(i) = remove {
                 let f = self.prefs.kubeconfigs.remove(i);
+                self.cloud_file_removed(&f.path);
                 if f.managed {
                     let _ = std::fs::remove_file(&f.path);
                 }
@@ -756,6 +760,8 @@ impl KubedogApp {
                 ui.add_space(14.0);
                 self.ai_note(ui);
                 self.kubeconfig_files_card(ui);
+                ui.add_space(14.0);
+                self.cloud_card(ui);
                 ui.add_space(20.0);
             });
         });
