@@ -27,6 +27,27 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
   - CPU and memory bars, a filter box and sorting.
+  - **Lists stay current by themselves** (Settings > General > Refresh, "Follow changes instead of reading again",
+    on to start with). The lists of the page in front are read once; after that the cluster tells Kubedog what
+    changes, so nothing is read again every few seconds and a change shows at once. For that a kubectl keeps
+    running per list: at most 8 per cluster, ended half a minute after you leave the page, and each ended and
+    started again by itself every minute. When a watch ends any other way (the cluster can't be reached, a kubectl
+    that failed, one that hangs), the list is read again, so an error shows as it did before. Where it can't be done the list is read again as before, every
+    few seconds: secrets (always, so their values never come along), an account that reads only some namespaces,
+    custom kinds, a cluster or kubectl that doesn't answer that way, and for ten minutes after a watch couldn't be
+    kept up. The refresh button reads the page's lists anew.
+  - **Rows show while a list is still being read:** the first time a list is read, its rows appear as they arrive
+    ("86 so far, still reading"), and with one to three namespaces chosen those are asked for on the side and are
+    usually there first ("Still reading the other namespaces"). Only the table shows such rows: everything that
+    concludes something (the Service Map, the Incident Room, the Ai Agent, Security, counts) waits for the whole list.
+  - **Lists as they were last time** (Settings > General > Refresh, off to start with): Kubedog keeps the rows of
+    the lists you looked at in its own folder on this computer (names, states, images, addresses; never secrets or
+    events, never whole objects; a week at most, readable only by you) and shows them at once when a cluster is
+    opened, under "As it was 2 h ago, while the cluster is read", until the cluster has answered. Such rows can be
+    read and opened, not ticked or acted on. Switching it off removes what was kept.
+  - **How long the last reads took** is listed under the same settings (the slowest six of the open clusters, with
+    the time until the first rows, the size, and whether the list is followed): the place to look when a cluster
+    feels slow.
   - A pod's age is bright yellow while it's written in seconds and a soft, pale yellow while in minutes; from hours on it's plain.
   - An ingress's hosts are shown as addresses (`https://shop.example.com` when the ingress has a certificate for the host,
     `http://` when not); a click opens the page in your browser. A wildcard or a rule for every host is shown, not linked.

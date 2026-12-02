@@ -183,7 +183,7 @@ impl KubedogApp {
                     }
                 });
             });
-            hint(ui, "How often the page you're on is read again. Shorter is more up to date but asks the cluster more often.");
+            hint(ui, "How often the page you're on is read again, for the lists that aren't followed (see below). Shorter is more up to date but asks the cluster more often.");
             ui.add_space(6.0);
             row(ui, "CPU and memory", |ui| {
                 egui::ComboBox::from_id_salt("metrics").selected_text(secs(self.prefs.metrics_secs)).width(200.0).show_ui(ui, |ui| {
@@ -193,6 +193,27 @@ impl KubedogApp {
                 });
             });
             hint(ui, "Usage comes from the cluster's metrics server (kubectl top), which itself updates about every 15 seconds.");
+            ui.add_space(8.0);
+            changed |= ui.checkbox(&mut self.prefs.live_lists, "Follow changes instead of reading again").changed();
+            hint(ui, "The lists of the page you're on are read once; after that the cluster says what changes, so nothing is read again and a change shows at once. A kubectl keeps running per list for that (8 per cluster at most, ended half a minute after you leave the page). Off: every list is read again as often as chosen above. Secrets, and an account that reads only some namespaces, are always read again.");
+            ui.add_space(6.0);
+            let mut keep = self.prefs.keep_lists;
+            if ui.checkbox(&mut keep, "Show lists as they were last time while a cluster is read").changed() {
+                self.prefs.keep_lists = keep;
+                if !keep {
+                    kept::forget_all();
+                }
+                changed = true;
+            }
+            hint(ui, "Keeps the rows of the lists you looked at (names, states, images, addresses; never secrets or events, and never whole objects) in Kubedog's own folder on this computer, a week at most. A page then shows them at once, marked with their age, until the cluster has answered. Switching this off removes them.");
+            let took = self.took_said();
+            if !took.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("How long the last reads took").size(z(12.5)).color(TEXT_DEFAULT()));
+                for line in took {
+                    ui.label(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE()));
+                }
+            }
         });
         ui.add_space(10.0);
         card(ui, |ui| {

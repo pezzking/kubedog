@@ -418,7 +418,7 @@ impl KubedogApp {
                     r => r,
                 },
             };
-            Msg::List { key, result, rows: None }
+            Msg::List { key, result, rows: None, how: None }
         });
     }
 

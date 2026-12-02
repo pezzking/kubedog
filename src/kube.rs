@@ -486,6 +486,17 @@ impl Kubectl {
     }
 }
 
+/// How a list was read.
+#[derive(Clone, Default)]
+pub struct ListHow {
+    /// Where the changes after this list begin: only when it was read whole, in the way a watch can follow.
+    pub rv: Option<String>,
+    /// Milliseconds until the first objects were there, and until all of it was.
+    pub first_ms: u64,
+    pub all_ms: u64,
+    pub bytes: u64,
+}
+
 /// Messages from worker threads back to the UI.
 pub enum Msg {
     /// A Grafana's answer (grafana::Answer) for a cluster, and what it was asked with.
@@ -496,6 +507,17 @@ pub enum Msg {
         result: Result<Vec<Value>, String>,
         /// The table rows, built on the worker thread so the window never waits for them.
         rows: Option<Box<dyn std::any::Any + Send>>,
+        /// How it was read (app/live.rs): how long it took, and where a watch can go on from.
+        how: Option<ListHow>,
+    },
+    /// Rows to show while a list is still being read (app/live.rs): never the list itself.
+    ListEarly {
+        key: String,
+        rows: Box<dyn std::any::Any + Send>,
+        /// 0: arriving now, more follow. 1: all of the chosen namespaces. 2: kept from an earlier run.
+        from: u8,
+        /// When they were kept (seconds since 1970), for `from` 2.
+        saved: u64,
     },
     Text {
         key: String,

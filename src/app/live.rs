@@ -1,0 +1,744 @@
+//! Lists read as they download, and kept current by the changes as they happen: `kubectl get --raw`, a list and
+//! then a watch from where the list ended, for the page in front. Secrets never go this way (they'd come with
+//! their values), and neither does an account that reads only some namespaces: those are read as before.
+
+use super::*;
+use std::io::{BufRead, Read};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// A watch is ended by the cluster after this long, and started again from where it was. Short, so a link that
+/// went dead without a word is noticed soon; still a twelfth of the starts that reading every 5 seconds takes.
+const WATCH_SECS: u64 = 60;
+
+/// (Test aid: KUBEDOG_SHOT_LIVE_SECS=<seconds> makes the watches that short.)
+fn watch_secs() -> u64 {
+    std::env::var("KUBEDOG_SHOT_LIVE_SECS").ok().and_then(|x| x.parse::<u64>().ok()).filter(|x| *x > 0).unwrap_or(WATCH_SECS)
+}
+
+/// One that hasn't ended this long after it began hangs somewhere on the way: it is stopped, and the list read again.
+fn hang_secs() -> u64 {
+    let s = watch_secs();
+    s + s.clamp(3, 25)
+}
+
+/// What follows when a watch has ended.
+#[derive(Debug, PartialEq)]
+pub(super) enum Next {
+    /// The cluster ended it as agreed: go on from where it was.
+    Resume,
+    /// Anything else (it said it can't go on, kubectl failed, it was stopped for hanging): read the list again,
+    /// which either works or says what is wrong. A watch never hides that a cluster can't be reached.
+    Relist,
+}
+
+pub(super) fn next(exit_ok: bool, said_fail: bool) -> Next {
+    if exit_ok && !said_fail {
+        Next::Resume
+    } else {
+        Next::Relist
+    }
+}
+/// A list no page in front asked for this long isn't watched any more.
+const IDLE_SECS: u64 = 30;
+/// Changes are put into a list at most this often, so a busy cluster doesn't rebuild every table all the time.
+const APPLY_EVERY: Duration = Duration::from_millis(700);
+/// At most this many watches per cluster (each is a kubectl that keeps running).
+const MOST: usize = 8;
+/// After a watch couldn't be kept up, the list is read again every few seconds for this long.
+const OFF_SECS: u64 = 600;
+/// What an error of `read_list` begins with when the answer wasn't a list.
+const NOT_A_LIST: &str = "not a list";
+
+/// The API group and version a kind is read under, and what its objects call themselves. None: not read this way.
+pub(super) fn gv(kind: Kind) -> Option<(&'static str, &'static str)> {
+    use Kind::*;
+    Some(match kind {
+        // With their values: never.
+        Secrets => return None,
+        Pods => ("v1", "Pod"),
+        Services => ("v1", "Service"),
+        ConfigMaps => ("v1", "ConfigMap"),
+        PersistentVolumeClaims => ("v1", "PersistentVolumeClaim"),
+        PersistentVolumes => ("v1", "PersistentVolume"),
+        Nodes => ("v1", "Node"),
+        Namespaces => ("v1", "Namespace"),
+        Events => ("v1", "Event"),
+        ServiceAccounts => ("v1", "ServiceAccount"),
+        LimitRanges => ("v1", "LimitRange"),
+        ResourceQuotas => ("v1", "ResourceQuota"),
+        Deployments => ("apps/v1", "Deployment"),
+        StatefulSets => ("apps/v1", "StatefulSet"),
+        DaemonSets => ("apps/v1", "DaemonSet"),
+        ReplicaSets => ("apps/v1", "ReplicaSet"),
+        Jobs => ("batch/v1", "Job"),
+        CronJobs => ("batch/v1", "CronJob"),
+        Ingresses => ("networking.k8s.io/v1", "Ingress"),
+        NetworkPolicies => ("networking.k8s.io/v1", "NetworkPolicy"),
+        IngressClasses => ("networking.k8s.io/v1", "IngressClass"),
+        EndpointSlices => ("discovery.k8s.io/v1", "EndpointSlice"),
+        HorizontalPodAutoscalers => ("autoscaling/v2", "HorizontalPodAutoscaler"),
+        StorageClasses => ("storage.k8s.io/v1", "StorageClass"),
+        VolumeAttachments => ("storage.k8s.io/v1", "VolumeAttachment"),
+        CSINodes => ("storage.k8s.io/v1", "CSINode"),
+        CSIDrivers => ("storage.k8s.io/v1", "CSIDriver"),
+        Roles => ("rbac.authorization.k8s.io/v1", "Role"),
+        RoleBindings => ("rbac.authorization.k8s.io/v1", "RoleBinding"),
+        ClusterRoles => ("rbac.authorization.k8s.io/v1", "ClusterRole"),
+        ClusterRoleBindings => ("rbac.authorization.k8s.io/v1", "ClusterRoleBinding"),
+        CustomResourceDefinitions => ("apiextensions.k8s.io/v1", "CustomResourceDefinition"),
+        Leases => ("coordination.k8s.io/v1", "Lease"),
+        PriorityClasses => ("scheduling.k8s.io/v1", "PriorityClass"),
+        RuntimeClasses => ("node.k8s.io/v1", "RuntimeClass"),
+        MutatingWebhooks => ("admissionregistration.k8s.io/v1", "MutatingWebhookConfiguration"),
+        ValidatingWebhooks => ("admissionregistration.k8s.io/v1", "ValidatingWebhookConfiguration"),
+        CertificateSigningRequests => ("certificates.k8s.io/v1", "CertificateSigningRequest"),
+        PodDisruptionBudgets => ("policy/v1", "PodDisruptionBudget"),
+    })
+}
+
+/// A namespace's name as it may stand in a path: nothing else is put in one.
+fn name_ok(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 63 && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The path of a kind's list: across the cluster, or in one namespace.
+pub(super) fn path(kind: Kind, ns: Option<&str>) -> Option<String> {
+    let (gv, _) = gv(kind)?;
+    let plural = kind.resource().split('.').next()?;
+    let root = if gv == "v1" { "/api/v1".to_string() } else { format!("/apis/{gv}") };
+    match ns {
+        None => Some(format!("{root}/{plural}")),
+        Some(n) if kind.namespaced() && name_ok(n) => Some(format!("{root}/namespaces/{n}/{plural}")),
+        Some(_) => None,
+    }
+}
+
+/// Whether a failed `read_list` is about this way of reading (an older cluster without that version, a kubectl
+/// that doesn't know it), so the list is asked for the way it always was. Anything else is the cluster's answer.
+pub(super) fn try_other(e: &str) -> bool {
+    e.starts_with(NOT_A_LIST) || e.contains("NotFound") || e.contains("could not find the requested resource") || e.contains("unknown flag") || e.contains("unknown shorthand")
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn skip_space(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// The `resourceVersion` in a piece of a list's JSON outside its items.
+fn rv_in(b: &[u8]) -> Option<String> {
+    const KEY: &[u8] = b"\"resourceVersion\"";
+    let mut i = skip_space(b, find(b, KEY)? + KEY.len());
+    if b.get(i) != Some(&b':') {
+        return None;
+    }
+    i = skip_space(b, i + 1);
+    if b.get(i) != Some(&b'"') {
+        return None;
+    }
+    let end = b[i + 1..].iter().position(|c| *c == b'"')?;
+    let rv = std::str::from_utf8(&b[i + 1..i + 1 + end]).ok()?;
+    (!rv.is_empty()).then(|| rv.to_string())
+}
+
+/// A version as it may stand in a watch's address.
+fn rv_ok(rv: &str) -> bool {
+    !rv.is_empty() && rv.len() <= 128 && rv.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Reads the JSON of a list while it arrives: gives the objects that are whole so far, piece by piece.
+#[derive(Default)]
+pub(super) struct ListRead {
+    buf: Vec<u8>,
+    at: usize,
+    in_items: bool,
+    done: bool,
+    /// The version the list is of: where a watch begins.
+    pub(super) rv: Option<String>,
+}
+
+impl ListRead {
+    pub(super) fn feed(&mut self, more: &[u8]) -> Result<Vec<Value>, String> {
+        self.buf.extend_from_slice(more);
+        let mut out = vec![];
+        if self.done {
+            return Ok(out);
+        }
+        if !self.in_items {
+            const KEY: &[u8] = b"\"items\"";
+            let Some(i) = find(&self.buf, KEY) else {
+                // What a list begins with is short: this isn't one.
+                return if self.buf.len() > 256 * 1024 { Err("no items in the first part of the answer".into()) } else { Ok(out) };
+            };
+            let mut j = skip_space(&self.buf, i + KEY.len());
+            if j >= self.buf.len() {
+                return Ok(out);
+            }
+            if self.buf[j] != b':' {
+                return Err("items isn't a list".into());
+            }
+            j = skip_space(&self.buf, j + 1);
+            let rest = &self.buf[j..];
+            if rest.first() == Some(&b'[') {
+                self.rv = rv_in(&self.buf[..i]);
+                self.at = j + 1;
+                self.in_items = true;
+            } else if rest.starts_with(b"null") {
+                self.rv = rv_in(&self.buf[..i]);
+                self.at = j + 4;
+                self.done = true;
+                return Ok(out);
+            } else if rest.len() < 4 {
+                return Ok(out);
+            } else {
+                return Err("items isn't a list".into());
+            }
+        }
+        loop {
+            let mut i = self.at;
+            while i < self.buf.len() && (self.buf[i].is_ascii_whitespace() || self.buf[i] == b',') {
+                i += 1;
+            }
+            self.at = i;
+            if i >= self.buf.len() {
+                break;
+            }
+            if self.buf[i] == b']' {
+                self.at = i + 1;
+                self.done = true;
+                break;
+            }
+            let mut it = serde_json::Deserializer::from_slice(&self.buf[i..]).into_iter::<Value>();
+            match it.next() {
+                Some(Ok(v)) => {
+                    self.at = i + it.byte_offset();
+                    out.push(v);
+                }
+                // The rest of this object hasn't arrived yet.
+                Some(Err(e)) if e.is_eof() => break,
+                Some(Err(e)) => return Err(e.to_string()),
+                None => break,
+            }
+        }
+        if self.at > 1 << 20 {
+            self.buf.drain(..self.at);
+            self.at = 0;
+        }
+        Ok(out)
+    }
+
+    /// At the end of the answer: whether the list was whole.
+    pub(super) fn end(&mut self) -> Result<(), String> {
+        if !self.done {
+            return Err("the answer ended in the middle of the list".into());
+        }
+        if self.rv.is_none() {
+            self.rv = rv_in(&self.buf[self.at.min(self.buf.len())..]);
+        }
+        Ok(())
+    }
+}
+
+/// What kubectl's own list gives and the API's doesn't (its kind on every object), and less of what nobody reads.
+fn stamp(o: &mut Value, gv: &str, name: &str) {
+    if let Some(m) = o.as_object_mut() {
+        m.entry("apiVersion").or_insert_with(|| gv.into());
+        m.entry("kind").or_insert_with(|| name.into());
+        if let Some(md) = m.get_mut("metadata").and_then(|x| x.as_object_mut()) {
+            md.remove("managedFields");
+        }
+    }
+}
+
+/// Reads all of a kind (in one namespace, or everywhere), handing over the objects as they arrive.
+pub(super) fn read_list(k: &Kubectl, ctx: &str, kind: Kind, ns: Option<&str>, mut part: impl FnMut(&[Value])) -> Result<(Vec<Value>, kube::ListHow), String> {
+    let (Some((gv, name)), Some(path)) = (gv(kind), path(kind, ns)) else { return Err(format!("{NOT_A_LIST}: no path")) };
+    let args: Vec<String> = vec!["--context".into(), ctx.into(), "get".into(), "--raw".into(), path, "--request-timeout=30s".into()];
+    let Some(mut c) = k.command(&args) else { return Err("kubectl was not found on this computer".into()) };
+    let began = Instant::now();
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start kubectl: {e}"))?;
+    let err = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut b = vec![];
+            let _ = e.read_to_end(&mut b);
+            String::from_utf8_lossy(&b).trim().to_string()
+        })
+    });
+    let mut read = ListRead::default();
+    let mut items: Vec<Value> = vec![];
+    let mut how = kube::ListHow::default();
+    let mut failed = None;
+    if let Some(mut out) = child.stdout.take() {
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let n = match out.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            how.bytes += n as u64;
+            match read.feed(&chunk[..n]) {
+                Ok(mut new) if !new.is_empty() => {
+                    if how.first_ms == 0 {
+                        how.first_ms = (began.elapsed().as_millis() as u64).max(1);
+                    }
+                    new.iter_mut().for_each(|o| stamp(o, gv, name));
+                    part(&new);
+                    items.append(&mut new);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    failed = Some(e);
+                    let _ = child.kill();
+                    break;
+                }
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = err.and_then(|t| t.join().ok()).unwrap_or_default();
+    if let Some(e) = failed {
+        return Err(format!("{NOT_A_LIST}: {e}"));
+    }
+    if !status.success() {
+        return Err(if err.is_empty() { format!("kubectl exited with {status}") } else { err });
+    }
+    read.end().map_err(|e| format!("{NOT_A_LIST}: {e}"))?;
+    how.rv = read.rv.take().filter(|r| rv_ok(r));
+    how.all_ms = (began.elapsed().as_millis() as u64).max(1);
+    if how.first_ms == 0 {
+        how.first_ms = how.all_ms;
+    }
+    Ok((items, how))
+}
+
+/// One line of a watch.
+pub(super) enum Ev {
+    /// Made or changed.
+    Put(Value),
+    Gone(Value),
+    /// Nothing changed; the cluster is at this version now.
+    Mark(String),
+    /// The watch can't go on from here: the list has to be read again.
+    Fail,
+    Skip,
+}
+
+pub(super) fn event(line: &str) -> Ev {
+    let Ok(mut v) = serde_json::from_str::<Value>(line) else { return Ev::Skip };
+    match v["type"].as_str() {
+        Some("ADDED") | Some("MODIFIED") => Ev::Put(v["object"].take()),
+        Some("DELETED") => Ev::Gone(v["object"].take()),
+        Some("BOOKMARK") => match v["object"]["metadata"]["resourceVersion"].as_str() {
+            Some(rv) => Ev::Mark(rv.to_string()),
+            None => Ev::Skip,
+        },
+        Some("ERROR") => Ev::Fail,
+        _ => Ev::Skip,
+    }
+}
+
+/// What tells two objects of a kind apart.
+fn id(o: &Value) -> String {
+    match o["metadata"]["uid"].as_str() {
+        Some(u) if !u.is_empty() => u.to_string(),
+        _ => format!("{}/{}", o["metadata"]["namespace"].as_str().unwrap_or(""), o["metadata"]["name"].as_str().unwrap_or("")),
+    }
+}
+
+/// Puts changes into a list (true: gone, false: made or changed), in the order they happened.
+pub(super) fn apply(kind: Kind, items: &mut Vec<Value>, rows: &mut Vec<Row>, evs: Vec<(bool, Value)>) -> bool {
+    if evs.is_empty() {
+        return false;
+    }
+    if rows.len() != items.len() {
+        *rows = items.iter().map(|o| make_row(kind, o)).collect();
+    }
+    let mut at: HashMap<String, usize> = items.iter().enumerate().map(|(i, o)| (id(o), i)).collect();
+    let mut gone = vec![false; items.len()];
+    for (del, o) in evs {
+        let key = id(&o);
+        match (del, at.get(&key).copied()) {
+            (false, Some(i)) => {
+                rows[i] = make_row(kind, &o);
+                items[i] = o;
+            }
+            (false, None) => {
+                at.insert(key, items.len());
+                rows.push(make_row(kind, &o));
+                items.push(o);
+                gone.push(false);
+            }
+            (true, Some(i)) => {
+                gone[i] = true;
+                at.remove(&key);
+            }
+            (true, None) => {}
+        }
+    }
+    if gone.iter().any(|g| *g) {
+        let mut i = 0;
+        items.retain(|_| {
+            i += 1;
+            !gone[i - 1]
+        });
+        i = 0;
+        rows.retain(|_| {
+            i += 1;
+            !gone[i - 1]
+        });
+    }
+    true
+}
+
+#[derive(Default)]
+struct Got {
+    evs: Vec<(bool, Value)>,
+    /// When the watch that runs now began.
+    began: Option<Instant>,
+    /// It stopped: true when it couldn't be kept up at all, false when the list has to be read again.
+    end: Option<bool>,
+}
+
+/// A watch on one list of one cluster: a kubectl that keeps running, and a thread that reads it.
+pub(super) struct Live {
+    stop: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<std::process::Child>>>,
+    got: Arc<Mutex<Got>>,
+    applied: Instant,
+    started: Instant,
+}
+
+impl Live {
+    fn kill(&self) {
+        if let Ok(mut c) = self.child.lock() {
+            if let Some(c) = c.as_mut() {
+                let _ = c.kill();
+            }
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.kill();
+    }
+}
+
+fn watch_loop(k: Kubectl, ctx: String, path: String, names: (&'static str, &'static str), mut rv: String, stop: Arc<AtomicBool>, child: Arc<Mutex<Option<std::process::Child>>>, got: Arc<Mutex<Got>>, egui_ctx: egui::Context) {
+    let end = |broken: bool| {
+        if let Ok(mut g) = got.lock() {
+            g.end = Some(broken);
+            g.began = None;
+        }
+        egui_ctx.request_repaint();
+    };
+    while !stop.load(Ordering::Relaxed) {
+        if !rv_ok(&rv) {
+            return end(false);
+        }
+        let args: Vec<String> = vec!["--context".into(), ctx.clone(), "get".into(), "--raw".into(), format!("{path}?watch=1&resourceVersion={rv}&allowWatchBookmarks=true&timeoutSeconds={}", watch_secs())];
+        let Some(mut c) = k.command(&args) else { return end(true) };
+        let Ok(mut ch) = c.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return end(true) };
+        let out = ch.stdout.take();
+        match child.lock() {
+            Ok(mut slot) => *slot = Some(ch),
+            Err(_) => {
+                let _ = ch.kill();
+                return;
+            }
+        }
+        if let Ok(mut g) = got.lock() {
+            g.began = Some(Instant::now());
+        }
+        let mut said_fail = false;
+        // Stopped between the look above and the start: the one who stopped found no kubectl to end.
+        if !stop.load(Ordering::Relaxed) {
+            if let Some(out) = out {
+                for line in std::io::BufReader::new(out).lines() {
+                    let Ok(line) = line else { break };
+                    let ev = match event(&line) {
+                        Ev::Put(mut o) => {
+                            stamp(&mut o, names.0, names.1);
+                            (false, o)
+                        }
+                        Ev::Gone(o) => (true, o),
+                        Ev::Mark(r) => {
+                            rv = r;
+                            continue;
+                        }
+                        Ev::Fail => {
+                            said_fail = true;
+                            break;
+                        }
+                        Ev::Skip => continue,
+                    };
+                    if let Some(r) = ev.1["metadata"]["resourceVersion"].as_str() {
+                        rv = r.to_string();
+                    }
+                    if let Ok(mut g) = got.lock() {
+                        g.evs.push(ev);
+                    }
+                    egui_ctx.request_repaint_after(APPLY_EVERY);
+                }
+            }
+        }
+        // Not ended here unless it said it can't go on: how it ended by itself is what counts below.
+        let exit_ok = match child.lock().ok().and_then(|mut s| s.take()) {
+            Some(mut c) => {
+                if said_fail || stop.load(Ordering::Relaxed) {
+                    let _ = c.kill();
+                }
+                c.wait().map(|s| s.success()).unwrap_or(false)
+            }
+            None => false,
+        };
+        if let Ok(mut g) = got.lock() {
+            g.began = None;
+        }
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if next(exit_ok, said_fail) == Next::Relist {
+            return end(false);
+        }
+    }
+}
+
+impl KubedogApp {
+    /// Whether lists are read this way at all. Pictures and the demo start nothing that keeps running.
+    pub(super) fn live_on(&self) -> bool {
+        self.prefs.live_lists && !self.demo && (self.screenshot.is_none() || std::env::var("KUBEDOG_SHOT_LIVE").is_ok())
+    }
+
+    /// The page in front shows this list: it is worth a watch.
+    pub(super) fn live_front(&mut self, key: &str) {
+        match self.live_front.get_mut(key) {
+            Some(t) => *t = Instant::now(),
+            None => {
+                self.live_front.insert(key.to_string(), Instant::now());
+            }
+        }
+    }
+
+    /// Whether a watch keeps this list current, so it needn't be read again.
+    pub(super) fn live_has(&mut self, key: &str) -> bool {
+        if !self.live.contains_key(key) {
+            return false;
+        }
+        if let Some(st) = self.lists.get_mut(key) {
+            st.fetched = Some(Instant::now());
+        }
+        true
+    }
+
+    /// After a list was read whole: watch it from there, when a page in front shows it.
+    pub(super) fn live_start(&mut self, key: &str, ctx: &str, kind: Kind, rv: String) {
+        let front = self.live_front.get(key).map(|t| t.elapsed().as_secs() < IDLE_SECS).unwrap_or(false);
+        let off = self.live_off.get(key).map(|t| t.elapsed().as_secs() < OFF_SECS).unwrap_or(false);
+        let here = format!("list|{ctx}|");
+        if !self.live_on() || !front || off || self.live.contains_key(key) || self.live.keys().filter(|k| k.starts_with(&here)).count() >= MOST {
+            return;
+        }
+        let (Some(path), Some(names)) = (path(kind, None), gv(kind)) else { return };
+        let w = Live { stop: Arc::new(AtomicBool::new(false)), child: Arc::new(Mutex::new(None)), got: Arc::new(Mutex::new(Got::default())), applied: Instant::now(), started: Instant::now() };
+        let (k, ctx, stop, child, got, egui_ctx) = (self.kubectl.clone(), ctx.to_string(), w.stop.clone(), w.child.clone(), w.got.clone(), self.egui_ctx.clone());
+        std::thread::spawn(move || watch_loop(k, ctx, path, names, rv, stop, child, got, egui_ctx));
+        self.live.insert(key.to_string(), w);
+    }
+
+    /// Every frame: puts what the watches brought into their lists, and ends the ones nobody needs.
+    pub(super) fn live_tick(&mut self) {
+        if self.live.is_empty() {
+            return;
+        }
+        let on = self.connected && self.live_on();
+        for key in self.live.keys().cloned().collect::<Vec<_>>() {
+            let ctx = key.split('|').nth(1).unwrap_or("").to_string();
+            let Some(kind) = kind_from_key(&key) else {
+                self.live.remove(&key);
+                continue;
+            };
+            let front = self.live_front.get(&key).map(|t| t.elapsed().as_secs() < IDLE_SECS).unwrap_or(false);
+            if !on || !front || !self.active.contains(&ctx) {
+                self.live.remove(&key);
+                continue;
+            }
+            let Some(w) = self.live.get_mut(&key) else { continue };
+            let due = w.applied.elapsed() >= APPLY_EVERY;
+            let started = w.started;
+            let (evs, end, hung, waiting) = match w.got.lock() {
+                Ok(mut g) => {
+                    let evs = if due { std::mem::take(&mut g.evs) } else { vec![] };
+                    (evs, g.end.take(), g.began.map(|b| b.elapsed().as_secs() > hang_secs()).unwrap_or(false), !g.evs.is_empty())
+                }
+                Err(_) => (vec![], Some(true), false, false),
+            };
+            // It hangs: ended here and not by waiting for its kubectl, whose output may stay open behind it.
+            let end = if hung { Some(false) } else { end };
+            if waiting {
+                self.egui_ctx.request_repaint_after(APPLY_EVERY);
+            }
+            if !evs.is_empty() {
+                w.applied = Instant::now();
+                let st = self.lists.entry(key.clone()).or_default();
+                if apply(kind, &mut st.items, &mut st.rows, evs) {
+                    st.gen += 1;
+                    st.fetched = Some(Instant::now());
+                    self.after_list(&ctx, kind);
+                    self.kept_save(&key);
+                }
+            }
+            if let Some(broken) = end {
+                // One that ends right after its list was read would be read and watched over and over: that list
+                // is read every few seconds for a while instead.
+                let broken = broken || started.elapsed() < Duration::from_secs(10);
+                self.live.remove(&key);
+                if broken {
+                    self.live_off.insert(key.clone(), Instant::now());
+                }
+                self.fetch_list(&ctx, kind);
+            }
+        }
+    }
+
+    /// For Settings: the slowest of the last reads of the open clusters, and how many lists are followed now.
+    pub(super) fn took_said(&self) -> Vec<String> {
+        let mut all: Vec<(u64, String)> = vec![];
+        for (key, l) in &self.lists {
+            let (Some(kind), Some(ctx), Some(t)) = (kind_from_key(key), key.split('|').nth(1), &l.took) else { continue };
+            if self.active.iter().any(|c| c == ctx) {
+                all.push((t.all_ms, took_line(&if self.active.len() > 1 { format!("{} · {}", ctx_label(ctx), kind.label()) } else { kind.label().to_string() }, t, self.live.contains_key(key))));
+            }
+        }
+        all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut out: Vec<String> = all.into_iter().take(6).map(|x| x.1).collect();
+        if !out.is_empty() && !self.live.is_empty() {
+            out.push(format!("{} followed now", face::many(self.live.len() as i64, "list")));
+        }
+        out
+    }
+}
+
+fn secs_said(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.1} s", ms as f64 / 1000.0)
+    }
+}
+
+/// "Pods: 2.4 s (first rows after 300 ms), 4.1 MB, followed".
+pub(super) fn took_line(what: &str, t: &kube::ListHow, followed: bool) -> String {
+    let mut s = format!("{what}: {}", secs_said(t.all_ms));
+    if t.first_ms + 100 < t.all_ms {
+        s.push_str(&format!(" (first rows after {})", secs_said(t.first_ms)));
+    }
+    s.push_str(&if t.bytes >= 1_000_000 { format!(", {:.1} MB", t.bytes as f64 / 1e6) } else { format!(", {} KB", t.bytes.div_ceil(1000)) });
+    if followed {
+        s.push_str(", followed");
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_list_is_read_while_it_arrives() {
+        let text = br#"{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"435"},"items":[{"metadata":{"name":"web-1","namespace":"shop"}},{"metadata":{"name":"web-2","namespace":"shop","labels":{"a":"]}"}}}]}"#;
+        // Whatever the size of the pieces, the same objects come out, each once.
+        for size in [1usize, 7, 40, 1000] {
+            let mut r = ListRead::default();
+            let mut names = vec![];
+            for piece in text.chunks(size) {
+                names.extend(r.feed(piece).unwrap().iter().map(|o| o["metadata"]["name"].as_str().unwrap().to_string()));
+            }
+            r.end().unwrap();
+            assert_eq!(names, ["web-1", "web-2"], "pieces of {size}");
+            assert_eq!(r.rv.as_deref(), Some("435"));
+        }
+        // The first object is there before the second has arrived.
+        let mut r = ListRead::default();
+        let cut = find(text, b"web-2").unwrap();
+        assert_eq!(r.feed(&text[..cut]).unwrap().len(), 1);
+        assert!(r.end().is_err(), "half a list isn't a list");
+        // No items at all, the way Go writes an empty list, and one that is written out over lines.
+        let mut r = ListRead::default();
+        assert!(r.feed(br#"{"kind":"PodList","metadata":{"resourceVersion":"9"},"items":null}"#).unwrap().is_empty());
+        assert!(r.end().is_ok() && r.rv.as_deref() == Some("9"));
+        let mut r = ListRead::default();
+        assert_eq!(r.feed(b"{\n \"items\": [\n  {\"a\": 1},\n  {\"a\": 2}\n ],\n \"metadata\": {\"resourceVersion\": \"12\"}\n}\n").unwrap().len(), 2);
+        assert!(r.end().is_ok() && r.rv.as_deref() == Some("12"), "the version may come after the items");
+        // Something that isn't a list.
+        let mut r = ListRead::default();
+        assert!(r.feed(br#"{"items":"x"}"#).is_err());
+        let mut r = ListRead::default();
+        assert!(r.feed(b"hello").unwrap().is_empty() && r.end().is_err());
+    }
+
+    #[test]
+    fn where_a_kind_is_read() {
+        assert_eq!(path(Kind::Pods, None).as_deref(), Some("/api/v1/pods"));
+        assert_eq!(path(Kind::Deployments, Some("shop")).as_deref(), Some("/apis/apps/v1/namespaces/shop/deployments"));
+        assert_eq!(path(Kind::Ingresses, None).as_deref(), Some("/apis/networking.k8s.io/v1/ingresses"));
+        // Secrets never, a node has no namespace, and nothing odd goes into a path.
+        assert_eq!(path(Kind::Secrets, None), None);
+        assert_eq!(path(Kind::Nodes, Some("shop")), None);
+        assert_eq!(path(Kind::Pods, Some("shop/../x")), None);
+        assert_eq!(path(Kind::Pods, Some("a?watch=1")), None);
+        assert!(rv_ok("435") && !rv_ok("") && !rv_ok("1&x=2"));
+        // Only what's about this way of reading goes back to the old way.
+        assert!(try_other("Error from server (NotFound): the server could not find the requested resource"));
+        assert!(!try_other("Error from server (Forbidden): pods is forbidden: User \"dev\" cannot list resource"));
+        assert!(!try_other("Unable to connect to the server: dial tcp 192.0.2.1:6443: i/o timeout"));
+    }
+
+    #[test]
+    fn changes_go_into_the_list() {
+        let pod = |name: &str, uid: &str, phase: &str| json!({"metadata": {"name": name, "namespace": "shop", "uid": uid}, "status": {"phase": phase}});
+        let mut items = vec![pod("web-1", "a", "Running"), pod("web-2", "b", "Running")];
+        let mut rows: Vec<Row> = items.iter().map(|o| make_row(Kind::Pods, o)).collect();
+        assert!(!apply(Kind::Pods, &mut items, &mut rows, vec![]));
+        // One changes, one goes, one comes, and the one that came changes again: the last word counts.
+        let evs = vec![(false, pod("web-1", "a", "Failed")), (true, pod("web-2", "b", "Running")), (false, pod("web-3", "c", "Pending")), (false, pod("web-3", "c", "Running"))];
+        assert!(apply(Kind::Pods, &mut items, &mut rows, evs));
+        let seen: Vec<(String, String)> = items.iter().map(|o| (o["metadata"]["name"].as_str().unwrap().to_string(), o["status"]["phase"].as_str().unwrap().to_string())).collect();
+        assert_eq!(seen, [("web-1".to_string(), "Failed".to_string()), ("web-3".to_string(), "Running".to_string())]);
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["web-1", "web-3"], "the rows follow the objects");
+        // Gone and made again under the same name is a new object; something unknown that goes changes nothing.
+        let evs = vec![(true, pod("web-1", "a", "Failed")), (false, pod("web-1", "z", "Pending")), (true, pod("nobody", "q", ""))];
+        apply(Kind::Pods, &mut items, &mut rows, evs);
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().any(|o| o["metadata"]["uid"] == "z") && !items.iter().any(|o| o["metadata"]["uid"] == "a"));
+    }
+
+    #[test]
+    fn lines_of_a_watch() {
+        assert!(matches!(event(r#"{"type":"ADDED","object":{"metadata":{"name":"web-1"}}}"#), Ev::Put(o) if o["metadata"]["name"] == "web-1"));
+        assert!(matches!(event(r#"{"type":"DELETED","object":{"metadata":{"name":"web-1"}}}"#), Ev::Gone(_)));
+        assert!(matches!(event(r#"{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"77"}}}"#), Ev::Mark(r) if r == "77"));
+        assert!(matches!(event(r#"{"type":"ERROR","object":{"code":410,"reason":"Expired"}}"#), Ev::Fail));
+        assert!(matches!(event(r#"{"type":"ADDED","object":{"metadata":{"na"#), Ev::Skip), "a line cut off is left out");
+        // Only a watch the cluster ended as agreed goes on. A kubectl that failed (the cluster can't be reached)
+        // or one that was stopped means the list is read again, and that read says what is wrong.
+        assert_eq!(next(true, false), Next::Resume);
+        assert_eq!(next(false, false), Next::Relist);
+        assert_eq!(next(true, true), Next::Relist);
+        // What kubectl's own list adds is added, and the long record of who changed what is dropped.
+        let mut o = json!({"metadata": {"name": "web-1", "managedFields": [{"manager": "x"}]}});
+        stamp(&mut o, "v1", "Pod");
+        assert_eq!(o, json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web-1"}}));
+        assert_eq!(took_line("Pods", &kube::ListHow { rv: None, first_ms: 300, all_ms: 2400, bytes: 4_100_000 }, true), "Pods: 2.4 s (first rows after 300 ms), 4.1 MB, followed");
+        assert_eq!(took_line("Nodes", &kube::ListHow { rv: None, first_ms: 80, all_ms: 80, bytes: 900 }, false), "Nodes: 80 ms, 1 KB");
+    }
+}

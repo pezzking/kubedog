@@ -77,6 +77,8 @@ mod scope;
 mod netpath;
 mod nsfind;
 mod logfind;
+mod live;
+mod kept;
 use logfind::log_row;
 mod resize;
 mod openshift;
@@ -180,6 +182,19 @@ struct ListState {
     items: Vec<Value>,
     rows: Vec<Row>,
     fetched: Option<Instant>,
+    /// Rows to show while the list is still being read for the first time: the table draws them, nothing else
+    /// reads them, and they're dropped when the list is there.
+    early: Option<Early>,
+    /// How the list was last read, for Settings.
+    took: Option<kube::ListHow>,
+}
+
+struct Early {
+    rows: Vec<Row>,
+    /// 0: arriving now, more follow. 1: all of the namespaces chosen then. 2: kept from an earlier run.
+    from: u8,
+    /// When they were kept, for 2.
+    saved: u64,
 }
 
 #[derive(Clone)]
@@ -519,6 +534,13 @@ pub struct KubedogApp {
     netpol_sel: Option<(String, String)>,
     netpol_kept: netpol::Kept,
     list_cache: Option<ListCache>,
+    /// Lists kept current by a watch (live.rs), by list key; when a page in front last showed a list; and the
+    /// lists whose watch couldn't be kept up, since when.
+    live: HashMap<String, live::Live>,
+    live_front: HashMap<String, Instant>,
+    live_off: HashMap<String, Instant>,
+    /// When a list's rows were last kept on this computer (kept.rs).
+    kept_at: HashMap<String, Instant>,
     /// The start-up choice ("reconnect") has been acted on.
     startup_done: bool,
     /// "G" was pressed: the next letter goes to a page (see Settings → Shortcuts).
@@ -696,6 +718,10 @@ impl KubedogApp {
             netpol_sel: None,
             netpol_kept: None,
             list_cache: None,
+            live: HashMap::new(),
+            live_front: HashMap::new(),
+            live_off: HashMap::new(),
+            kept_at: HashMap::new(),
             startup_done: false,
             chord: None,
             settings_section: "General",
@@ -950,16 +976,37 @@ impl KubedogApp {
             return;
         }
         let key = Self::list_key(ctx, kind);
+        // A watch keeps it current: nothing to read.
+        if self.live_has(&key) {
+            return;
+        }
         let st = self.lists.entry(key.clone()).or_default();
         if st.loading {
             return;
         }
         st.loading = true;
+        // Read for the first time: rows are shown while they come, and before that what was kept of last time.
+        let first = st.fetched.is_none();
         let ctx = ctx.to_string();
         let fallback_ns = self.default_ns(&ctx);
         let reach = self.reach(&ctx);
         let known = self.namespaces.get(&ctx).cloned().unwrap_or_default();
+        let live = self.live_on() && live::gv(kind).is_some();
+        let kept = first && self.kept_on();
+        // One to three namespaces are chosen: those are asked for on the side, and are usually there sooner.
+        let chosen: Vec<String> = if first && live && kind.namespaced() { self.ns_chosen().into_iter().filter(|_| self.ns_ctx.as_deref().map(|c| c == ctx).unwrap_or(true)).collect() } else { vec![] };
+        let chosen = if chosen.len() <= 3 { chosen } else { vec![] };
+        let (tx, egui_ctx) = (self.tx.clone(), self.egui_ctx.clone());
         self.spawn(move |k| {
+            let early = |rows: Vec<Row>, from: u8, saved: u64| {
+                let _ = tx.send(Msg::ListEarly { key: key.clone(), rows: Box::new(rows), from, saved });
+                egui_ctx.request_repaint();
+            };
+            if kept {
+                if let Some((rows, saved)) = kept::load(&ctx, kind) {
+                    early(rows, 2, saved);
+                }
+            }
             // Namespaces listed for the cluster, or an account that may not read all of them: read only those
             // (see scope.rs). Nothing is asked across the cluster then.
             let limited = if kind == Kind::Namespaces || kind.namespaced() { reach.limit(k, &ctx, kind == Kind::Secrets) } else { None };
@@ -979,13 +1026,13 @@ impl KubedogApp {
                     r => r,
                 };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
-                return Msg::List { key, result, rows };
+                return Msg::List { key, result, rows, how: None };
             }
             // A kind of the whole cluster (nodes, volumes) the account may not list isn't tried.
             if !kind.namespaced() && kind != Kind::Namespaces && !reach.may_list(k, &ctx, kind.resource()) {
                 let result = if kind == Kind::CustomResourceDefinitions { Ok(crds::discovered(k, &ctx)) } else { Err(scope::refusal(kind.resource())) };
                 let rows = result.as_ref().ok().map(|items| Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>);
-                return Msg::List { key, result, rows };
+                return Msg::List { key, result, rows, how: None };
             }
             // Secrets are asked without their values (see secrets.rs).
             let [o, how] = secrets::output(kind);
@@ -993,7 +1040,58 @@ impl KubedogApp {
             if kind.namespaced() {
                 args.push("--all-namespaces".into());
             }
-            let mut result = k.run(&args).and_then(|j| secrets::items(kind, &j));
+            let mut how = None;
+            let mut read = None;
+            if live {
+                if !chosen.is_empty() {
+                    let (k, ctx, tx, egui_ctx, key) = (k.clone(), ctx.clone(), tx.clone(), egui_ctx.clone(), key.clone());
+                    std::thread::spawn(move || {
+                        let mut rows: Vec<Row> = vec![];
+                        for ns in &chosen {
+                            match live::read_list(&k, &ctx, kind, Some(ns), |_| {}) {
+                                Ok((items, _)) => rows.extend(items.iter().map(|o| make_row(kind, o))),
+                                Err(_) => return,
+                            }
+                        }
+                        let _ = tx.send(Msg::ListEarly { key, rows: Box::new(rows), from: 1, saved: 0 });
+                        egui_ctx.request_repaint();
+                    });
+                }
+                let mut sent: Option<Instant> = None;
+                let mut wait: Vec<Row> = vec![];
+                let got = live::read_list(k, &ctx, kind, None, |new| {
+                    if first {
+                        wait.extend(new.iter().map(|o| make_row(kind, o)));
+                        if sent.map(|t| t.elapsed() >= Duration::from_millis(200)).unwrap_or(true) {
+                            early(std::mem::take(&mut wait), 0, 0);
+                            sent = Some(Instant::now());
+                        }
+                    }
+                });
+                match got {
+                    Ok((items, h)) => {
+                        how = Some(h);
+                        read = Some(Ok(items));
+                    }
+                    // This cluster or kubectl doesn't answer that way: asked the way it always was.
+                    Err(e) if live::try_other(&e) => {}
+                    Err(e) => read = Some(Err(e)),
+                }
+            }
+            let mut result = match read {
+                Some(r) => r,
+                None => {
+                    let began = Instant::now();
+                    let text = k.run(&args);
+                    let ms = (began.elapsed().as_millis() as u64).max(1);
+                    how = Some(kube::ListHow { rv: None, first_ms: ms, all_ms: ms, bytes: text.as_ref().map(|t| t.len() as u64).unwrap_or(0) });
+                    text.and_then(|j| secrets::items(kind, &j))
+                }
+            };
+            // What follows reads it another way: no watch goes on from there.
+            if result.is_err() {
+                how = None;
+            }
             // No right to list across namespaces: read the namespaces this account can see
             // (OpenShift lists them as projects), else the context's own namespace.
             if let Err(e) = &result {
@@ -1026,8 +1124,32 @@ impl KubedogApp {
             let rows = result.as_ref().ok().map(|items| {
                 Box::new(items.iter().map(|o| make_row(kind, o)).collect::<Vec<Row>>()) as Box<dyn std::any::Any + Send>
             });
-            Msg::List { key, result, rows }
+            Msg::List { key, result, rows, how }
         });
+    }
+
+    /// After a list was read or changed: what follows from it.
+    fn after_list(&mut self, ctx: &str, kind: Kind) {
+        if kind == Kind::Namespaces {
+            if let Some(st) = self.lists.get(&Self::list_key(ctx, kind)).filter(|l| l.error.is_none()) {
+                let mut names: Vec<String> = st.rows.iter().map(|r| r.name.clone()).collect();
+                names.sort();
+                self.namespaces.insert(ctx.to_string(), names);
+            }
+        }
+        self.watch_list(ctx, kind);
+        if kind == Kind::Deployments || kind == Kind::Nodes {
+            self.companion_look(ctx);
+        }
+    }
+
+    /// The namespaces chosen in the menu: one, several, or none for all.
+    fn ns_chosen(&self) -> Vec<String> {
+        if self.ns_multi.is_empty() {
+            self.ns_filter.iter().cloned().collect()
+        } else {
+            self.ns_multi.clone()
+        }
     }
 
     fn fetch_namespaces(&mut self, ctx: &str) {
@@ -1256,6 +1378,11 @@ impl KubedogApp {
             self.fetch_namespaces(c);
             for k in &kinds {
                 let key = Self::list_key(c, *k);
+                // The page in front shows it: worth a watch. Read again by hand: the watch begins anew.
+                self.live_front(&key);
+                if force {
+                    self.live.remove(&key);
+                }
                 let stale = self
                     .lists
                     .get(&key)
@@ -1341,6 +1468,7 @@ impl KubedogApp {
     }
 
     fn handle_messages(&mut self) {
+        self.live_tick();
         self.secret_forget();
         self.rights_keep();
         while let Ok(m) = self.rx.try_recv() {
@@ -1376,14 +1504,16 @@ impl KubedogApp {
                         Err(e) => self.contexts_error = Some(e),
                     }
                 }
-                Msg::List { key, result, rows } => {
+                Msg::List { key, result, rows, how } => {
                     let kind = kind_from_key(&key);
                     let ctx = key.split('|').nth(1).unwrap_or("").to_string();
-                    let watched = ctx.clone();
-                    let st = self.lists.entry(key).or_default();
+                    let st = self.lists.entry(key.clone()).or_default();
                     st.loading = false;
                     st.gen += 1;
                     st.fetched = Some(Instant::now());
+                    st.early = None;
+                    // Where a watch can go on from: only after a whole list, read the way a watch follows.
+                    let mut from = None;
                     match result {
                         Ok(items) => {
                             st.error = None;
@@ -1392,20 +1522,36 @@ impl KubedogApp {
                                     Some(r) => *r,
                                     None => items.iter().map(|o| make_row(kind, o)).collect(),
                                 };
-                                if kind == Kind::Namespaces {
-                                    let mut names: Vec<String> = st.rows.iter().map(|r| r.name.clone()).collect();
-                                    names.sort();
-                                    self.namespaces.insert(ctx, names);
-                                }
                             }
                             st.items = items;
+                            from = how.as_ref().and_then(|h| h.rv.clone());
+                            if how.is_some() {
+                                st.took = how;
+                            }
                         }
                         Err(e) => st.error = Some(e),
                     }
                     if let Some(k) = kind {
-                        self.watch_list(&watched, k);
-                        if k == Kind::Deployments || k == Kind::Nodes {
-                            self.companion_look(&watched);
+                        self.after_list(&ctx, k);
+                        self.kept_save(&key);
+                        if let Some(rv) = from {
+                            self.live_start(&key, &ctx, k, rv);
+                        }
+                    }
+                }
+                Msg::ListEarly { key, rows, from, saved } => {
+                    let st = self.lists.entry(key).or_default();
+                    // The list itself is there already: nothing to stand in for.
+                    if st.fetched.is_none() {
+                        if let Ok(rows) = rows.downcast::<Vec<Row>>() {
+                            match (&mut st.early, from) {
+                                (Some(e), 0) if e.from == 0 => e.rows.extend(*rows),
+                                // Something fuller is shown already.
+                                (Some(_), 0) => {}
+                                (Some(e), 2) if e.from == 1 => {}
+                                _ => st.early = Some(Early { rows: *rows, from, saved }),
+                            }
+                            st.gen += 1;
                         }
                     }
                 }
@@ -2110,7 +2256,7 @@ impl KubedogApp {
             let rows = items.iter().map(|o| make_row(kind, o)).collect();
             self.lists.insert(
                 Self::list_key("demo-cluster", kind),
-                ListState { gen: 1, loading: false, error: None, items, rows, fetched: Some(Instant::now()) },
+                ListState { gen: 1, loading: false, error: None, items, rows, fetched: Some(Instant::now()), early: None, took: None },
             );
         }
         self.namespaces.insert("demo-cluster".into(), vec!["default".into(), "kube-system".into(), "shop".into()]);
@@ -2700,6 +2846,10 @@ pub(crate) struct Prefs {
     airgapped: bool,
     /// kubectl, as Kubedog starts it, keeps no cache on this computer.
     kubectl_no_cache: bool,
+    /// Lists of the page in front are kept current by a watch instead of being read again.
+    live_lists: bool,
+    /// The rows of the lists are kept on this computer, to show while a cluster is read.
+    keep_lists: bool,
     /// It was switched on by Kubedog, after days without an answer; an answer switches it off again.
     airgapped_auto: bool,
     /// Kubeconfig files Kubedog reads, in order (first one wins on a name clash).
@@ -2870,6 +3020,8 @@ impl Default for Prefs {
             update_fails: 0,
             airgapped: false,
             kubectl_no_cache: false,
+            live_lists: true,
+            keep_lists: false,
             airgapped_auto: false,
             kubeconfigs: vec![],
             hidden_contexts: vec![],
@@ -2951,6 +3103,8 @@ fn prefs_from_json(v: &Value) -> Prefs {
         update_fails: v["update_fails"].as_u64().unwrap_or(0).min(1000) as u32,
         airgapped: v["airgapped"].as_bool().unwrap_or(false),
         kubectl_no_cache: v["kubectl_no_cache"].as_bool().unwrap_or(false),
+        live_lists: v["live_lists"].as_bool().unwrap_or(true),
+        keep_lists: v["keep_lists"].as_bool().unwrap_or(false),
         airgapped_auto: v["airgapped"].as_bool().unwrap_or(false) && v["airgapped_auto"].as_bool().unwrap_or(false),
         kubeconfigs: v["kubeconfigs"]
             .as_array()
@@ -3105,6 +3259,8 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "update_fails": p.update_fails,
         "airgapped": p.airgapped,
         "kubectl_no_cache": p.kubectl_no_cache,
+        "live_lists": p.live_lists,
+        "keep_lists": p.keep_lists,
         "airgapped_auto": p.airgapped_auto,
         "kubeconfigs": p.kubeconfigs.iter().map(|f| serde_json::json!({"path": f.path, "enabled": f.enabled, "managed": f.managed})).collect::<Vec<_>>(),
         "hidden_contexts": p.hidden_contexts,
@@ -4727,6 +4883,10 @@ impl KubedogApp {
             .collect();
         let key = format!("{kind:?}|{}|{:?}|{:?}|{:?}|{sort_col}|{asc}|{:?}|{gens:?}", self.search, self.ns_filter, self.ns_multi, self.ns_ctx, self.active);
         let can = picks::verbs(kind);
+        let early = self.early_said(kind);
+        // Rows of an earlier run aren't ticked: what they name may be gone.
+        let old = early.as_ref().map(|e| e.1).unwrap_or(false);
+        let can = if old { Default::default() } else { can };
         let pickable = !can.is_empty();
         let pick_of = picks::What::Kind(kind);
         let mut rebuilt = false;
@@ -4754,7 +4914,7 @@ impl KubedogApp {
             });
         }
         // The table's columns: the name brings its star and a column with the row's buttons along.
-        let (has_logs, has_shell, has_ai) = (kind.has_logs(), kind == Kind::Pods, self.prefs.ai.on);
+        let (has_logs, has_shell, has_ai) = (kind.has_logs() && !old, kind == Kind::Pods && !old, self.prefs.ai.on && !old);
         let n_controls = has_logs as usize + has_shell as usize + has_ai as usize + can.len();
         let mut headers: Vec<&str> = vec![];
         let mut slots: Vec<Slot> = vec![];
@@ -4786,6 +4946,13 @@ impl KubedogApp {
         let noun = kind.label();
         let count = if shown == total { format!("{shown} {noun}") } else { format!("{shown} of {total} {noun}") };
         self.header(ui, kind.namespaced(), Some(count), true);
+        if let Some((said, _)) = &early {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(u(12.0)));
+                ui.label(RichText::new(said).size(z(12.0)).color(TEXT_SUBTLE()));
+            });
+            ui.add_space(4.0);
+        }
 
         // Nodes refused, but Grafana shows this cluster's nodes below: nothing is missing, so nothing is said.
         let answered: Vec<String> = if kind == Kind::Nodes { errors.iter().filter(|(c, e)| is_refusal(e) && !self.grafana_nodes(c).is_empty()).map(|x| x.0.clone()).collect() } else { vec![] };
@@ -5221,7 +5388,8 @@ impl KubedogApp {
                         let k3 = (ctx.clone(), r.ns.clone(), r.name.clone());
                         let picked = if pickable && self.picks.on(&k3) { self.picks.set.len() } else { 0 };
                         // The name takes its own clicks, so it gets the same menu.
-                        for resp in std::iter::once(row.response()).chain(name_resp.take()) {
+                        // (Not on rows of an earlier run: what they name may be gone.)
+                        for resp in std::iter::once(row.response()).chain(name_resp.take()).filter(|_| !old) {
                             resp.context_menu(|ui| {
                                 menu_on = Some(k3.clone());
                                 if let Some(d) = self.row_menu(ui, &here, picked) {
@@ -5369,13 +5537,32 @@ impl KubedogApp {
     }
 
     /// Filter and sort a list page's rows (and look up their usage) once.
+    /// What to say above a table that shows rows while its list is still being read, and whether they're of an
+    /// earlier run.
+    fn early_said(&self, kind: Kind) -> Option<(String, bool)> {
+        self.active.iter().filter(|c| self.ctx_shown(c)).find_map(|c| {
+            let l = self.lists.get(&Self::list_key(c, kind)).filter(|l| l.fetched.is_none())?;
+            let e = l.early.as_ref()?;
+            Some(match e.from {
+                2 => (format!("As it was {} ago, while the cluster is read", kept::ago(e.saved)), true),
+                1 => ("Still reading the other namespaces".to_string(), false),
+                _ => (format!("{} so far, still reading", e.rows.len()), false),
+            })
+        })
+    }
+
     fn build_list_cache(&self, kind: Kind, key: String, sort_col: &str, asc: bool) -> ListCache {
         let search = self.search.to_lowercase();
         let mut rows: Vec<(String, Row)> = vec![];
         let mut total = 0usize;
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             if let Some(l) = self.lists.get(&Self::list_key(c, kind)) {
-                for r in &l.rows {
+                // Not read yet: what's there to show meanwhile.
+                let shown = match &l.early {
+                    Some(e) if l.fetched.is_none() => &e.rows,
+                    _ => &l.rows,
+                };
+                for r in shown {
                     if kind.namespaced() && !self.ns_ok(&r.ns) {
                         continue;
                     }
@@ -7923,8 +8110,19 @@ impl KubedogApp {
         let data_ready = data_ready
             && !(self.selected.is_some() && self.tab == Tab::Logs && self.log.as_ref().map(|l| l.running && l.lines.is_empty()).unwrap_or(true));
         let errors = self.active.iter().any(|c| self.lists.get(&Self::list_key(c, Kind::Pods)).map(|l| l.error.is_some()).unwrap_or(false));
+        // Test aid: KUBEDOG_SHOT_AT=<ms> takes the picture that long after the first frame, loading or not (a list
+        // while it is read; a list after a watch brought changes, with KUBEDOG_SHOT_LIVE=1).
+        let data_ready = match std::env::var("KUBEDOG_SHOT_AT").ok().and_then(|x| x.parse::<u128>().ok()) {
+            Some(ms) => {
+                static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+                BEGAN.get_or_init(Instant::now).elapsed().as_millis() >= ms
+            }
+            None => data_ready,
+        };
         if self.frames >= 120 && (data_ready || errors || elapsed > Duration::from_secs(25)) {
             self.shot_requested = true;
+            // The picture is the end of this run: no watch is left running behind it.
+            self.live.clear();
             ctx.request_screenshot(move |image| {
                 let (w, h) = (image.width() as u32, image.height() as u32);
                 let mut bytes = Vec::with_capacity((w * h * 4) as usize);
@@ -8205,6 +8403,7 @@ impl eframe::App for KubedogApp {
     }
 
     fn on_exit(&mut self) {
+        self.live.clear();
         self.term.close_all();
         self.close_shells();
         login::close_all();
