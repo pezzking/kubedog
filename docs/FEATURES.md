@@ -541,7 +541,7 @@ The short version is in the [README](../README.md). This is the whole list.
   isn't right. On this computer: kubectl (where it is, its version, how long it takes to start), helm and `oc`,
   whether each kubeconfig file opens and how many clusters it gave, the settings file, the system's keychain, and a
   proxy named in the environment (its host only). For each open cluster: whether it answers and how fast, whether
-  its login has ended, whether kubectl is more than one version from the cluster's, and what your account may not
+  its login has ended, whether kubectl is more than one version from the cluster's (older: a warning; newer: a note, since that's usually fine), and what your account may not
   read there (as the cluster said before; nothing new is asked). With AI on, which AI programs were found. What's
   wrong comes first. It only reads; clusters that aren't open aren't asked; nothing it finds is saved, sent, or
   given to an AI. It can't say when a login will end.

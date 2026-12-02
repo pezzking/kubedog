@@ -185,14 +185,23 @@ pub(super) fn checks(f: &Facts) -> Vec<Check> {
             Some(Ok((ms, v))) => {
                 let slow = start.is_some_and(|s| ms.saturating_sub(s) >= SLOW_WAY_MS);
                 match apart(client, v) {
-                    Some(d) if d.abs() > 1 => out.push(check(
+                    // An older kubectl doesn't know what the cluster has since learned: that's where things go missing.
+                    Some(d) if d < -1 => out.push(check(
                         Tone::Warning,
                         &what,
-                        format!("Answers in {} with version {}. kubectl is {} versions {}: more than the one that's supported, so some things may not work.", ms_said(*ms), short_version(v), d.abs(), if d > 0 { "newer" } else { "older" }),
+                        format!("Answers in {} with version {}. kubectl is {} versions older: more than the one that's supported, so some things may not work.", ms_said(*ms), short_version(v), -d),
                         "Install a kubectl that's at most one version from the cluster's.",
                         None,
                     )),
                     _ if slow => out.push(check(Tone::Warning, &what, format!("Answers with version {}, but its smallest answer takes {}: the way there is slow.", short_version(v), ms_said(*ms)), "A proxy, a VPN or a login helper is a usual cause. Settings > General > Refresh has more on where the time goes.", Some("General"))),
+                    // A newer kubectl is outside what's promised too, but it's usually fine: a note, not a warning.
+                    Some(d) if d > 1 => out.push(check(
+                        Tone::Info,
+                        &what,
+                        format!("Answers in {}, version {}. kubectl is {d} versions newer: more than the one that's promised to work, but usually fine.", ms_said(*ms), short_version(v)),
+                        "Nothing, unless something acts oddly on this cluster: then try a kubectl that's at most one version from the cluster's.",
+                        None,
+                    )),
                     _ => out.push(check(Tone::Success, &what, format!("Answers in {}, version {}.", ms_said(*ms), short_version(v)), "", None)),
                 }
             }
@@ -597,7 +606,14 @@ mod tests {
         assert_eq!(of(&list, "Cluster c").tone, Tone::Warning);
         assert!(of(&list, "Cluster c").found.contains("the way there is slow"));
         // kubectl 1.31 with a cluster on 1.28: three apart.
+        // A newer kubectl is a note, not a warning.
         assert!(of(&list, "Cluster d").found.contains("kubectl is 3 versions newer"), "{}", of(&list, "Cluster d").found);
+        assert_eq!(of(&list, "Cluster d").tone, Tone::Info);
+        // An older one is a warning: kubectl 1.25 with the same cluster.
+        let mut old = f.clone();
+        old.client = Some(Ok((60, "v1.25.0".into())));
+        assert_eq!(of(&checks(&old), "Cluster d").tone, Tone::Warning);
+        assert!(of(&checks(&old), "Cluster d").found.contains("kubectl is 3 versions older"));
         assert_eq!(of(&list, "Cluster d: your account").tone, Tone::Info);
         // oc counts its own way (4.x): nothing is said about the distance.
         let mut oc = f.clone();
