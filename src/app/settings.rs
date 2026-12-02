@@ -214,6 +214,31 @@ impl KubedogApp {
                     ui.label(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE()));
                 }
             }
+            // Where the time goes: starting kubectl, the way to the cluster, or the size of the lists.
+            if self.screenshot.is_some() && self.speed.start.is_none() && std::env::var("KUBEDOG_SHOT_SPEED").is_ok() {
+                self.speed = live::speed_read("start\t820\nask\tshop\t1100\n");
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Where the time goes").size(z(12.5)).color(TEXT_DEFAULT()));
+                if self.speed.running {
+                    ui.label(RichText::new("measuring…").size(z(12.0)).color(TEXT_SUBTLE()));
+                } else if button(ui, if self.speed.start.is_some() { "Measure again" } else { "Measure" }, false, false) {
+                    self.speed_measure();
+                }
+            });
+            for line in live::speed_lines(&self.speed, self.active.len() > 1) {
+                ui.add(egui::Label::new(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE())).wrap());
+            }
+            let start = self.speed.start.as_ref().and_then(|r| r.as_ref().ok().copied());
+            let ask = self.speed.asks.iter().filter_map(|a| a.1.as_ref().ok().copied()).max();
+            match live::speed_reading(start, ask, self.slowest_list_ms()) {
+                Some(t) => {
+                    ui.add(egui::Label::new(RichText::new(t).size(z(12.0)).color(TEXT_MUTED())).wrap());
+                }
+                None if self.speed.start.is_none() && !self.speed.running => hint(ui, "Starts kubectl once without asking a cluster, and asks each open cluster for its version. Reading only."),
+                None => {}
+            }
         });
         ui.add_space(10.0);
         card(ui, |ui| {

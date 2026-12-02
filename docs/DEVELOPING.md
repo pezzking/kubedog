@@ -165,7 +165,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_LIVE=1` reads lists the way the app does outside pictures (`get --raw`, then a watch: the stand-in
   kubectl has to answer those; `KUBEDOG_SHOT_LIVE_SECS=2` makes a watch last that many seconds instead of 60), `KUBEDOG_SHOT_AT=3000` takes the picture that many milliseconds after the first frame
   whether something is still loading or not (a list while it arrives, a list after a watch brought changes), and
-  `KUBEDOG_SHOT_KEPT=1` keeps and shows the rows of last time, in the folder `HOME` points at. Without
+  `KUBEDOG_SHOT_KEPT=1` keeps and shows the rows of last time, in the folder `HOME` points at. `KUBEDOG_SHOT_SPEED=1` shows made-up numbers under "Where the time goes" in Settings > General (nothing is measured in a picture). Without
   `KUBEDOG_SHOT_LIVE` a picture reads lists the old way (`get <kind> -o json`), starts no watch and keeps nothing.
 - `KUBEDOG_SHOT_LOGFILTER=text` fills the logs' filter box (on `KUBEDOG_SHOT_PAGE=logs` and the pods side by side), `KUBEDOG_SHOT_LOGMARK=1` ticks "Highlight only", and `KUBEDOG_SHOT_LOGGO="back back"` (or `on`) goes to the line with the text before (or the next), once per word; `KUBEDOG_SHOT_LOGSOURCE=0` hides the `[pod/name/container]` in front of the lines
 - `KUBEDOG_SHOT_PAGE=pods` with `KUBEDOG_SHOT_PICK=name,name,...` and `KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave`:

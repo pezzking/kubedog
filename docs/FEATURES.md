@@ -48,6 +48,10 @@ The short version is in the [README](../README.md). This is the whole list.
   - **How long the last reads took** is listed under the same settings (the slowest six of the open clusters, with
     the time until the first rows, the size, and whether the list is followed): the place to look when a cluster
     feels slow.
+  - **Where the time goes**, right under it: **Measure** starts kubectl once without asking a cluster, and asks
+    each open cluster for its version (reading only). It then says which of three it is: starting kubectl is slow
+    on this computer (a virus scanner is a usual cause), the way to the cluster is slow (a proxy, a VPN, the
+    login), or the lists are big.
   - A pod's age is bright yellow while it's written in seconds and a soft, pale yellow while in minutes; from hours on it's plain.
   - An ingress's hosts are shown as addresses (`https://shop.example.com` when the ingress has a certificate for the host,
     `http://` when not); a click opens the page in your browser. A wildcard or a rule for every host is shown, not linked.

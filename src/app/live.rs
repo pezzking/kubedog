@@ -627,6 +627,110 @@ impl KubedogApp {
     }
 }
 
+/// A measurement asked for in Settings: how long kubectl takes to start, and how long each open cluster takes for
+/// its smallest answer. Together with the read times of the lists it says where the time goes.
+#[derive(Default)]
+pub(super) struct Speed {
+    pub running: bool,
+    /// Starting kubectl without asking any cluster, in ms.
+    pub start: Option<Result<u64, String>>,
+    /// Per cluster: its version asked for, in ms.
+    pub asks: Vec<(String, Result<u64, String>)>,
+}
+
+/// Starting kubectl takes this long or longer: that is what's slow.
+const SLOW_START_MS: u64 = 400;
+/// The smallest answer takes this much longer than starting kubectl: the way to the cluster is slow.
+const SLOW_WAY_MS: u64 = 700;
+/// A list takes this long or longer: worth a word.
+const SLOW_LIST_MS: u64 = 3000;
+
+/// What the numbers say, when they say something: the start, the slowest smallest answer, the slowest list.
+pub(super) fn speed_reading(start: Option<u64>, ask: Option<u64>, list: Option<u64>) -> Option<&'static str> {
+    let start = start?;
+    if start >= SLOW_START_MS {
+        return Some("Starting kubectl is what takes long on this computer, and every read pays for it. A virus scanner that looks at each program as it starts is a usual cause.");
+    }
+    let ask = ask?;
+    if ask.saturating_sub(start) >= SLOW_WAY_MS {
+        return Some("kubectl starts fast, but the cluster is slow with even its smallest answer: the way there takes the time (a proxy, a VPN, or the login).");
+    }
+    match list {
+        Some(l) if l >= SLOW_LIST_MS => Some("kubectl starts fast and the cluster answers fast: the size of the lists is what takes the time."),
+        Some(_) => Some("Nothing here is slow."),
+        None => None,
+    }
+}
+
+/// The lines under "Measure": what was measured, in words.
+pub(super) fn speed_lines(s: &Speed, many: bool) -> Vec<String> {
+    let mut out = vec![];
+    match &s.start {
+        Some(Ok(ms)) => out.push(format!("Starting kubectl, no cluster asked: {}", secs_said(*ms))),
+        Some(Err(e)) => out.push(format!("Starting kubectl didn't work: {}", truncate(e, 160))),
+        None => {}
+    }
+    for (ctx, r) in &s.asks {
+        let what = if many { format!("The smallest answer of {}", ctx_label(ctx)) } else { "The cluster's smallest answer".to_string() };
+        out.push(match r {
+            Ok(ms) => format!("{what}: {}", secs_said(*ms)),
+            Err(e) => format!("{what}: none ({})", truncate(e, 160)),
+        });
+    }
+    out
+}
+
+/// The answer of the measuring thread, one line each: `start <ms>` or `start ! <why>`, `ask <ctx> <ms>` or `ask <ctx> ! <why>`.
+pub(super) fn speed_read(text: &str) -> Speed {
+    let mut s = Speed::default();
+    let one = |v: &str| match v.strip_prefix("! ") {
+        Some(e) => Err(e.to_string()),
+        None => v.parse::<u64>().map_err(|_| "not understood".to_string()),
+    };
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("start\t") {
+            s.start = Some(one(v));
+        } else if let Some((ctx, v)) = line.strip_prefix("ask\t").and_then(|x| x.split_once('\t')) {
+            s.asks.push((ctx.to_string(), one(v)));
+        }
+    }
+    s
+}
+
+impl KubedogApp {
+    /// Measures it now (reading only: kubectl's own version, and each open cluster's version).
+    pub(super) fn speed_measure(&mut self) {
+        if self.speed.running || self.demo || self.screenshot.is_some() {
+            return;
+        }
+        self.speed.running = true;
+        let ctxs = self.active.clone();
+        self.spawn(move |k| {
+            let timed = |args: &[String]| {
+                let t = Instant::now();
+                match k.run(args) {
+                    Ok(_) => t.elapsed().as_millis().to_string(),
+                    Err(e) => format!("! {}", e.lines().next().unwrap_or("")),
+                }
+            };
+            let mut out = format!("start\t{}\n", timed(&["version".into(), "--client".into(), "-o".into(), "json".into()]));
+            for c in ctxs {
+                out.push_str(&format!("ask\t{c}\t{}\n", timed(&["--context".into(), c.clone(), "get".into(), "--raw".into(), "/version".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])));
+            }
+            Msg::Text { key: "speed".into(), result: Ok(out) }
+        });
+    }
+
+    pub(super) fn on_speed(&mut self, result: &Result<String, String>) {
+        self.speed = speed_read(result.as_deref().unwrap_or(""));
+    }
+
+    /// The slowest of the last list reads of the open clusters, in ms.
+    pub(super) fn slowest_list_ms(&self) -> Option<u64> {
+        self.lists.iter().filter(|(key, _)| key.split('|').nth(1).is_some_and(|c| self.active.iter().any(|a| a == c))).filter_map(|(_, l)| l.took.as_ref().map(|t| t.all_ms)).max()
+    }
+}
+
 fn secs_said(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms} ms")
@@ -651,6 +755,28 @@ pub(super) fn took_line(what: &str, t: &kube::ListHow, followed: bool) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_measurement_says() {
+        // A slow start explains everything else.
+        assert!(speed_reading(Some(900), Some(1200), Some(8000)).unwrap().starts_with("Starting kubectl"));
+        // A fast start and a slow smallest answer: the way to the cluster.
+        assert!(speed_reading(Some(80), Some(1500), Some(8000)).unwrap().contains("the way there"));
+        // Both fast: the lists, or nothing.
+        assert!(speed_reading(Some(80), Some(200), Some(8000)).unwrap().contains("size of the lists"));
+        assert_eq!(speed_reading(Some(80), Some(200), Some(400)), Some("Nothing here is slow."));
+        // Not measured, or no cluster answered: nothing is concluded.
+        assert_eq!(speed_reading(None, Some(200), Some(8000)), None);
+        assert_eq!(speed_reading(Some(80), None, Some(8000)), None);
+        assert_eq!(speed_reading(Some(80), Some(200), None), None);
+        let s = speed_read("start\t120\nask\tshop\t340\nask\tbank\t! Unable to connect to the server\nrubbish\n");
+        assert_eq!(s.start, Some(Ok(120)));
+        assert_eq!(s.asks, vec![("shop".to_string(), Ok(340)), ("bank".to_string(), Err("Unable to connect to the server".to_string()))]);
+        let l = speed_lines(&s, true);
+        assert_eq!(l[0], "Starting kubectl, no cluster asked: 120 ms");
+        assert!(l[1].ends_with(": 340 ms") && l[2].contains("none (Unable to connect"));
+        assert_eq!(speed_lines(&speed_read("start\t! not found"), false), vec!["Starting kubectl didn't work: not found".to_string()]);
+    }
     use serde_json::json;
 
     #[test]

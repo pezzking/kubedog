@@ -543,6 +543,8 @@ pub struct KubedogApp {
     live_off: HashMap<String, Instant>,
     /// When a list's rows were last kept on this computer (kept.rs).
     kept_at: HashMap<String, Instant>,
+    /// What "Measure" in Settings found: how long kubectl takes to start and the clusters to answer.
+    speed: live::Speed,
     /// The start-up choice ("reconnect") has been acted on.
     startup_done: bool,
     /// "G" was pressed: the next letter goes to a page (see Settings → Shortcuts).
@@ -724,6 +726,7 @@ impl KubedogApp {
             live_front: HashMap::new(),
             live_off: HashMap::new(),
             kept_at: HashMap::new(),
+            speed: live::Speed::default(),
             startup_done: false,
             chord: None,
             settings_section: "General",
@@ -1579,7 +1582,9 @@ impl KubedogApp {
                 Msg::Text { key, result } if self.on_tried(&key, &result) => {}
                 Msg::Text { key, result } if self.on_nettest(&key, &result) => {}
                 Msg::Text { key, result } => {
-                    if let Some(ctx) = key.strip_prefix("pvcstats|") {
+                    if key == "speed" {
+                        self.on_speed(&result);
+                    } else if let Some(ctx) = key.strip_prefix("pvcstats|") {
                         let ctx = ctx.to_string();
                         self.on_claim_stats(&ctx, result);
                     } else if let Some(k) = key.strip_prefix("secret|") {
