@@ -190,7 +190,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   are paused
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
 - `KUBEDOG_SHOT_PAGE=list:<Kind>` (as the code names it: `list:CronJobs`, `list:PersistentVolumes`) shows the list of any kind
-- `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels` (or 0, 1, 2) shows the Ai Agent page;
+- `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels|work` (or 0, 1, 2, 3) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;
   `KUBEDOG_SHOT_CHANNELS=1` makes up five channels (never saved, no keychain); with `KUBEDOG_SHOT_AIRGAPPED=on` only
   Slack, Mattermost and Email can be added (in a picture `airgapped()` follows `KUBEDOG_SHOT_AIRGAPPED`). The made-up

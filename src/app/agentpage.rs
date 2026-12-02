@@ -11,7 +11,8 @@ use super::work::said;
 use super::*;
 
 /// The page's tabs.
-pub(super) const TABS: [&str; 3] = ["Cases", "What it did", "Channels"];
+/// (Investigations came last, so the numbers of the others stayed.)
+pub(super) const TABS: [&str; 4] = ["Cases", "What it did", "Channels", "Investigations"];
 
 /// The chips above the log.
 pub(super) const CHIPS: [&str; 5] = ["Everything", "Cases", "AI", "Messages", "Not sent"];
@@ -33,17 +34,76 @@ pub(super) struct AgentPage {
     pub(super) ask: String,
 }
 
-/// KUBEDOG_SHOT_TAB for this page: "cases", "did", "channels" (or 0, 1, 2).
+/// KUBEDOG_SHOT_TAB for this page: "cases", "did", "channels", "work" (or 0, 1, 2, 3).
 pub(super) fn shot_tab(v: &str) -> Option<usize> {
     match v {
         "cases" | "0" => Some(0),
         "did" | "1" => Some(1),
         "channels" | "2" => Some(2),
+        "work" | "3" => Some(3),
         _ => None,
     }
 }
 
 // ---------- deciding (pure) ----------
+
+/// What the board knows of one case.
+pub(super) struct WorkFacts<'a> {
+    pub(super) began: Option<i64>,
+    pub(super) ended: Option<i64>,
+    /// The AI looks at it now.
+    pub(super) running: bool,
+    pub(super) answered: bool,
+    pub(super) err: Option<&'a str>,
+    pub(super) old: bool,
+    pub(super) gone: bool,
+    /// How its cluster is watched: "watch", "ai" or not.
+    pub(super) how: Option<&'a str>,
+    pub(super) ai_on: bool,
+}
+
+/// One line of the board: its tone, the state in words and how long it took. `None`: the case isn't the AI's
+/// (its cluster is watched without the AI and nothing was ever looked at), so it has no line.
+pub(super) fn work_state(w: &WorkFacts, now: i64) -> Option<(Tone, String, String)> {
+    let took = |end: i64| w.began.map(|b| super::companion::short_while(end - b)).unwrap_or("not known".into());
+    if w.running {
+        return Some((Tone::Info, "Running".into(), format!("{} so far", took(now))));
+    }
+    let done = w.ended.map(took).unwrap_or("not known".into());
+    if let Some(e) = w.err {
+        return Some((Tone::Warning, format!("Couldn't: {e}"), done));
+    }
+    if w.answered {
+        return Some((Tone::Success, "Answered".into(), done));
+    }
+    if w.began.is_some() {
+        // Its answer isn't with the case any more: it was taken on in the chat.
+        return Some((Tone::Success, "Answered, and taken on in the chat".into(), done));
+    }
+    if w.how != Some("ai") {
+        return None;
+    }
+    let why = if !w.ai_on {
+        "Not looked at: AI is off"
+    } else if w.old {
+        "Not looked at: it was there when watching began"
+    } else if w.gone {
+        "Not looked at: it went away first"
+    } else {
+        "Waits its turn (one at a time, a few an hour)"
+    };
+    Some((Tone::Muted, why.into(), "-".into()))
+}
+
+/// The board's heading: how many of each.
+pub(super) fn work_heading(states: &[Tone]) -> String {
+    let n = |t: Tone| states.iter().filter(|x| **x == t).count();
+    if states.is_empty() {
+        return "No investigations".into();
+    }
+    let parts: Vec<String> = [(n(Tone::Info), "running"), (n(Tone::Success), "answered"), (n(Tone::Warning), "failed"), (n(Tone::Muted), "not looked at")].into_iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect();
+    parts.join(", ")
+}
 
 /// The channels that report on a cluster: on, not paused by Air-gapped, and for all watched clusters or this one.
 pub(super) fn reports_to<'a>(channels: &'a [Channel], ctx: &str, airgapped: bool) -> Vec<&'a Channel> {
@@ -352,6 +412,7 @@ impl KubedogApp {
             go = match tab {
                 0 => self.agent_cases(ui),
                 1 => self.agent_did(ui),
+                3 => self.agent_work(ui),
                 _ => {
                     said(ui, "It watches while Kubedog is open on this computer. Cases are forgotten when Kubedog closes.", TEXT_PLACEHOLDER());
                     ui.add_space(6.0);
@@ -642,6 +703,40 @@ impl KubedogApp {
         go
     }
 
+    /// The board: every look the AI took at a case, newest first. Nothing is read or asked for it.
+    fn agent_work(&mut self, ui: &mut Ui) -> Option<Go> {
+        let now = kube::now_secs();
+        let (running, ai_on) = (self.companion_running(), self.prefs.ai.on);
+        let mut rows: Vec<(i64, Item)> = vec![];
+        let mut tones = vec![];
+        for c in &self.companion.cases {
+            let w = WorkFacts { began: c.work.as_ref().map(|w| w.began), ended: c.work.as_ref().and_then(|w| w.ended), running: running == Some(c.id), answered: c.chat.is_some(), err: c.ai_err.as_deref(), old: c.old, gone: c.gone.is_some(), how: self.watched(&c.sel.ctx), ai_on };
+            let Some((tone, state, took)) = work_state(&w, now) else { continue };
+            let by = c.work.as_ref().map(|w| if w.by.is_empty() { "not known".to_string() } else { w.by.clone() }).unwrap_or("-".into());
+            let at = w.began.unwrap_or(c.first);
+            let about = super::companion::about(&c.sel);
+            let cl = ctx_label(&c.sel.ctx);
+            let mut it = Item::new(tone, vec![ops::ago(now, Some(at)), cl.clone(), about.clone(), state.clone(), took.clone(), by.clone()]).tip(format!("{}\n{cl}\n{about}\n{state}\nTook: {took}\nAI: {by}", utc(at)));
+            it.go = Some(Go::Object(c.sel.clone()));
+            tones.push(tone);
+            rows.push((at, it));
+        }
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+        let items: Vec<Item> = rows.into_iter().map(|r| r.1).collect();
+        said(ui, "Every look the AI took at a case by itself. Questions you ask are in the chat, not here.", TEXT_PLACEHOLDER());
+        ui.add_space(6.0);
+        let none = if !ai_on {
+            "AI is off (Settings > AI), so nothing is investigated."
+        } else if !self.prefs.ai.watch.values().any(|w| w == "ai") {
+            "No cluster is watched with the AI: choose \"Watch, and let AI investigate\" for a cluster on the Cases tab."
+        } else {
+            "Nothing yet: the AI looks at a new problem once it has stayed for 20 seconds."
+        };
+        let go = ops::table(ui, "Investigations", &work_heading(&tones), &[("When", 1.0), ("Cluster", 1.0), ("About", 1.6), ("State", 2.8), ("Took", 0.8), ("AI", 1.4)], &items, 200, none);
+        said(ui, "Kept while Kubedog is open.", TEXT_PLACEHOLDER());
+        go
+    }
+
     /// For a picture (KUBEDOG_SHOT_CASES=1): once the made-up cases are there, the rest of what the page shows,
     /// in memory only: the first cluster watched with a name for reports, a last look, where the cases went, and
     /// log lines. Two made-up channels when there are none yet. Nothing is saved, nothing sent, no keychain.
@@ -688,7 +783,35 @@ mod tests {
     #[test]
     fn tabs_for_pictures() {
         assert_eq!((shot_tab("cases"), shot_tab("did"), shot_tab("channels"), shot_tab("2"), shot_tab("6")), (Some(0), Some(1), Some(2), Some(2), None));
-        assert_eq!(TABS.len(), 3);
+        assert_eq!((shot_tab("work"), shot_tab("3"), TABS.len()), (Some(3), Some(3), 4));
+    }
+
+    #[test]
+    fn the_board_of_the_ais_work() {
+        let base = WorkFacts { began: None, ended: None, running: false, answered: false, err: None, old: false, gone: false, how: Some("ai"), ai_on: true };
+        // Running: how long so far.
+        let s = work_state(&WorkFacts { began: Some(100), running: true, ..base }, 112).unwrap();
+        assert_eq!((s.0, s.1.as_str(), s.2.as_str()), (Tone::Info, "Running", "12s so far"));
+        // Answered and failed, with how long it took.
+        let s = work_state(&WorkFacts { began: Some(100), ended: Some(118), answered: true, ..base }, 900).unwrap();
+        assert_eq!((s.0, s.1.as_str(), s.2.as_str()), (Tone::Success, "Answered", "18s"));
+        let s = work_state(&WorkFacts { began: Some(100), ended: Some(102), err: Some("Its usage limit is reached."), ..base }, 900).unwrap();
+        assert_eq!((s.0, s.2.as_str()), (Tone::Warning, "2s"));
+        assert!(s.1.starts_with("Couldn't: Its usage"));
+        // A time that isn't known is said so, never made up.
+        assert_eq!(work_state(&WorkFacts { answered: true, ..base }, 900).unwrap().2, "not known");
+        // Taken on in the chat: still on the board.
+        assert!(work_state(&WorkFacts { began: Some(1), ended: Some(5), ..base }, 900).unwrap().1.contains("taken on"));
+        // Not looked at, and why.
+        assert!(work_state(&base, 900).unwrap().1.starts_with("Waits its turn"));
+        assert!(work_state(&WorkFacts { old: true, ..base }, 900).unwrap().1.contains("when watching began"));
+        assert!(work_state(&WorkFacts { gone: true, ..base }, 900).unwrap().1.contains("went away"));
+        assert!(work_state(&WorkFacts { ai_on: false, ..base }, 900).unwrap().1.contains("AI is off"));
+        // A cluster watched without the AI has no line, unless the AI did look once.
+        assert!(work_state(&WorkFacts { how: Some("watch"), ..base }, 900).is_none());
+        assert!(work_state(&WorkFacts { how: None, began: Some(1), ended: Some(2), answered: true, ..base }, 900).is_some());
+        assert_eq!(work_heading(&[Tone::Info, Tone::Success, Tone::Success, Tone::Warning, Tone::Muted]), "1 running, 2 answered, 1 failed, 1 not looked at");
+        assert_eq!(work_heading(&[]), "No investigations");
     }
 
     #[test]

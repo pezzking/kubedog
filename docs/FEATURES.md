@@ -271,6 +271,10 @@ The short version is in the [README](../README.md). This is the whole list.
   - *Cases:* a card per case, with where it was reported and when, or why it wasn't, and **Send again**.
   - *What it did:* every step, newest first: began watching, opened a case, AI investigated, sent, not sent (and
     why), held back, solved. Chips to show only some of them, the last 500 lines, and **Copy as text**.
+  - *Investigations:* one list of every look the AI took at a case by itself, newest first: running, answered,
+    couldn't (and why), or not looked at (and why: old problem, went away first, AI off, waits its turn), with how
+    long it took and which AI did it. A click goes to what the case is about. "Not known" where a time or the AI
+    isn't known. Kept while Kubedog is open.
   - *Ask about the cases:* a rounded box in the middle of the bottom of the page, on every tab, three lines high.
     At its bottom right it names the AI that will answer, with its model to choose (the same choice as in the
     chat's panel and Settings > AI, kept for the next questions too), and the button to send. A question typed there goes to the AI chat

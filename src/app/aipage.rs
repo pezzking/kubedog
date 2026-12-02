@@ -207,6 +207,7 @@ impl KubedogApp {
             View::Agent => match self.agent.tab {
                 0 => "the Ai-health-agent's cases".into(),
                 1 => "what the Ai-health-agent did".into(),
+                3 => "the Ai-health-agent's investigations".into(),
                 _ => "the Ai-health-agent's channels".into(),
             },
             View::Readiness => "readiness".into(),

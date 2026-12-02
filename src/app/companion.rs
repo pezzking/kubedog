@@ -36,6 +36,8 @@ pub(super) struct Case {
     /// The AI's investigation, when there is one.
     pub chat: Option<Chat>,
     pub ai_err: Option<String>,
+    /// The AI's look at it: when it began and ended, and which AI (empty when none could be chosen).
+    pub work: Option<AiWork>,
     tried: bool,
     /// When its cause was last looked for.
     looked: i64,
@@ -45,11 +47,19 @@ pub(super) struct Case {
     pub solved_sent: Vec<(String, i64, Result<(), String>)>,
 }
 
+/// One investigation by the AI, for the board on the Ai Agent page.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct AiWork {
+    pub began: i64,
+    pub ended: Option<i64>,
+    pub by: String,
+}
+
 #[cfg(test)]
 impl Case {
     /// A case for tests elsewhere (report.rs): open, not seen, never investigated.
     pub(super) fn for_test(id: u64, sel: Selected, tone: Tone, head: &str, cause: &str, first: i64, old: bool) -> Case {
-        Case { id, sel, tone, head: head.into(), cause: cause.into(), first, last: first, gone: None, old, report_old: false, seen: false, chat: None, ai_err: None, tried: false, looked: first, sent: vec![], solved_sent: vec![] }
+        Case { id, sel, tone, head: head.into(), cause: cause.into(), first, last: first, gone: None, old, report_old: false, seen: false, chat: None, ai_err: None, work: None, tried: false, looked: first, sent: vec![], solved_sent: vec![] }
     }
 }
 
@@ -93,7 +103,7 @@ fn sort_out(sights: &mut HashMap<Key, (i64, bool)>, ctx: &str, now: i64, first: 
 }
 
 /// What a case is about, for the log: "deployment web".
-fn about(s: &Selected) -> String {
+pub(super) fn about(s: &Selected) -> String {
     format!("{} {}", s.kind.singular(), s.name)
 }
 
@@ -109,6 +119,11 @@ impl KubedogApp {
     /// How a cluster is watched: "watch", "ai", or `None` when it isn't.
     pub(super) fn watched(&self, ctx: &str) -> Option<&str> {
         self.prefs.ai.watch.get(ctx).map(|s| s.as_str())
+    }
+
+    /// The case the AI looks at now.
+    pub(super) fn companion_running(&self) -> Option<u64> {
+        self.companion.chat.as_ref().map(|_| self.companion.case)
     }
 
     pub(super) fn companion_new(&self) -> usize {
@@ -180,7 +195,7 @@ impl KubedogApp {
             }
             self.companion.n += 1;
             let id = self.companion.n;
-            self.companion.cases.push(Case { id, sel: sel.clone(), tone: *t, head: head.clone(), cause: String::new(), first: now, last: now, gone: None, old, report_old: false, seen: false, chat: None, ai_err: None, tried: false, looked: now, sent: vec![], solved_sent: vec![] });
+            self.companion.cases.push(Case { id, sel: sel.clone(), tone: *t, head: head.clone(), cause: String::new(), first: now, last: now, gone: None, old, report_old: false, seen: false, chat: None, ai_err: None, work: None, tried: false, looked: now, sent: vec![], solved_sent: vec![] });
             news.push((sel.clone(), old));
             self.agent_log(report::Line { at: now, ctx: ctx.into(), step: report::Step::Opened, about: about(sel), note: format!("{}{}", head, if old { " (there since watching began)" } else { "" }), channel: None, case: Some(id) });
             self.report_case(id);
@@ -263,6 +278,8 @@ impl KubedogApp {
         self.add_standins(&mut names, &f);
         self.companion.chat = Some(Chat::alone(f, names));
         self.as_companion(|app| app.ai_go_on());
+        let by = self.companion.chat.as_ref().and_then(|c| c.to.as_ref()).map(|t| format!("{}{}", super::ai::label(t.id), if t.model.is_empty() { String::new() } else { format!(" ({})", t.model) })).unwrap_or_default();
+        self.companion.cases[i].work = Some(AiWork { began: now, ended: None, by });
         self.companion_done();
     }
 
@@ -281,6 +298,9 @@ impl KubedogApp {
         let Some(c) = self.companion.chat.take() else { return };
         let mut done = None;
         if let Some(x) = self.companion.cases.iter_mut().find(|x| x.id == self.companion.case) {
+            if let Some(w) = x.work.as_mut() {
+                w.ended = Some(kube::now_secs());
+            }
             let note = match c.trouble() {
                 Some(e) => {
                     x.ai_err = Some(e);
@@ -308,7 +328,7 @@ impl KubedogApp {
             for (i, (kind, name, head, cause, ago)) in [(Kind::Deployments, "web", "0/3 pods ready", "It runs out of memory", 420), (Kind::StatefulSets, "db", "2/3 pods ready", "It can't be placed on a node", 400), (Kind::Nodes, "worker-9", "Not ready", "no clear cause yet", 2390), (Kind::PersistentVolumeClaims, "data-db-2", "Pending", "No storage class has room", 2100)].into_iter().enumerate() {
                 let sel = Selected { ctx: ctx.clone(), kind, ns: if kind.namespaced() { "shop".into() } else { String::new() }, name: name.into() };
                 let chat = (i == 0).then(|| Chat::made_up(&sel));
-                self.companion.cases.push(Case { id: i as u64, sel, tone: if i == 1 { Tone::Warning } else { Tone::Danger }, head: head.into(), cause: cause.into(), first: now - ago, last: now, gone: (i == 3).then_some(now - 60), old: i == 2, report_old: false, seen: i > 0, chat, ai_err: (i == 1).then(|| "Its usage limit is reached. Try later.".to_string()), tried: false, looked: now, sent: vec![], solved_sent: vec![] });
+                self.companion.cases.push(Case { id: i as u64, sel, tone: if i == 1 { Tone::Warning } else { Tone::Danger }, head: head.into(), cause: cause.into(), first: now - ago, last: now, gone: (i == 3).then_some(now - 60), old: i == 2, report_old: false, seen: i > 0, chat, ai_err: (i == 1).then(|| "Its usage limit is reached. Try later.".to_string()), work: (i < 2).then(|| AiWork { began: now - ago + 25, ended: Some(now - ago + if i == 0 { 43 } else { 27 }), by: "Claude Code (made up)".into() }), tried: false, looked: now, sent: vec![], solved_sent: vec![] });
             }
         }
     }
@@ -449,7 +469,7 @@ impl KubedogApp {
 }
 
 /// A while in one unit, for a case card: "40s", "7m", "3h", "2d".
-fn short_while(s: i64) -> String {
+pub(super) fn short_while(s: i64) -> String {
     let s = s.max(0);
     if s < 60 {
         format!("{s}s")

@@ -8820,7 +8820,7 @@ mod tests {
             let _ = a.page_noun();
         }
         assert_eq!(a.incident.tab, 5);
-        assert_eq!(a.agent.tab, 2);
+        assert_eq!(a.agent.tab, 3);
     }
 
     #[test]
