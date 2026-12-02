@@ -44,6 +44,8 @@ pub(super) fn next(exit_ok: bool, said_fail: bool) -> Next {
 const IDLE_SECS: u64 = 30;
 /// Changes are put into a list at most this often, so a busy cluster doesn't rebuild every table all the time.
 const APPLY_EVERY: Duration = Duration::from_millis(700);
+/// The rows of a followed list are made again at least this often (seconds), for what counts time in them.
+const AGES_EVERY: u64 = 5;
 /// At most this many watches per cluster (each is a kubectl that keeps running).
 const MOST: usize = 8;
 /// After a watch couldn't be kept up, the list is read again every few seconds for this long.
@@ -413,6 +415,8 @@ pub(super) struct Live {
     got: Arc<Mutex<Got>>,
     applied: Instant,
     started: Instant,
+    /// When the rows were last made: ages and "x ago" in them go on counting though nothing is read again.
+    rows_at: Instant,
 }
 
 impl Live {
@@ -548,7 +552,7 @@ impl KubedogApp {
             return;
         }
         let (Some(path), Some(names)) = (path(kind, None), gv(kind)) else { return };
-        let w = Live { stop: Arc::new(AtomicBool::new(false)), child: Arc::new(Mutex::new(None)), got: Arc::new(Mutex::new(Got::default())), applied: Instant::now(), started: Instant::now() };
+        let w = Live { stop: Arc::new(AtomicBool::new(false)), child: Arc::new(Mutex::new(None)), got: Arc::new(Mutex::new(Got::default())), applied: Instant::now(), started: Instant::now(), rows_at: Instant::now() };
         let (k, ctx, stop, child, got, egui_ctx) = (self.kubectl.clone(), ctx.to_string(), w.stop.clone(), w.child.clone(), w.got.clone(), self.egui_ctx.clone());
         std::thread::spawn(move || watch_loop(k, ctx, path, names, rv, stop, child, got, egui_ctx));
         self.live.insert(key.to_string(), w);
@@ -586,6 +590,17 @@ impl KubedogApp {
             if waiting {
                 self.egui_ctx.request_repaint_after(APPLY_EVERY);
             }
+            // Nothing is read again, so the rows are made again now and then: an age of "40s" mustn't stand still.
+            let every = self.prefs.refresh_secs.max(AGES_EVERY);
+            if w.rows_at.elapsed().as_secs() >= every {
+                w.rows_at = Instant::now();
+                if let Some(st) = self.lists.get_mut(&key) {
+                    st.rows = st.items.iter().map(|o| make_row(kind, o)).collect();
+                    st.gen += 1;
+                }
+            }
+            self.egui_ctx.request_repaint_after(Duration::from_secs(every));
+            let Some(w) = self.live.get_mut(&key) else { continue };
             if !evs.is_empty() {
                 w.applied = Instant::now();
                 let st = self.lists.entry(key.clone()).or_default();
