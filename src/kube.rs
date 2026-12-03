@@ -311,11 +311,13 @@ impl Kubectl {
         let bin = std::env::var_os("KUBEDOG_KUBECTL")
             .map(PathBuf::from)
             .filter(|p| p.is_file())
+            // The one that came with Kubedog (the Windows installer brings a recent one) goes first: an older kubectl
+            // found on PATH can be many versions behind and miss what Kubedog uses (before 1.34, the path of a
+            // proxy's address in reads by path).
+            .or_else(|| beside_kubedog("kubectl").filter(|_| real))
             .or_else(|| find_program("kubectl").filter(|_| real))
             // OpenShift's own program takes the same commands; closed-off networks often have only that one.
             .or_else(|| find_program("oc").filter(|_| real))
-            // The one that came with Kubedog (the Windows installer can bring it), when the computer has none.
-            .or_else(|| beside_kubedog("kubectl").filter(|_| real))
             // For trying what a computer without kubectl sees.
             .filter(|_| std::env::var_os("KUBEDOG_NO_KUBECTL").is_none());
         let kubeconfig = std::env::var("KUBEDOGCONFIG")

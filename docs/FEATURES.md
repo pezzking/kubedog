@@ -424,6 +424,10 @@ The short version is in the [README](../README.md). This is the whole list.
     by itself: 1 channel is paused", a click leads to the channels and puts the note away) and Settings > About
     says it too. Channels that are switched off aren't counted, there or on the Channels tab, where they show as off.
     A form for a new channel of another kind that was open when Air-gapped came on doesn't save.
+- **On Windows the kubectl that came with Kubedog goes first**: the installer brings a recent kubectl, and Kubedog
+  uses it even when an older one is on the PATH (an old kubectl can miss what Kubedog uses: before 1.34 it drops the
+  path of a proxy's address, such as Rancher's, from reads by path). Unticked while installing, the computer's own
+  kubectl (or `oc`) is used. Terminals keep the computer's own.
 - **Tools installed with mise are found**: `kubectl`, `oc`, `helm`, kubectl's plugins and the AI programs (Claude
   Code, Codex). mise puts its programs on the PATH only inside a shell, which an app started from the Dock or the
   Start menu isn't in, so Kubedog looks in mise's own folder: per tool the version mise calls the latest, and the
