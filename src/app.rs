@@ -2923,6 +2923,8 @@ pub(crate) struct Prefs {
     update_check: bool,
     update_last: i64,
     update_latest: String,
+    /// What GitHub says is new in `update_latest` (its release notes, as text), for Settings > About.
+    update_notes: String,
     update_skip: String,
     /// When GitHub was last asked by itself, answered or not (clock time).
     update_tried: i64,
@@ -3109,6 +3111,7 @@ impl Default for Prefs {
             update_check: true,
             update_last: 0,
             update_latest: String::new(),
+            update_notes: String::new(),
             update_skip: String::new(),
             update_tried: 0,
             update_fails: 0,
@@ -3196,6 +3199,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         update_check: v["update_check"].as_bool().unwrap_or(true),
         update_last: v["update_last"].as_i64().unwrap_or(0),
         update_latest: v["update_latest"].as_str().unwrap_or("").to_string(),
+        update_notes: v["update_notes"].as_str().unwrap_or("").to_string(),
         update_skip: v["update_skip"].as_str().unwrap_or("").to_string(),
         update_tried: v["update_tried"].as_i64().unwrap_or(0),
         update_fails: v["update_fails"].as_u64().unwrap_or(0).min(1000) as u32,
@@ -3356,6 +3360,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "update_check": p.update_check,
         "update_last": p.update_last,
         "update_latest": p.update_latest,
+        "update_notes": p.update_notes,
         "update_skip": p.update_skip,
         "update_tried": p.update_tried,
         "update_fails": p.update_fails,

@@ -1262,7 +1262,7 @@ impl KubedogApp {
                         Some(f) => match (&f.problem, f.login) {
                             (Some(e), _) => (WARNING(), e.clone()),
                             (None, Some(false)) => (WARNING(), format!("{}, not logged in", f.version)),
-                            _ => (SUCCESS(), format!("{}, {}{}", f.version, if f.login == Some(true) { "logged in" } else { "login not known" }, if f.walled { ", the system keeps it out of your files" } else if *id == "codex" { ", can read your files" } else { "" })),
+                            _ => (SUCCESS(), format!("{}, {}{}", f.version, if f.env_key { "with the API key from the environment" } else if f.login == Some(true) { "logged in" } else { "login not known" }, if f.walled { ", the system keeps it out of your files" } else if *id == "codex" { ", can read your files" } else { "" })),
                         },
                     },
                     "ollama" => match &s.ollama {

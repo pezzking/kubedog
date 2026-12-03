@@ -6,7 +6,7 @@ use work::said;
 /// What stays with the computer it was made on: what was open, where its programs are, which logins its keychain
 /// holds, and which clusters start with changes allowed (a file never takes protection away).
 /// (Protection travels, but a file only adds to it: see `import_into`. The old "open_*" keys aren't read any more.)
-const LOCAL: [&str; 15] = ["rights", "filters", "kubeconfigs", "session", "contexts", "kubectl_path", "logins", "open_at_start", "open_all", "update_last", "update_latest", "update_skip", "update_tried", "update_fails", "airgapped_auto"];
+const LOCAL: [&str; 16] = ["rights", "filters", "kubeconfigs", "session", "contexts", "kubectl_path", "logins", "open_at_start", "open_all", "update_last", "update_latest", "update_notes", "update_skip", "update_tried", "update_fails", "airgapped_auto"];
 
 #[derive(Default)]
 pub(super) struct Backup {
@@ -435,7 +435,7 @@ impl KubedogApp {
         p.airgapped_auto = now.airgapped && now.airgapped_auto;
         p.update_check &= now.update_check;
         (p.update_tried, p.update_fails, p.update_last) = (now.update_tried, now.update_fails, now.update_last);
-        (p.update_latest, p.update_skip) = (now.update_latest.clone(), now.update_skip.clone());
+        (p.update_latest, p.update_skip, p.update_notes) = (now.update_latest.clone(), now.update_skip.clone(), now.update_notes.clone());
         // The channels as they are here now (one changed or removed since the file was read stays so), with the
         // file's new ones added again.
         p.channels = merge_channels(&now.channels, &std::mem::take(&mut self.backup.brought), id_seed()).0;

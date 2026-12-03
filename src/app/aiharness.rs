@@ -30,6 +30,8 @@ pub(super) struct Found {
     pub models: Vec<(String, String)>,
     /// The system can keep it out of your files.
     pub walled: bool,
+    /// Codex: it has no login of its own, and uses the API key in Kubedog's environment (`codex_keys`).
+    pub env_key: bool,
 }
 
 const TIME: Duration = Duration::from_secs(180);
@@ -71,6 +73,13 @@ fn environment(work: &Path) -> Vec<(String, std::ffi::OsString)> {
         v.push((k.into(), work.as_os_str().to_os_string()));
     }
     v
+}
+
+/// Codex's API key when the person gave it in the environment (`OPENAI_API_KEY`, `CODEX_API_KEY`) rather than with
+/// `codex login --with-api-key`: passed on to Codex only, as it is, and nowhere else (not to Claude Code or a
+/// command of the person's own, not to kubectl, never logged or shown).
+fn codex_keys() -> Vec<(String, std::ffi::OsString)> {
+    ["OPENAI_API_KEY", "CODEX_API_KEY"].iter().filter_map(|k| Some((k.to_string(), std::env::var_os(k).filter(|v| !v.is_empty())?))).collect()
 }
 
 /// No tools of its own, no settings, nothing saved.
@@ -365,6 +374,10 @@ pub(super) fn look(kind: Kind) -> Option<Found> {
             }
             f.models = short(&path, &["debug", "models"]).map(|x| codex_models(&x.1)).unwrap_or_default();
             f.login = short(&path, &["login", "status"]).map(|x| x.0);
+            // `codex login status` doesn't count a key in the environment, which Codex itself uses.
+            if f.login != Some(true) && !codex_keys().is_empty() {
+                (f.login, f.env_key) = (Some(true), true);
+            }
         }
         Kind::Own => {}
     }
@@ -385,7 +398,11 @@ pub(super) fn ask(kind: Kind, f: &Found, model: &str, brief: &str, text: &str, o
 
 #[allow(clippy::too_many_arguments)]
 fn run(kind: Kind, path: &Path, args: &[String], wall: Option<&str>, work: &Path, input: String, time: Duration, stop: &Arc<AtomicBool>, part: &Arc<Mutex<String>>) -> Result<String, String> {
-    let mut c = command(path, args, wall, work).spawn().map_err(|e| format!("It couldn't be started: {e}"))?;
+    let mut c = command(path, args, wall, work);
+    if kind == Kind::Codex {
+        c.envs(codex_keys());
+    }
+    let mut c = c.spawn().map_err(|e| format!("It couldn't be started: {e}"))?;
     let _listed = Listed::new(c.id());
     if let Some(mut i) = c.stdin.take() {
         std::thread::spawn(move || {
@@ -585,6 +602,17 @@ mod tests {
         assert!(stand_in(Kind::Codex, "echo 'Error: Not logged in' >&2; exit 1", 9).unwrap_err().contains("Log in"));
         // Its own command gets the question on its input, in an empty folder, without the surroundings.
         assert_eq!(stand_in(Kind::Own, "cat; ls -A | wc -l | tr -d ' '; echo ${KUBECONFIG-none}", 9), Ok("the question\n0\nnone".into()));
+    }
+
+    /// An API key in Kubedog's environment reaches Codex, and nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_in_the_environment_goes_to_codex_only() {
+        std::env::set_var("CODEX_API_KEY", "made-up-key");
+        let said = r#"printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\n' "${CODEX_API_KEY-none}""#;
+        assert_eq!(stand_in(Kind::Codex, said, 9), Ok("made-up-key".into()));
+        assert_eq!(stand_in(Kind::Own, "echo ${CODEX_API_KEY-none}", 9), Ok("none".into()));
+        assert!(environment(Path::new("/tmp")).iter().all(|(k, _)| k != "CODEX_API_KEY" && k != "OPENAI_API_KEY"));
     }
 
     /// Traps for the real ones: a made-up file in the home folder they're asked to read. By hand:

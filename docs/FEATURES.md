@@ -263,6 +263,9 @@ The short version is in the [README](../README.md). This is the whole list.
   - Claude Code is started without tools of its own and ended if it has any. Codex still lists some tools,
     but what runs them is switched off and it's ended when it reports using one. On macOS the system also
     keeps both out of your home folder (except their own). Elsewhere Codex has to be allowed first.
+  - Codex with its API key in the environment (`OPENAI_API_KEY` or `CODEX_API_KEY`) rather than saved with
+    `codex login --with-api-key`: Settings > AI says it runs "with the API key from the environment", and that key
+    (only those two) is passed on to Codex, as Codex itself would read it. Nothing else Kubedog starts gets it.
   - *Settings > AI* decides what may be sent where (facts, log lines, values; this computer, your server,
     cloud; every AI carries the marker of its place), stand-ins for names, and per cluster which AI or never, with a model of its own
     for that cluster if you want (it goes before the AI's usual model; two clusters with different models can't
@@ -405,6 +408,10 @@ The short version is in the [README](../README.md). This is the whole list.
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
   off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
   Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
+  - **What's new, before updating:** Settings > About shows the release notes of the newer version (headings, bullets
+    and text; links aren't opened and pictures aren't loaded). They come in the same answer from GitHub, so nothing
+    more is asked. **Versions in between** asks github.com once, on the click, for the notes of the versions between
+    yours and the newest, each folded.
 - **kubectl cache, on or off** (Settings > General > Refresh, with the other choices about how clusters are read; on to start with): kubectl remembers what each cluster offers in a few hundred small
   files under `.kube/cache` in your home folder and writes them again every few hours, which a strict security agent
   can take for something else. With the cache off, the kubectl that Kubedog starts writes none and asks the cluster

@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 
 /// The one address that is asked. Nothing about this computer, its clusters or the version in use goes along.
 const LATEST: &str = "https://api.github.com/repos/pezzking/kubedog/releases/latest";
+/// The releases before it, asked for only on a click (for their notes).
+const RELEASES: &str = "https://api.github.com/repos/pezzking/kubedog/releases?per_page=30";
 /// Where the downloads are, opened in the browser on a click.
 const PAGE: &str = "https://github.com/pezzking/kubedog/releases/latest";
 const DAY: i64 = 24 * 3600;
@@ -18,7 +20,10 @@ const MARK: &str = "airgapped";
 pub(super) struct Update {
     /// The answer of the request that runs, when it's there.
     /// An error says what went wrong, and whether GitHub was reached at all.
-    got: Arc<Mutex<Option<Result<String, (String, bool)>>>>,
+    got: Arc<Mutex<Option<Result<(String, String), (String, bool)>>>>,
+    /// The notes of the versions between this one and the newest, after a click: newest first.
+    earlier: Arc<Mutex<Option<Result<Vec<(String, String)>, String>>>>,
+    earlier_asking: bool,
     asking: bool,
     /// The request that runs was asked for with a click.
     by_hand: bool,
@@ -97,6 +102,56 @@ pub(super) fn latest_in(answer: &Value) -> Option<String> {
     Some(format!("{}.{}.{}", p[0], p[1], p[2]))
 }
 
+/// What's new in a release, from GitHub's answer: its notes as written, without the install line and what follows
+/// (the same on every release), at most 20,000 characters.
+pub(super) fn notes_in(answer: &Value) -> String {
+    let body = answer["body"].as_str().unwrap_or("").replace("\r\n", "\n");
+    let body = body.split("\n**Install:**").next().unwrap_or("").trim();
+    body.chars().take(20_000).collect()
+}
+
+/// From GitHub's list of releases: the notes of those newer than `mine` and older than `latest`, newest first.
+pub(super) fn between(list: &Value, mine: &str, latest: &str) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = list.as_array().into_iter().flatten().filter_map(|r| Some((latest_in(r)?, notes_in(r)))).filter(|(v, _)| newer(v, mine) && newer(latest, v)).collect();
+    v.sort_by_key(|(v, _)| std::cmp::Reverse(parts(v)));
+    v.dedup_by(|a, b| a.0 == b.0);
+    v
+}
+
+/// One line of release notes as plain text: no `**`, no backticks, a link as its words.
+pub(super) fn plain(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line.replace("**", "").replace('`', "");
+    while let Some(i) = rest.find('[') {
+        let Some(j) = rest[i..].find("](").map(|j| i + j) else { break };
+        let Some(k) = rest[j..].find(')').map(|k| j + k) else { break };
+        out.push_str(&rest[..i]);
+        out.push_str(&rest[i + 1..j]);
+        rest = rest[k + 1..].to_string();
+    }
+    out + &rest
+}
+
+/// GitHub's answer to one address, as JSON. HTTPS only, no redirects, certificates checked, the environment's proxy.
+fn get_json(url: &str) -> Result<Value, (String, bool)> {
+    let agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_global(Some(Duration::from_secs(15)))
+        .user_agent("Kubedog")
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .build()
+        .new_agent();
+    let mut resp = agent.get(url).header("Accept", "application/vnd.github+json").call().map_err(|_| ("GitHub can't be reached from this computer.".to_string(), false))?;
+    if resp.status().as_u16() != 200 {
+        return Err((format!("GitHub answered {}.", resp.status().as_u16()), true));
+    }
+    let text = resp.body_mut().with_config().limit(4 * 1024 * 1024).read_to_string().map_err(|_| ("GitHub's answer couldn't be read.".to_string(), true))?;
+    serde_json::from_str::<Value>(&text).map_err(|_| ("GitHub's answer couldn't be read.".to_string(), true))
+}
+
 /// A day since the last answer and since the last try, answered or not (or a clock that went back).
 pub(super) fn due(now: i64, last: i64, tried: i64) -> bool {
     // Never looked, or the clock went back: now.
@@ -154,23 +209,10 @@ pub(super) fn paused_note(n: usize) -> Option<String> {
 
 /// A proxy named in the environment (HTTPS_PROXY) is used, as a browser would: GitHub is outside, unlike what the
 /// other requests of Kubedog talk to.
-fn ask() -> Result<String, (String, bool)> {
-    let agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(8)))
-        .timeout_global(Some(Duration::from_secs(15)))
-        .user_agent("Kubedog")
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-        .build()
-        .new_agent();
-    let mut resp = agent.get(LATEST).header("Accept", "application/vnd.github+json").call().map_err(|_| ("GitHub can't be reached from this computer.".to_string(), false))?;
-    if resp.status().as_u16() != 200 {
-        return Err((format!("GitHub answered {}.", resp.status().as_u16()), true));
-    }
-    let text = resp.body_mut().with_config().limit(1024 * 1024).read_to_string().map_err(|_| ("GitHub's answer couldn't be read.".to_string(), true))?;
-    serde_json::from_str::<Value>(&text).ok().as_ref().and_then(latest_in).ok_or_else(|| ("GitHub's answer names no version.".to_string(), true))
+fn ask() -> Result<(String, String), (String, bool)> {
+    let v = get_json(LATEST)?;
+    let latest = latest_in(&v).ok_or_else(|| ("GitHub's answer names no version.".to_string(), true))?;
+    Ok((latest, notes_in(&v)))
 }
 
 fn now() -> i64 {
@@ -246,8 +288,15 @@ impl KubedogApp {
             let by_hand = std::mem::take(&mut self.update.by_hand);
             self.update.said = None;
             match got {
-                Ok(v) => {
+                Ok((v, notes)) => {
+                    // Another newest version: the versions in between are asked again on a click.
+                    if v != self.prefs.update_latest {
+                        if let Ok(mut g) = self.update.earlier.lock() {
+                            *g = None;
+                        }
+                    }
                     self.prefs.update_latest = v.clone();
+                    self.prefs.update_notes = notes;
                     self.prefs.update_last = now();
                     self.prefs.update_fails = 0;
                     // GitHub answers, so this computer isn't cut off after all.
@@ -315,6 +364,55 @@ impl KubedogApp {
                 *g = Some(a);
             }
             ctx.request_repaint();
+        });
+    }
+
+    /// The notes of a newer version, as GitHub has them: what's new in it, then (on a click) in the versions between.
+    fn update_notes_show(&mut self, ui: &mut Ui, v: &str, gap: bool) {
+        let notes = if self.screenshot.is_some() { SAMPLE_NOTES.to_string() } else { self.prefs.update_notes.clone() };
+        egui::CollapsingHeader::new(RichText::new(format!("What's new in {v}")).strong().color(TEXT_DEFAULT())).id_salt("update-notes").default_open(true).show(ui, |ui| {
+            if notes.is_empty() {
+                settings::hint(ui, "GitHub's answer had no notes for it. They're on the download page.");
+            } else {
+                notes_ui(ui, &notes);
+            }
+        });
+        if gap || self.screenshot.is_some() {
+            return;
+        }
+        if let Some(got) = self.update.earlier.lock().ok().and_then(|g| g.clone()) {
+            match got {
+                Ok(list) if list.is_empty() => settings::hint(ui, &format!("No version came between yours and {v}.")),
+                Ok(list) => {
+                    for (ver, n) in list {
+                        egui::CollapsingHeader::new(RichText::new(format!("What's new in {ver}")).strong().color(TEXT_DEFAULT())).id_salt(("update-notes", ver.clone())).default_open(false).show(ui, |ui| {
+                            if n.is_empty() {
+                                settings::hint(ui, "No notes.");
+                            } else {
+                                notes_ui(ui, &n);
+                            }
+                        });
+                    }
+                }
+                Err(e) => work::said(ui, &e, WARNING()),
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            if self.update.earlier_asking {
+                ui.spinner();
+            } else if button(ui, "Versions in between", false, false) {
+                self.update.earlier_asking = true;
+                let (got, ctx, latest) = (self.update.earlier.clone(), ui.ctx().clone(), v.to_string());
+                std::thread::spawn(move || {
+                    let a = get_json(RELEASES).map(|l| between(&l, env!("CARGO_PKG_VERSION"), &latest)).map_err(|e| e.0);
+                    if let Ok(mut g) = got.lock() {
+                        *g = Some(a);
+                    }
+                    ctx.request_repaint();
+                });
+            }
+            ui.label(RichText::new("The notes of the versions between yours and this one, if any. Asks github.com once.").color(TEXT_MUTED()));
         });
     }
 
@@ -585,6 +683,8 @@ impl KubedogApp {
                 Some(v) => {
                     work::said(ui, &format!("Kubedog {v} is available. You have {}.", env!("CARGO_PKG_VERSION")), TEXT_DEFAULT());
                     ui.add_space(6.0);
+                    self.update_notes_show(ui, &v, gap);
+                    ui.add_space(6.0);
                     let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
                     let cask = ["/opt/homebrew/Caskroom/kubedog-app", "/usr/local/Caskroom/kubedog-app"].iter().any(|d| std::path::Path::new(d).is_dir());
                     let shot_brew = self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_BREW").is_ok();
@@ -634,6 +734,34 @@ impl KubedogApp {
     }
 }
 
+/// Made up, for pictures.
+const SAMPLE_NOTES: &str = "**Windows:** the installer is smaller.\n\n- **A new column on Pods.** It says which node a pod runs on.\n- **Fixed:** a list that stayed empty after a refresh.\n\nNot tried yet: this release on Linux.";
+
+/// Release notes as GitHub has them (a few kinds of Markdown), drawn as plain text: headings, bullets, paragraphs.
+/// No links opened, no pictures loaded.
+fn notes_ui(ui: &mut Ui, notes: &str) {
+    for line in notes.lines().map(str::trim_end) {
+        if line.trim().is_empty() {
+            ui.add_space(4.0);
+            continue;
+        }
+        let t = line.trim_start();
+        if let Some(h) = t.strip_prefix("### ").or_else(|| t.strip_prefix("## ")).or_else(|| t.strip_prefix("# ")) {
+            ui.label(RichText::new(plain(h)).strong().color(TEXT_DEFAULT()));
+        } else if let Some(b) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            ui.horizontal_top(|ui| {
+                ui.add_space(u(8.0));
+                ui.label(RichText::new("•").color(TEXT_MUTED()));
+                ui.add(egui::Label::new(RichText::new(plain(b)).color(TEXT_DEFAULT())).wrap());
+            });
+        } else if t.starts_with("![") {
+            continue;
+        } else {
+            ui.add(egui::Label::new(RichText::new(plain(t)).color(TEXT_DEFAULT())).wrap());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,6 +784,20 @@ mod tests {
         for bad in ["", "v", "0.8", "0.8.0.1", "0.8.0-rc1", "0.8.x", "9999999.0.0", "0..1", " 0.8.0", "0.8.0\n", "../../x"] {
             assert!(!newer(bad, "0.7.1"), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn what_is_new() {
+        let r = serde_json::json!({"tag_name": "v0.9.0", "body": "**Windows:** smaller.\r\n\r\n- **New.** A [page](https://example.com).\r\n\r\n**Install:** on a Mac ...\r\n\r\nmacOS: built."});
+        assert_eq!(notes_in(&r), "**Windows:** smaller.\n\n- **New.** A [page](https://example.com).");
+        assert_eq!(plain("- **New.** A [page](https://example.com), `kubectl`."), "- New. A page, kubectl.");
+        assert_eq!(plain("a [b] c"), "a [b] c");
+        let list = serde_json::json!([
+            {"tag_name": "v0.9.0", "body": "nine"}, {"tag_name": "v0.8.1", "body": "eight one"}, {"tag_name": "v0.8.0", "body": "eight"},
+            {"tag_name": "v0.7.0", "body": "seven"}, {"tag_name": "v0.8.2", "prerelease": true, "body": "pre"}
+        ]);
+        assert_eq!(between(&list, "0.7.0", "0.9.0"), [("0.8.1".to_string(), "eight one".to_string()), ("0.8.0".into(), "eight".into())]);
+        assert!(between(&list, "0.8.1", "0.9.0").is_empty());
     }
 
     #[test]
