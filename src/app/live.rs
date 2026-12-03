@@ -130,6 +130,28 @@ pub(super) fn direct() -> bool {
     !cfg!(test) && DIRECT.load(Ordering::Relaxed)
 }
 
+/// Whether this cluster's lists may be read by path with this kubectl (see `Kubectl::raw_ok`).
+pub(super) fn direct_for(k: &Kubectl, ctx: &str) -> bool {
+    direct() && k.raw_ok(ctx)
+}
+
+/// How a cluster is asked for its version: by path when that works for it, else `kubectl version`. Both answers
+/// are read by `version_of`.
+pub(super) fn version_args(k: &Kubectl, ctx: &str) -> Vec<String> {
+    let mut a: Vec<String> = vec!["--context".into(), ctx.into()];
+    if direct_for(k, ctx) {
+        a.extend(["get".into(), "--raw".into(), "/version".into()]);
+    } else {
+        a.extend(["version".into(), "-o".into(), "json".into()]);
+    }
+    a.push(format!("--request-timeout={}", kube::REQUEST_TIMEOUT));
+    a
+}
+
+pub(super) fn version_of(v: &Value) -> String {
+    v["gitVersion"].as_str().or_else(|| v["serverVersion"]["gitVersion"].as_str()).unwrap_or("").to_string()
+}
+
 /// A whole list by its path, in the cluster or one namespace. kubectl then doesn't first ask the cluster for all
 /// it offers (about a hundred requests, slow through some proxies). None: not read this way (secrets, a kind
 /// without a path, a cluster that doesn't know the path), so it's asked for by name as before.
@@ -783,7 +805,7 @@ impl KubedogApp {
             };
             let mut out = format!("start\t{}\n", timed(&["version".into(), "--client".into(), "-o".into(), "json".into()]));
             for c in ctxs {
-                out.push_str(&format!("ask\t{c}\t{}\n", timed(&["--context".into(), c.clone(), "get".into(), "--raw".into(), "/version".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])));
+                out.push_str(&format!("ask\t{c}\t{}\n", timed(&version_args(k, &c))));
             }
             Msg::Text { key: "speed".into(), result: Ok(out) }
         });
@@ -878,6 +900,12 @@ mod tests {
         assert!(r.feed(br#"{"items":"x"}"#).is_err());
         let mut r = ListRead::default();
         assert!(r.feed(b"hello").unwrap().is_empty() && r.end().is_err());
+    }
+
+    #[test]
+    fn a_version_said_either_way() {
+        assert_eq!(version_of(&json!({"gitVersion": "v1.35.0"})), "v1.35.0");
+        assert_eq!(version_of(&json!({"clientVersion": {"gitVersion": "v1.28.4"}, "serverVersion": {"gitVersion": "v1.35.0"}})), "v1.35.0");
     }
 
     #[test]

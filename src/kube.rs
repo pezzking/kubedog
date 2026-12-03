@@ -265,6 +265,44 @@ pub fn without_cache(args: &[String], dir: &str) -> Vec<String> {
     v
 }
 
+/// Per kubectl program: whether it keeps the path of a cluster's address in a read by path.
+static KEEPS: std::sync::Mutex<Vec<(String, Option<bool>)>> = std::sync::Mutex::new(Vec::new());
+/// Per context whose address has a path: that path, when it's made only of what may stand in one; None when not.
+static SERVER_PATHS: std::sync::RwLock<Vec<(String, Option<String>)>> = std::sync::RwLock::new(Vec::new());
+
+/// What the kubeconfig says now.
+pub fn set_server_paths(contexts: &[ContextInfo]) {
+    let v = contexts.iter().filter_map(|c| address_path(&c.server).map(|p| (c.name.clone(), p))).collect();
+    if let Ok(mut w) = SERVER_PATHS.write() {
+        *w = v;
+    }
+}
+
+/// None: the context's address has no path. Some(None): it has one that isn't used (odd characters).
+fn server_path(ctx: &str) -> Option<Option<String>> {
+    SERVER_PATHS.read().ok()?.iter().find(|(c, _)| c == ctx).map(|(_, p)| p.clone())
+}
+
+/// The path of an address: None when there's none; Some(None) when it holds anything but letters, digits and
+/// `-._~/`.
+pub fn address_path(server: &str) -> Option<Option<String>> {
+    let rest = server.split_once("://").map(|x| x.1).unwrap_or(server);
+    let path = rest.split_once('/').map(|x| x.1)?.split(['?', '#']).next()?.trim_matches('/');
+    if path.is_empty() {
+        return None;
+    }
+    let fine = path.len() <= 200 && !path.contains("//") && !path.split('/').any(|s| s == "." || s == "..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/".contains(&b));
+    Some(fine.then(|| format!("/{path}")))
+}
+
+/// From kubectl's version ("v1.33.5"): whether it keeps the path (1.34 and later). Tried: 1.28, 1.30, 1.32 and
+/// 1.33 drop it, 1.34 and 1.37 keep it.
+pub fn keeps_path(version: &str) -> Option<bool> {
+    let mut p = version.trim().trim_start_matches('v').split('.').map(|x| x.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().ok());
+    let (major, minor) = (p.next().flatten()?, p.next().flatten()?);
+    Some(major > 1 || (major == 1 && minor >= 34))
+}
+
 impl Kubectl {
     pub fn detect() -> Self {
         // Tests never start the computer's own kubectl, helm or plugin (it would read the real kubeconfig, and a
@@ -294,6 +332,8 @@ impl Kubectl {
     }
 
     pub fn command(&self, args: &[String]) -> Option<Command> {
+        let fixed = self.raw_fixed(args);
+        let args: &[String] = fixed.as_deref().unwrap_or(args);
         if let Some(w) = &self.wsl {
             return Some(Self::in_wsl(w, &w.kubectl, args));
         }
@@ -305,6 +345,44 @@ impl Kubectl {
         };
         self.prepare(&mut c);
         Some(c)
+    }
+
+    /// Whether this kubectl keeps the path of a cluster's address (`https://host/k8s/clusters/x`, as behind
+    /// Rancher) in a read by path (`get --raw`). kubectl before 1.34 drops it and asks the proxy itself. Asked once
+    /// per program (`kubectl version --client`, no cluster); None when its version isn't known.
+    pub fn keeps_path(&self) -> Option<bool> {
+        let who = format!("{:?}|{:?}", self.bin, self.wsl.as_ref().map(|w| (&w.linux, &w.kubectl)));
+        let mut m = KEEPS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, b)) = m.iter().find(|(w, _)| *w == who) {
+            return *b;
+        }
+        let b = self.run(&["version".into(), "--client".into(), "-o".into(), "json".into()]).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["clientVersion"]["gitVersion"].as_str().and_then(keeps_path));
+        m.push((who, b));
+        b
+    }
+
+    /// Whether reads by path work for this cluster with this kubectl: always where the address has no path; where
+    /// it has one, when kubectl's version is known (an old one is given the whole path, see `raw_fixed`).
+    pub fn raw_ok(&self, ctx: &str) -> bool {
+        match server_path(ctx) {
+            None => true,
+            Some(None) => false,
+            Some(Some(_)) => self.keeps_path().is_some(),
+        }
+    }
+
+    /// For a kubectl that drops the path of the cluster's address: a read by path gets that path in front.
+    fn raw_fixed(&self, args: &[String]) -> Option<Vec<String>> {
+        let at = args.iter().position(|a| a == "--raw")?;
+        let path = args.get(at + 1).filter(|p| p.starts_with('/'))?;
+        let ctx = args.iter().position(|a| a == "--context").and_then(|i| args.get(i + 1))?;
+        let Some(Some(front)) = server_path(ctx) else { return None };
+        if self.keeps_path() != Some(false) || path.starts_with(&format!("{front}/")) {
+            return None;
+        }
+        let mut v = args.to_vec();
+        v[at + 1] = format!("{front}{path}");
+        Some(v)
     }
 
     /// A program of the Linux, with its own path and kubeconfig: nothing of this computer's is handed over.
@@ -661,6 +739,45 @@ pub fn age_secs(ts: &str) -> i64 {
 
 #[cfg(test)]
 mod wsl_tests {
+    #[test]
+    fn a_proxy_path_in_reads_by_path() {
+        assert_eq!(address_path("https://rancher.example.com/k8s/clusters/c-abcde"), Some(Some("/k8s/clusters/c-abcde".into())));
+        assert_eq!(address_path("https://192.0.2.1:6443/prefix/"), Some(Some("/prefix".into())));
+        assert_eq!(address_path("https://192.0.2.1:6443"), None);
+        assert_eq!(address_path("https://192.0.2.1:6443/"), None);
+        assert_eq!(address_path("https://192.0.2.1/a b"), Some(None));
+        assert_eq!(address_path("https://192.0.2.1/a/../b"), Some(None));
+        assert_eq!(address_path("https://192.0.2.1/a%2Fb"), Some(None));
+        assert_eq!((keeps_path("v1.28.15"), keeps_path("v1.33.5"), keeps_path("v1.34.1"), keeps_path("v1.37.3"), keeps_path("x")), (Some(false), Some(false), Some(true), Some(true), None));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let info = |name: &str, server: &str| ContextInfo { name: name.into(), cluster: String::new(), user: String::new(), namespace: String::new(), server: server.into(), source: String::new() };
+            set_server_paths(&[info("proxied", "https://rancher.example.com/k8s/clusters/c-abcde"), info("plain", "https://192.0.2.1:6443"), info("odd", "https://192.0.2.1/a b")]);
+            for (v, keeps) in [("v1.28.15", false), ("v1.37.3", true)] {
+                let p = std::env::temp_dir().join(format!("kubedog-version-{}-{v}", std::process::id()));
+                std::fs::write(&p, format!("#!/bin/sh\necho '{{\"clientVersion\":{{\"gitVersion\":\"{v}\"}}}}'\n")).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let k = Kubectl { bin: Some(p.clone()), kubeconfig: None, helm: None, cnpg: None, wsl: None };
+                let raw = a(&["--context", "proxied", "get", "--raw", "/api/v1/pods?limit=1", "--request-timeout=15s"]);
+                let fixed = k.raw_fixed(&raw);
+                if keeps {
+                    assert_eq!(fixed, None);
+                } else {
+                    assert_eq!(fixed.unwrap()[4], "/k8s/clusters/c-abcde/api/v1/pods?limit=1");
+                }
+                // Other clusters, reads by name, and a path that has it already are left as they are.
+                assert_eq!(k.raw_fixed(&a(&["--context", "plain", "get", "--raw", "/api/v1/pods"])), None);
+                assert_eq!(k.raw_fixed(&a(&["--context", "proxied", "get", "pods", "-o", "json"])), None);
+                assert_eq!(k.raw_fixed(&a(&["--context", "proxied", "get", "--raw", "/k8s/clusters/c-abcde/version"])), None);
+                assert!(k.raw_ok("plain") && k.raw_ok("proxied") && !k.raw_ok("odd"));
+                let _ = std::fs::remove_file(p);
+            }
+            set_server_paths(&[]);
+        }
+    }
+
     #[test]
     fn no_cache_folder() {
         let a = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<String>>();

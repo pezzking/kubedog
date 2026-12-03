@@ -1013,15 +1013,18 @@ impl KubedogApp {
         let fallback_ns = self.default_ns(&ctx);
         let reach = self.reach(&ctx);
         let known = self.namespaces.get(&ctx).cloned().unwrap_or_default();
-        let live = self.live_on() && live::gv(kind).is_some();
-        // By its path also when lists aren't followed: only the watch after it is left out.
-        let direct = live || (live::direct() && live::gv(kind).is_some());
+        let live_wanted = self.live_on() && live::gv(kind).is_some();
         let kept = first && self.kept_on();
         // One to three namespaces are chosen: those are asked for on the side, and are usually there sooner.
-        let chosen: Vec<String> = if first && live && kind.namespaced() { self.ns_chosen().into_iter().filter(|_| self.ns_ctx.as_deref().map(|c| c == ctx).unwrap_or(true)).collect() } else { vec![] };
+        let chosen: Vec<String> = if first && live_wanted && kind.namespaced() { self.ns_chosen().into_iter().filter(|_| self.ns_ctx.as_deref().map(|c| c == ctx).unwrap_or(true)).collect() } else { vec![] };
         let chosen = if chosen.len() <= 3 { chosen } else { vec![] };
         let (tx, egui_ctx) = (self.tx.clone(), self.egui_ctx.clone());
         self.spawn(move |k| {
+            // By its path only where this kubectl keeps the cluster's whole address (see `live::direct_for`); also
+            // when lists aren't followed, then without the watch after it.
+            let by_path = live::direct_for(k, &ctx) && live::gv(kind).is_some();
+            let live = live_wanted && by_path;
+            let direct = by_path;
             let early = |rows: Vec<Row>, from: u8, saved: u64| {
                 let _ = tx.send(Msg::ListEarly { key: key.clone(), rows: Box::new(rows), from, saved });
                 egui_ctx.request_repaint();
@@ -1041,7 +1044,7 @@ impl KubedogApp {
                     let may = reach.may_list_namespaces(k, &ctx);
                     limited_namespace_items(k, &ctx, &patterns, may)
                 } else if kind.namespaced() {
-                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces_how(k, &ctx, kind, &names, live::direct())).map(|(items, b)| {
+                    expand_namespaces(k, &ctx, &patterns, &known).and_then(|names| if kind == Kind::Secrets { reach.secrets_in(k, &ctx, names) } else { Ok(names) }).and_then(|names| get_in_namespaces_how(k, &ctx, kind, &names, direct)).map(|(items, b)| {
                         bytes = Some(b);
                         items
                     })
@@ -1517,6 +1520,7 @@ impl KubedogApp {
                     match r {
                         Ok((list, current)) => {
                             self.contexts = list;
+                            kube::set_server_paths(&self.contexts);
                             // Saved answers about rights hold only for what the kubeconfig still says.
                             scope::checked(&self.scopes, &self.contexts);
                             self.contexts_error = None;
@@ -2634,7 +2638,7 @@ fn visible_namespaces(k: &Kubectl, ctx: &str) -> Result<Vec<String>, String> {
             .map(|items| items.iter().filter_map(|o| o["metadata"]["name"].as_str().map(String::from)).collect::<Vec<_>>())
     };
     let names = |items: Vec<Value>| items.iter().filter_map(|o| o["metadata"]["name"].as_str().map(String::from)).collect::<Vec<_>>();
-    let all = match live::read_direct(k, ctx, Kind::Namespaces, None, live::direct()) {
+    let all = match live::read_direct(k, ctx, Kind::Namespaces, None, live::direct_for(k, ctx)) {
         Some(r) => r.map(names),
         None => get("namespaces"),
     };
@@ -2682,7 +2686,7 @@ fn top_in_namespaces(k: &Kubectl, ctx: &str, names: &[String]) -> Result<String,
 
 /// One kind of object from each of these namespaces, read side by side.
 fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String]) -> Result<Vec<Value>, String> {
-    get_in_namespaces_how(k, ctx, kind, names, live::direct()).map(|x| x.0)
+    get_in_namespaces_how(k, ctx, kind, names, live::direct_for(k, ctx)).map(|x| x.0)
 }
 
 /// `direct`: each namespace's list by its path where the kind has one (never secrets).
@@ -2727,7 +2731,7 @@ fn limited_namespace_items(k: &Kubectl, ctx: &str, patterns: &[String], may_list
     if !may_list && !patterns.iter().any(|p| is_pattern(p)) {
         return Ok(patterns.iter().map(|n| serde_json::json!({"metadata": {"name": n}, "status": {"phase": "Active"}})).collect());
     }
-    let all = live::read_direct(k, ctx, Kind::Namespaces, None, live::direct()).unwrap_or_else(|| {
+    let all = live::read_direct(k, ctx, Kind::Namespaces, None, live::direct_for(k, ctx)).unwrap_or_else(|| {
         k.run(&["--context".into(), ctx.into(), "get".into(), "namespaces".into(), "-o".into(), "json".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)])
             .and_then(|j| kube::parse_items(&j))
     });

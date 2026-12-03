@@ -42,6 +42,9 @@ pub(super) struct Asked {
     asking: HashMap<String, Arc<Mutex<()>>>,
 }
 
+/// The way the saved answers are written; answers saved another way are asked again.
+const SAVED_V: u64 = 2;
+
 /// How long a cluster that gave no answer is left alone.
 const AGAIN: Duration = Duration::from_secs(30);
 
@@ -110,7 +113,7 @@ pub(super) fn said(answer: &Result<String, String>) -> Option<bool> {
 /// is. An answer that isn't known isn't kept and counts as "may": the read then goes as before and says itself what
 /// was refused.
 pub(super) fn may_list(k: &Kubectl, ctx: &str, known: &Known, resource: &str) -> bool {
-    may_list_how(k, ctx, known, resource, live::direct())
+    may_list_how(k, ctx, known, resource, live::direct_for(k, ctx))
 }
 
 /// What the smallest read of a list says about the right: it came, it was refused in the cluster's own plain
@@ -241,7 +244,7 @@ pub(super) fn saved(known: &Known) -> Option<Value> {
     for (ctx, one) in clusters.iter() {
         let a = one.try_lock().ok()?;
         if !a.may.is_empty() {
-            out.insert(ctx.clone(), serde_json::json!({"of": a.mark, "may": a.may}));
+            out.insert(ctx.clone(), serde_json::json!({"v": SAVED_V, "of": a.mark, "may": a.may}));
         }
     }
     Some(Value::Object(out))
@@ -251,6 +254,10 @@ pub(super) fn saved(known: &Known) -> Option<Value> {
 pub(super) fn load(v: &Value) -> Rights {
     let mut clusters = HashMap::new();
     for (ctx, x) in v.as_object().into_iter().flatten() {
+        // Answers kept by 0.16.0 may be wrong (asked of a proxy instead of the cluster): those are asked again.
+        if x["v"].as_u64() != Some(SAVED_V) {
+            continue;
+        }
         let mark = x["of"].as_str().unwrap_or("").to_string();
         let may: HashMap<String, bool> = x["may"].as_object().into_iter().flatten().filter_map(|(k, b)| Some((k.clone(), b.as_bool()?))).collect();
         if !mark.is_empty() && !may.is_empty() {

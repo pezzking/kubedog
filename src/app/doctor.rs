@@ -392,7 +392,7 @@ impl KubedogApp {
             let client = timed(&["version".into(), "--client".into(), "-o".into(), "json".into()], &|v| v["clientVersion"]["gitVersion"].as_str().unwrap_or("").to_string());
             let mut clusters = serde_json::Map::new();
             for c in ctxs {
-                clusters.insert(c.clone(), timed(&["--context".into(), c, "get".into(), "--raw".into(), "/version".into(), format!("--request-timeout={}", kube::REQUEST_TIMEOUT)], &|v| v["gitVersion"].as_str().unwrap_or("").to_string()));
+                clusters.insert(c.clone(), timed(&live::version_args(k, &c), &live::version_of));
             }
             let mut bad = serde_json::Map::new();
             for (path, shown) in files {
