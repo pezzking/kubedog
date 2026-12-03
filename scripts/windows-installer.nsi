@@ -103,6 +103,15 @@ Section "kubectl cnpg ${CNPG_VERSION} (for Postgres)" SecCnpg
     ${EndIf}
 SectionEnd
 
+Section "helm ${HELM_VERSION} (for the Helm page)" SecHelm
+    SetOutPath "$INSTDIR"
+    ${If} ${IsNativeARM64}
+        File "/oname=helm.exe" "${HELM_ARM64}"
+    ${Else}
+        File "/oname=helm.exe" "${HELM_AMD64}"
+    ${EndIf}
+SectionEnd
+
 Section /o "Air-gapped (never ask the internet)" SecAirgapped
     FileOpen $0 "$INSTDIR\airgapped" w
     FileClose $0
@@ -138,7 +147,8 @@ FunctionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
     !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "The program itself."
     !insertmacro MUI_DESCRIPTION_TEXT ${SecKubectl} "Kubedog reaches clusters through kubectl. Kubedog uses this copy, not one found elsewhere on the computer; your terminals keep yours."
-    !insertmacro MUI_DESCRIPTION_TEXT ${SecCnpg} "The CloudNativePG plugin for kubectl. Kubedog's Postgres page uses it for the live state of a database cluster. This copy is only used when the computer has none of its own."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecCnpg} "The CloudNativePG plugin for kubectl. Kubedog's Postgres page uses it for the live state of a database cluster. Kubedog uses this copy, not one found elsewhere on the computer."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecHelm} "Helm, for Kubedog's Helm page (releases, their values and history). Kubedog uses this copy, not one found elsewhere on the computer; your terminals keep yours."
     !insertmacro MUI_DESCRIPTION_TEXT ${SecAirgapped} "For a computer without internet. Kubedog then never asks the internet by itself: it doesn't look for a new version. Without this tick it looks every four hours, and stops by itself after three days in which GitHub couldn't be reached."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -146,6 +156,7 @@ Section "Uninstall"
     Delete "$INSTDIR\airgapped"
     Delete "$INSTDIR\kubectl.exe"
     Delete "$INSTDIR\kubectl-cnpg.exe"
+    Delete "$INSTDIR\helm.exe"
     Delete "$SMPROGRAMS\Kubedog.lnk"
     Delete "$INSTDIR\kubedog.exe"
     Delete "$INSTDIR\LICENSE"

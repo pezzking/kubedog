@@ -327,8 +327,9 @@ impl Kubectl {
         Kubectl {
             bin,
             kubeconfig,
-            helm: find_program("helm").filter(|_| real),
-            cnpg: find_program("kubectl-cnpg").or_else(|| beside_kubedog("kubectl-cnpg")).filter(|_| real),
+            // As kubectl: the one that came with Kubedog first.
+            helm: beside_kubedog("helm").or_else(|| find_program("helm")).filter(|_| real),
+            cnpg: beside_kubedog("kubectl-cnpg").or_else(|| find_program("kubectl-cnpg")).filter(|_| real),
             wsl: None,
         }
     }

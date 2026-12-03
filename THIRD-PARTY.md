@@ -15,6 +15,12 @@ The Windows installer can also bring the CloudNativePG plugin for kubectl (`kube
 page. It's the unchanged program from the CloudNativePG project (<https://cloudnative-pg.io>, Apache License 2.0),
 taken from its own release and checked against the checksums published with it when a release is made.
 
+## helm
+
+The Windows installer can also bring Helm (`helm.exe`), for the Helm page. It's the unchanged program from the Helm
+project (<https://helm.sh>, Apache License 2.0), taken from its own downloads and checked against its published
+checksum when a release is made.
+
 ## Fonts
 
 The fonts that can be chosen in Settings come with Kubedog, each under the SIL Open Font License 1.1. The full text

@@ -117,7 +117,8 @@ Windows may say the publisher is unknown: the program isn't signed yet. Choose "
 
 Kubedog reaches clusters through `kubectl`. The installer brings a recent one, and Kubedog uses that one even when
 an older `kubectl` is on the computer (untick it while installing to have Kubedog use yours, or OpenShift's `oc`). It
-also brings the CloudNativePG plugin (`kubectl cnpg`) for the Postgres page. Other tools, such as `helm` and `argocd`, are yours to install; in a WSL Linux, all of them are.
+also brings `helm` for the Helm page and the CloudNativePG plugin (`kubectl cnpg`) for the Postgres page, and uses
+those too. Other tools, such as `argocd`, are yours to install; in a WSL Linux, all of them are.
 
 Without installing: the `.zip` files hold the same `kubedog.exe`, without `kubectl`. Take `-x64` for Intel or
 AMD (nearly every PC) and `-arm64` for an ARM computer such as a Snapdragon laptop; the wrong one gives "This app can't run on your PC".

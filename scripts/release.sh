@@ -26,6 +26,7 @@ TAP_REPO="${KUBEDOG_TAP_REPO:-pezzking/homebrew-tap}" # brew install pezzking/ta
 GLIBC=2.28                                            # the oldest Linux the builds run on
 KUBECTL_VERSION="${KUBEDOG_KUBECTL_VERSION:-v1.37.2}"  # the kubectl inside the Windows installers; raise it with a release
 CNPG_VERSION="${KUBEDOG_CNPG_VERSION:-1.30.2}"         # the kubectl cnpg plugin (CloudNativePG) inside the Windows installer
+HELM_VERSION="${KUBEDOG_HELM_VERSION:-v4.3.2}"         # helm inside the Windows installer
 
 BUNDLE_ID="io.github.pezzking.kubedog"
 NOTARY="${KUBEDOG_NOTARY_PROFILE:-kubedog-notary}"     # the name the login for Apple's check is kept under
@@ -218,6 +219,21 @@ cnpg_for() { # cnpg_for <x86_64|arm64>
 cnpg_for x86_64
 cnpg_for arm64
 
+say "helm $HELM_VERSION for the Windows installer"
+# From Helm's own downloads, checked against the checksum published next to it. Kept between runs as well.
+helm_for() { # helm_for <amd64|arm64>
+    local dir="$ROOT/target/helm/$HELM_VERSION/$1" file="helm-$HELM_VERSION-windows-$1.zip"
+    mkdir -p "$dir"
+    [ -s "$dir/$file" ] || curl -fsSL "https://get.helm.sh/$file" -o "$dir/$file"
+    [ -s "$dir/$file.sha256sum" ] || curl -fsSL "https://get.helm.sh/$file.sha256sum" -o "$dir/$file.sha256sum"
+    [ "$(shasum -a 256 "$dir/$file" | cut -d' ' -f1)" = "$(cut -d' ' -f1 < "$dir/$file.sha256sum")" ] \
+        || stop "helm for Windows $1 doesn't match its checksum; delete $dir and run again"
+    [ -s "$dir/helm.exe" ] || unzip -qjo "$dir/$file" "windows-$1/helm.exe" -d "$dir"
+    [ -s "$dir/helm.exe" ] || stop "helm.exe wasn't in $file"
+}
+helm_for amd64
+helm_for arm64
+
 say "Windows installer"
 # One for every Windows computer: it holds both programs and installs the one that fits.
 K="$ROOT/target/kubectl/$KUBECTL_VERSION"
@@ -227,6 +243,7 @@ LC_ALL=en_US.UTF-8 makensis -V2 -DVERSION="$V" -DROOT="$ROOT" \
     -DEXE_ARM64="$ROOT/target/aarch64-pc-windows-gnullvm/release/kubedog.exe" \
     -DKUBECTL_AMD64="$K/amd64/kubectl.exe" -DKUBECTL_ARM64="$K/arm64/kubectl.exe" -DKUBECTL_VERSION="$KUBECTL_VERSION" \
     -DCNPG_AMD64="$ROOT/target/cnpg/$CNPG_VERSION/x86_64/kubectl-cnpg.exe" -DCNPG_ARM64="$ROOT/target/cnpg/$CNPG_VERSION/arm64/kubectl-cnpg.exe" -DCNPG_VERSION="$CNPG_VERSION" \
+    -DHELM_AMD64="$ROOT/target/helm/$HELM_VERSION/amd64/helm.exe" -DHELM_ARM64="$ROOT/target/helm/$HELM_VERSION/arm64/helm.exe" -DHELM_VERSION="$HELM_VERSION" \
     -DNOTICES="$NOTICES" -DOUT="$DIST/kubedog-$V-windows-setup.exe" scripts/windows-installer.nsi
 sums
 
