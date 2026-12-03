@@ -826,6 +826,8 @@ mod tests {
         assert_eq!(path_out(r"C:\Users\dev10\a", &win), r"C:\Users\dev10\a");
         assert_eq!(path_out("shop/api-example-com:6443/DEV1", &win), "shop/api-example-com:6443/%USERNAME%");
         assert_eq!(path_out("dev1@example.com", &win), "%USERNAME%@example.com");
+        assert_eq!(path_out(r"CORP\Dev1", &win), r"CORP\%USERNAME%");
+        assert_eq!(path_out("u-abcde/c-abcde:dev1", &win), "u-abcde/c-abcde:%USERNAME%");
         assert_eq!(path_out("dev1", &win), "%USERNAME%");
         assert_eq!(path_out("dev1-test.shop", &win), "dev1-test.shop");
         assert_eq!(path_in("shop/api-example-com:6443/%USERNAME%", &other), "shop/api-example-com:6443/ops2");
