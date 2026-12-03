@@ -221,7 +221,8 @@ cnpg_for arm64
 say "Windows installer"
 # One for every Windows computer: it holds both programs and installs the one that fits.
 K="$ROOT/target/kubectl/$KUBECTL_VERSION"
-makensis -V2 -DVERSION="$V" -DROOT="$ROOT" \
+# makensis stops with "bad_alloc" when no UTF-8 language is set (as in a shell started without LANG).
+LC_ALL=en_US.UTF-8 makensis -V2 -DVERSION="$V" -DROOT="$ROOT" \
     -DEXE_AMD64="$ROOT/target/x86_64-pc-windows-gnu/release/kubedog.exe" \
     -DEXE_ARM64="$ROOT/target/aarch64-pc-windows-gnullvm/release/kubedog.exe" \
     -DKUBECTL_AMD64="$K/amd64/kubectl.exe" -DKUBECTL_ARM64="$K/arm64/kubectl.exe" -DKUBECTL_VERSION="$KUBECTL_VERSION" \
