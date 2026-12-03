@@ -439,9 +439,10 @@ The short version is in the [README](../README.md). This is the whole list.
   your logins, and AI stays off unless it's on already. Protection goes along, but a file only adds to it: a cluster
   protected here stays protected. You're shown what
   the file holds and asked before anything changes.
-  - Paths in it don't hold the person: their home folder is written as `%USERPROFILE%` and their user name, where it's
-    a folder elsewhere, as `%USERNAME%` (`~` and `$USER` on a Mac or Linux). Read in, those become the home folder and
-    user name of whoever reads it, so one file serves a whole team. Names of things and addresses stay as they are.
+  - It doesn't hold the person: their home folder is written as `%USERPROFILE%`, and their user name, wherever it
+    stands as a word of its own (a folder, a context's name such as `shop/api:6443/<name>`, a login), as `%USERNAME%`
+    (`~` and `$USER` on a Mac or Linux). Read in, those become the home folder and user name of whoever reads it, so
+    one file serves a whole team. A name that only holds the user name (`dev1-test`) stays as it is.
   - The Ai Agent's channels go along without their secrets (addresses, tokens, passwords: those are in the
     keychain), without who gets the messages (mail addresses, phone numbers, chat ids) and with only the host they
     go to; a channel named by a mail address or a phone number, or with one in its name ("On call +1 555 0100"), goes

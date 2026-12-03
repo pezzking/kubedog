@@ -19,7 +19,7 @@ pub(super) struct Backup {
 }
 
 /// Everything from Settings, the namespaces listed per cluster included. No password or key is in it: those were
-/// never in the settings. Kubeconfig files go along by where they are, not by what's in them. In paths, your home folder and user name become %USERPROFILE% and %USERNAME%, so they fit whoever imports it.
+/// never in the settings. Kubeconfig files go along by where they are, not by what's in them. Your home folder and user name become %USERPROFILE% and %USERNAME% (in paths and clusters' names too), and the importer's own when it's read.
 pub(super) fn export_json(p: &Prefs) -> Value {
     let mut s = prefs_to_json(p);
     if let Some(m) = s.as_object_mut() {
@@ -56,72 +56,97 @@ impl Me {
 /// Both kinds are understood when a file is read, wherever it was made.
 const MARKS: [(&str, &str); 2] = [("%USERPROFILE%", "%USERNAME%"), ("~", "$USER")];
 
-/// A file's path: on a drive, on a share, from the root or from a mark for the home folder. Addresses aren't.
-fn is_path(s: &str) -> bool {
-    let b = s.as_bytes();
-    s.starts_with('/') || s.starts_with("\\\\") || s.starts_with('~') || s.to_ascii_uppercase().starts_with("%USERPROFILE%") || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+/// What may stand next to a user name in a text: in a path, an address, a context's name (`shop/api:6443/dev1`),
+/// a login (`dev1@example.com`), a list. Not `-`, `_` or `.`, which are part of names.
+fn edge(c: char) -> bool {
+    matches!(c, '/' | '\\' | '@' | ':' | ' ' | '=' | ',' | ';' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '|' | '!' | '?' | '#' | '&' | '+')
 }
 
 fn same(a: &str, b: &str, windows: bool) -> bool {
     if windows { a.eq_ignore_ascii_case(b) } else { a == b }
 }
 
-/// A path without the person in it: the home folder, and their user name as a folder anywhere else, as marks.
+/// Where `what` stands in `s` (no case on Windows), ending at an edge or the end.
+fn find_at_edge(s: &str, what: &str, windows: bool, from: usize) -> Option<usize> {
+    let n = what.len();
+    (from..=s.len().saturating_sub(n)).find(|&i| {
+        s.is_char_boundary(i) && s.is_char_boundary(i + n) && same(&s[i..i + n], what, windows) && s[i + n..].chars().next().is_none_or(|c| edge(c) || (c == '\\' || c == '/'))
+    })
+}
+
+/// A text without the person in it: their home folder, wherever it stands, and their user name as a word of its
+/// own (between `/`, `\`, `@`, `:`, spaces and the like), as marks. Any text: paths, contexts' names, addresses.
 pub(super) fn path_out(s: &str, me: &Me) -> String {
-    if !is_path(s) {
-        return s.to_string();
-    }
     let (home_mark, user_mark) = MARKS[if me.windows { 0 } else { 1 }];
     let mut out = s.to_string();
     if let Some(h) = me.home.as_deref().map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| h.len() > 1) {
-        let at_edge = out.get(h.len()..).is_some_and(|r| r.is_empty() || r.starts_with(['/', '\\']));
-        if at_edge && out.get(..h.len()).is_some_and(|x| same(x, h, me.windows)) {
-            out = format!("{home_mark}{}", &out[h.len()..]);
+        let mut from = 0;
+        while let Some(i) = find_at_edge(&out, h, me.windows, from) {
+            // Only where a path starts: at the start, or after a space, a quote or `=`.
+            let starts = i == 0 || out[..i].chars().last().is_some_and(|c| matches!(c, ' ' | '"' | '\'' | '=' | ';' | ','));
+            if starts {
+                out = format!("{}{home_mark}{}", &out[..i], &out[i + h.len()..]);
+                from = i + home_mark.len();
+            } else {
+                from = i + 1;
+            }
         }
     }
     if let Some(u) = &me.user {
-        let mut parts: Vec<String> = vec![];
-        let mut cur = String::new();
+        let mut res = String::new();
+        let mut word = String::new();
+        let flush = |w: &mut String, res: &mut String| {
+            res.push_str(if same(w, u, me.windows) { user_mark } else { w });
+            w.clear();
+        };
         for c in out.chars() {
-            if c == '/' || c == '\\' {
-                parts.push(std::mem::take(&mut cur));
-                parts.push(c.to_string());
+            if edge(c) {
+                flush(&mut word, &mut res);
+                res.push(c);
             } else {
-                cur.push(c);
+                word.push(c);
             }
         }
-        parts.push(cur);
-        out = parts.into_iter().map(|p| if same(&p, u, me.windows) { user_mark.to_string() } else { p }).collect();
+        flush(&mut word, &mut res);
+        out = res;
     }
     out
 }
 
-/// A path from a file, with this computer's home folder and user name for the marks.
+/// A text from a file, with this computer's home folder and user name for the marks.
 pub(super) fn path_in(s: &str, me: &Me) -> String {
-    if !is_path(s) {
-        return s.to_string();
-    }
     let mut out = s.to_string();
-    for (home_mark, user_mark) in MARKS {
-        if let Some(h) = &me.home {
-            let rest = out.get(home_mark.len()..).filter(|r| r.is_empty() || r.starts_with(['/', '\\']));
-            if let Some(rest) = rest.filter(|_| out.get(..home_mark.len()).is_some_and(|x| x.eq_ignore_ascii_case(home_mark))) {
-                out = format!("{}{rest}", h.trim_end_matches(['/', '\\']));
-            }
+    if let Some(h) = me.home.as_deref().map(|h| h.trim_end_matches(['/', '\\'])) {
+        while let Some(i) = out.to_ascii_uppercase().find("%USERPROFILE%") {
+            out = format!("{}{h}{}", &out[..i], &out[i + "%USERPROFILE%".len()..]);
         }
-        if let Some(u) = &me.user {
-            out = out.replace(user_mark, u);
+        // `~` only as the start of a path.
+        if out == "~" || out.starts_with("~/") || out.starts_with("~\\") {
+            out = format!("{h}{}", &out[1..]);
         }
+    }
+    if let Some(u) = &me.user {
+        while let Some(i) = out.to_ascii_uppercase().find("%USERNAME%") {
+            out = format!("{}{u}{}", &out[..i], &out[i + "%USERNAME%".len()..]);
+        }
+        out = out.replace("$USER", u);
     }
     out
 }
 
-/// Every text in a settings file that's a path, through `f` (names of things, the keys, stay as they are).
+/// Every text in a settings file through `f`, the names of entries (clusters' settings are kept by their
+/// context's name) as well.
 pub(super) fn paths(v: &mut Value, f: &dyn Fn(&str) -> String) {
     match v {
         Value::String(s) => *s = f(s),
         Value::Array(a) => a.iter_mut().for_each(|x| paths(x, f)),
-        Value::Object(m) => m.values_mut().for_each(|x| paths(x, f)),
+        Value::Object(m) => {
+            let old = std::mem::take(m);
+            for (k, mut x) in old {
+                paths(&mut x, f);
+                m.insert(f(&k), x);
+            }
+        }
         _ => {}
     }
 }
@@ -326,7 +351,7 @@ impl KubedogApp {
         card(ui, |ui| {
             ui.label(RichText::new("Settings as a file").size(z(15.0)).strong().color(TEXT_DEFAULT()));
             ui.add_space(4.0);
-            settings::hint(ui, "Everything from Settings in one file, the namespaces listed per cluster included: for another computer, or to keep. It holds the names and addresses of your clusters, and no password or key. Kubeconfig files go along by where they are, not by what's in them. In paths, your home folder and user name become %USERPROFILE% and %USERNAME%, so they fit whoever imports it. The Ai Agent's channels go without their addresses, keys and who gets the messages.");
+            settings::hint(ui, "Everything from Settings in one file, the namespaces listed per cluster included: for another computer, or to keep. It holds the names and addresses of your clusters, and no password or key. Kubeconfig files go along by where they are, not by what's in them. Your home folder and user name become %USERPROFILE% and %USERNAME% (in paths and clusters' names too), and the importer's own when it's read. The Ai Agent's channels go without their addresses, keys and who gets the messages.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("File").color(TEXT_MUTED()));
@@ -796,11 +821,15 @@ mod tests {
         let out = path_out(r"D:\data\dev1\kube\web.yaml", &win);
         assert_eq!(out, r"D:\data\%USERNAME%\kube\web.yaml");
         assert_eq!(path_in(&out, &other), r"D:\data\ops2\kube\web.yaml");
-        // Only a whole folder name, only in paths, and never in addresses or names.
+        // Only the whole name, but in any text: contexts' names, logins, addresses.
         assert_eq!(path_out(r"D:\dev10\a.yaml", &win), r"D:\dev10\a.yaml");
-        assert_eq!(path_out("https://example.com/dev1/", &win), "https://example.com/dev1/");
-        assert_eq!(path_out("dev1", &win), "dev1");
         assert_eq!(path_out(r"C:\Users\dev10\a", &win), r"C:\Users\dev10\a");
+        assert_eq!(path_out("shop/api-example-com:6443/DEV1", &win), "shop/api-example-com:6443/%USERNAME%");
+        assert_eq!(path_out("dev1@example.com", &win), "%USERNAME%@example.com");
+        assert_eq!(path_out("dev1", &win), "%USERNAME%");
+        assert_eq!(path_out("dev1-test.shop", &win), "dev1-test.shop");
+        assert_eq!(path_in("shop/api-example-com:6443/%USERNAME%", &other), "shop/api-example-com:6443/ops2");
+        assert_eq!(path_out(r"--kubeconfig=C:\Users\dev1\k.yaml", &win), r"--kubeconfig=%USERPROFILE%\k.yaml");
         let mac = Me { home: Some("/Users/dev1".into()), user: Some("dev1".into()), windows: false };
         let lin = Me { home: Some("/home/ops2".into()), user: Some("ops2".into()), windows: false };
         assert_eq!(path_out("/Users/dev1/.kube/config", &mac), "~/.kube/config");
@@ -808,10 +837,14 @@ mod tests {
         assert_eq!(path_out("/opt/dev1/k.yaml", &mac), "/opt/$USER/k.yaml");
         assert_eq!(path_in("/opt/$USER/k.yaml", &lin), "/opt/ops2/k.yaml");
         // A whole settings file: every path in it, nothing else.
-        let mut v = serde_json::json!({"kubeconfig_files": [{"path": r"C:\Users\dev1\a.yaml"}], "settings": {"ctx_alias": {"dev1": "dev1"}, "terminal": r"C:\Users\dev1\wt.exe"}});
+        let mut v = serde_json::json!({"kubeconfig_files": [{"path": r"C:\Users\dev1\a.yaml"}], "settings": {"ctx_alias": {"shop/api:6443/dev1": "shop"}, "protect_at_start": ["shop/api:6443/dev1"], "terminal": r"C:\Users\dev1\wt.exe"}});
         paths(&mut v, &|p| path_out(p, &win));
         assert_eq!(v["kubeconfig_files"][0]["path"], r"%USERPROFILE%\a.yaml");
         assert_eq!(v["settings"]["terminal"], r"%USERPROFILE%\wt.exe");
-        assert_eq!(v["settings"]["ctx_alias"]["dev1"], "dev1");
+        assert_eq!(v["settings"]["ctx_alias"]["shop/api:6443/%USERNAME%"], "shop");
+        assert_eq!(v["settings"]["protect_at_start"][0], "shop/api:6443/%USERNAME%");
+        assert!(!v.to_string().to_lowercase().contains("dev1"));
+        paths(&mut v, &|p| path_in(p, &other));
+        assert_eq!(v["settings"]["ctx_alias"]["shop/api:6443/ops2"], "shop");
     }
 }
