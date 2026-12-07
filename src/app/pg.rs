@@ -1453,6 +1453,11 @@ pub(super) fn check_panel(ui: &mut Ui, list: &[Check]) {
     let warn = list.iter().filter(|c| c.tone == Tone::Warning).count();
     let hint = if bad + warn == 0 { "everything looks good".to_string() } else { format!("{} to look at", bad + warn) };
     panel(ui, "Health checks", &hint);
+    check_rows(ui, list);
+}
+
+/// The checks, one a line, without a heading.
+pub(super) fn check_rows(ui: &mut Ui, list: &[Check]) {
     for c in list {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(u(18.0), u(20.0)), Sense::hover());

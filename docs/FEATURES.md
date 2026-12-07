@@ -494,6 +494,10 @@ The short version is in the [README](../README.md). This is the whole list.
     back up, reload, restart and switch over. Every change asks first.
 - **Elasticsearch (ECK):** nodes with heap, CPU and disk, health checks (shards, disk, masters,
   copies, rejected work, licence), activity, a map of where the space goes, the biggest indices.
+  The ECK operator's own licence, per cluster: its kind, when it ends (warned 30 days before), the
+  resource units in use against those allowed, and the memory it manages. Read from its
+  `elastic-licensing` config map, found by name in whatever namespace the operator runs in (with a
+  limited account, in the namespaces it may read); no login needed.
 - **Pulsar:** topics with their writers and readers, waiting messages, brokers, health checks. Found by
   its pods (the Helm chart, or a standalone pod).
 - **Silo and MinIO** (S3 storage in the cluster; Silo is MinIO's community-kept continuation and answers the same
