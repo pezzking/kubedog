@@ -117,7 +117,14 @@ pub(super) struct Channel {
     /// What to tell: broken (Danger), not quite right (Warning), solved.
     pub(super) broken: bool,
     pub(super) minor: bool,
+    /// Of the not quite right ones only those about availability (`availability`): the preset "Critical and
+    /// availability" (`Preset`). False for channels from before the presets: they send what they did.
+    pub(super) avail: bool,
     pub(super) solved: bool,
+    /// Namespaces it reports on, as words with `*` and `!` in front to leave out (`in_scope`); empty: all.
+    pub(super) ns: Vec<String>,
+    /// The same for the names of what's broken.
+    pub(super) names: Vec<String>,
     /// At most this many messages an hour.
     pub(super) cap: u32,
     /// Not secret: see the `X_*` keys.
@@ -126,13 +133,13 @@ pub(super) struct Channel {
 
 impl Default for Channel {
     fn default() -> Self {
-        Channel { id: String::new(), kind: ChannelKind::Slack, name: String::new(), host: String::new(), on: true, ctxs: vec![], broken: true, minor: false, solved: true, cap: 10, extra: BTreeMap::new() }
+        Channel { id: String::new(), kind: ChannelKind::Slack, name: String::new(), host: String::new(), on: true, ctxs: vec![], broken: true, minor: false, avail: false, solved: true, ns: vec![], names: vec![], cap: 10, extra: BTreeMap::new() }
     }
 }
 
 impl Channel {
     pub(super) fn json(&self) -> Value {
-        serde_json::json!({"id": self.id, "kind": self.kind.id(), "name": self.name, "host": self.host, "on": self.on, "ctxs": self.ctxs, "broken": self.broken, "minor": self.minor, "solved": self.solved, "cap": self.cap, "extra": self.extra})
+        serde_json::json!({"id": self.id, "kind": self.kind.id(), "name": self.name, "host": self.host, "on": self.on, "ctxs": self.ctxs, "broken": self.broken, "minor": self.minor, "avail": self.avail, "solved": self.solved, "ns": self.ns, "names": self.names, "cap": self.cap, "extra": self.extra})
     }
 
     /// None for what isn't a channel (no id, a kind this Kubedog doesn't know).
@@ -141,6 +148,7 @@ impl Channel {
         let id = v["id"].as_str().filter(|s| !s.is_empty())?.to_string();
         let kind = ChannelKind::from_id(v["kind"].as_str()?)?;
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        let words = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter_map(scope_word).collect()).unwrap_or_default();
         Some(Channel {
             id,
             kind,
@@ -150,7 +158,10 @@ impl Channel {
             ctxs: v["ctxs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             broken: v["broken"].as_bool().unwrap_or(d.broken),
             minor: v["minor"].as_bool().unwrap_or(d.minor),
+            avail: v["avail"].as_bool().unwrap_or(d.avail),
             solved: v["solved"].as_bool().unwrap_or(d.solved),
+            ns: words("ns"),
+            names: words("names"),
             cap: v["cap"].as_u64().map(|n| n.clamp(1, 1000) as u32).unwrap_or(d.cap),
             extra: v["extra"].as_object().map(|m| m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).collect()).unwrap_or_default(),
         })
@@ -371,6 +382,129 @@ pub(super) fn wants(ch: &Channel, ctx: &str, tone: Tone, old: bool, event: &Even
         Event::Problem => mine && ((tone == Tone::Danger && ch.broken) || (tone == Tone::Warning && ch.minor)),
         Event::Solved => mine && ch.solved,
     }
+}
+
+/// Which problems count for a channel: the presets offered on its form, from Kubedog's own verdicts
+/// (`face::verdict`): broken is `Tone::Danger`, not quite right is `Tone::Warning`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Preset {
+    /// Broken only.
+    Critical,
+    /// Broken, and of the not quite right only what's about availability (`availability`).
+    Availability,
+    /// Broken and not quite right.
+    Everything,
+    /// Not quite right only, without broken: could be chosen before the presets, and is kept as it was.
+    MinorOnly,
+}
+
+impl Preset {
+    /// The ones offered, in order.
+    pub(super) const OFFERED: [Preset; 3] = [Preset::Critical, Preset::Availability, Preset::Everything];
+
+    /// What a channel's ticks make of it; None when it tells about no problem at all.
+    pub(super) fn of(ch: &Channel) -> Option<Preset> {
+        Preset::from_ticks(ch.broken, ch.minor, ch.avail)
+    }
+
+    pub(super) fn from_ticks(broken: bool, minor: bool, avail: bool) -> Option<Preset> {
+        match (broken, minor, avail) {
+            (true, false, _) => Some(Preset::Critical),
+            (true, true, true) => Some(Preset::Availability),
+            (true, true, false) => Some(Preset::Everything),
+            (false, true, _) => Some(Preset::MinorOnly),
+            (false, false, _) => None,
+        }
+    }
+
+    /// (broken, minor, avail) for this preset.
+    pub(super) fn ticks(self) -> (bool, bool, bool) {
+        match self {
+            Preset::Critical => (true, false, false),
+            Preset::Availability => (true, true, true),
+            Preset::Everything => (true, true, false),
+            Preset::MinorOnly => (false, true, false),
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Preset::Critical => "Critical only",
+            Preset::Availability => "Critical and availability",
+            Preset::Everything => "Everything",
+            Preset::MinorOnly => "Only not quite right",
+        }
+    }
+
+    /// What it takes in, in words, from what Kubedog itself calls broken and not quite right.
+    pub(super) fn includes(self) -> &'static str {
+        match self {
+            Preset::Critical => "What's broken: a workload with no pod ready, a rollout stuck past its deadline, pods that can't be made, a DaemonSet ready on no node, a node not ready, a volume claim whose volume is lost.",
+            Preset::Availability => "What's broken, and what runs short: fewer pods (or DaemonSet nodes) ready than wanted, a rollout with no pod ready yet, a volume claim still waiting for its volume.",
+            Preset::Everything => "All of that, and also: a node under pressure or with scheduling off, a paused rollout, something stuck terminating, a volume claim in a phase Kubedog doesn't know.",
+            Preset::MinorOnly => "Only what's not quite right, never what's broken: chosen before these choices were here, and kept until you pick one.",
+        }
+    }
+}
+
+/// Is a not quite right problem about availability (fewer copies running than wanted, or nothing to run on yet)?
+/// From the heading `face::verdict` gives it: "2/3 pods ready", "1/4 nodes ready", "Rolling out: ..." (a
+/// Warning only while no pod is ready), a claim "Pending". Not: terminating, a paused rollout with all ready, a
+/// node under pressure or cordoned.
+pub(super) fn availability(kind: Kind, head: &str) -> bool {
+    match kind {
+        Kind::Deployments | Kind::StatefulSets | Kind::DaemonSets => {
+            if head.starts_with("Rolling out") || head.ends_with("pods updated") {
+                return true;
+            }
+            let short = |x: &str| x.split_once('/').and_then(|(a, b)| Some(a.trim().parse::<i64>().ok()? < b.trim().parse::<i64>().ok()?));
+            head.strip_suffix(" pods ready").or(head.strip_suffix(" nodes ready")).and_then(short).unwrap_or(false)
+        }
+        Kind::PersistentVolumeClaims => head.starts_with("Pending"),
+        _ => false,
+    }
+}
+
+/// The longest list of words for a channel's namespaces or names.
+pub(super) const SCOPE_MAX: usize = 30;
+
+/// One word of a scope as it's kept: lowercase, `!` in front to leave out, then letters, digits, `-`, `.` and `*`
+/// (what names in Kubernetes are made of, and the wildcard). None for anything else.
+pub(super) fn scope_word(w: &str) -> Option<String> {
+    let w = w.trim().to_lowercase();
+    let body = w.strip_prefix('!').unwrap_or(&w);
+    (!body.is_empty() && body.len() <= 253 && body.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'*'))).then_some(w)
+}
+
+/// The words typed for a scope ("shop, team-*, !kube-*"), split on commas and spaces, or what's wrong with them.
+pub(super) fn scope_words(text: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = vec![];
+    for w in text.split([',', ' ', '\t', '\n']).filter(|w| !w.trim().is_empty()) {
+        match scope_word(w) {
+            Some(x) if !out.contains(&x) => out.push(x),
+            Some(_) => {}
+            None => return Err(format!("\"{}\" isn't a name: letters, digits, - . and * only, with ! in front to leave out.", truncate(w.trim(), 40))),
+        }
+    }
+    if out.len() > SCOPE_MAX {
+        return Err(format!("At most {SCOPE_MAX} words."));
+    }
+    Ok(out)
+}
+
+/// Does `text` (a namespace or a name) fall in a scope: one of the words without `!` matches it (or there are
+/// none), and none of the words with `!` does. `*` stands for any letters. A cluster-wide thing (a node) has no
+/// namespace: it's left out when namespaces are listed, never by the ones with `!`.
+pub(super) fn in_scope(words: &[String], text: &str) -> bool {
+    let (out, take): (Vec<&String>, Vec<&String>) = words.iter().partition(|w| w.starts_with('!'));
+    (take.is_empty() || take.iter().any(|w| chips::glob(w, text))) && !out.iter().any(|w| chips::glob(&w[1..], text))
+}
+
+/// Does this case's problem go to this channel: it's on, for the case's cluster, the case counts under the
+/// channel's preset (`Preset`, `availability`), and its namespace and name are in the channel's scope. Whether it
+/// was there when watching began, was sent before or is over the hour's limit is decided elsewhere.
+pub(super) fn goes(ch: &Channel, f: &Facts) -> bool {
+    wants(ch, &f.ctx, f.tone, false, &Event::Problem) && (f.tone == Tone::Danger || !ch.avail || availability(f.kind, &f.head)) && in_scope(&ch.ns, &f.ns) && in_scope(&ch.names, &f.name)
 }
 
 /// May one more go out now? Drops what's older than an hour from `sent`; true while fewer than `cap` are left.
@@ -644,7 +778,7 @@ pub(super) fn decide_problem(f: &Facts, chans: &[Channel], names: &HashMap<Strin
         return vec![];
     }
     rep.done.insert(f.id, f.tone);
-    let want: Vec<&Channel> = chans.iter().filter(|c| wants(c, &f.ctx, f.tone, false, &Event::Problem)).collect();
+    let want: Vec<&Channel> = chans.iter().filter(|c| goes(c, f)).collect();
     if want.is_empty() {
         return vec![];
     }
@@ -876,7 +1010,7 @@ pub(super) fn forget_secret(id: &str, host: &str) -> Result<bool, String> {
 
 
 /// A case's plain fields, for deciding.
-fn facts(c: &companion::Case) -> Facts {
+pub(super) fn facts(c: &companion::Case) -> Facts {
     Facts { id: c.id, ctx: c.sel.ctx.clone(), tone: c.tone, old: c.old, put_aside: c.report_old, first: c.first, gone: c.gone, cause: c.cause.clone(), kind: c.sel.kind, ns: c.sel.ns.clone(), name: c.sel.name.clone(), head: c.head.clone() }
 }
 
@@ -1138,7 +1272,7 @@ mod tests {
         let mut extra = BTreeMap::new();
         extra.insert(X_PORT.to_string(), "587".to_string());
         extra.insert(X_TO.to_string(), "ops@example.com".to_string());
-        let c = Channel { id: "c1".into(), kind: ChannelKind::Email, name: "ops".into(), host: "mail.example.com".into(), on: false, ctxs: vec!["shop-prod".into()], broken: true, minor: true, solved: false, cap: 4, extra };
+        let c = Channel { id: "c1".into(), kind: ChannelKind::Email, name: "ops".into(), host: "mail.example.com".into(), on: false, ctxs: vec!["shop-prod".into()], broken: true, minor: true, avail: true, solved: false, ns: vec!["!kube-*".into()], names: vec!["web-*".into()], cap: 4, extra };
         assert_eq!(Channel::from_json(&c.json()), Some(c.clone()));
         // Nothing secret in it: there's no place for one.
         let j = c.json().to_string();
@@ -1220,6 +1354,128 @@ mod tests {
         assert!(!wants(&c, "x", Tone::Danger, false, &p) && !wants(&c, "", Tone::Danger, false, &Event::More(3)));
         // Muted or fine is never a problem.
         assert!(!wants(&chan("b"), "x", Tone::Muted, false, &p));
+    }
+
+    #[test]
+    fn presets_from_the_ticks_and_back() {
+        // A channel from before the presets: what it sent, it still sends.
+        let old = Channel::from_json(&serde_json::json!({"id": "c1", "kind": "slack", "broken": true, "minor": true})).unwrap();
+        assert_eq!((Preset::of(&old), old.avail, old.ns.clone(), old.names.clone()), (Some(Preset::Everything), false, vec![], vec![]));
+        assert_eq!(Preset::of(&chan("a")), Some(Preset::Critical));
+        let only = Channel::from_json(&serde_json::json!({"id": "c2", "kind": "slack", "broken": false, "minor": true})).unwrap();
+        assert_eq!(Preset::of(&only), Some(Preset::MinorOnly));
+        for p in Preset::OFFERED {
+            let (broken, minor, avail) = p.ticks();
+            assert_eq!(Preset::from_ticks(broken, minor, avail), Some(p));
+            assert!(!p.includes().is_empty() && !p.label().is_empty());
+        }
+        assert_eq!(Preset::from_ticks(false, false, true), None);
+        // Kept and read back; a word that isn't a name is dropped when read.
+        let mut c = chan("a");
+        (c.avail, c.minor, c.ns, c.names) = (true, true, vec!["shop".into(), "!kube-*".into()], vec!["web-*".into()]);
+        assert_eq!(Channel::from_json(&c.json()), Some(c.clone()));
+        let mut j = c.json();
+        j["names"] = serde_json::json!(["web-*", "a b", "x@example.com", "API"]);
+        assert_eq!(Channel::from_json(&j).unwrap().names, vec!["web-*".to_string(), "api".to_string()]);
+    }
+
+    #[test]
+    fn what_is_about_availability() {
+        let now = 1_800_000_000;
+        let d = |spec: Value, status: Value| serde_json::json!({"metadata": {"name": "web", "generation": 1}, "spec": spec, "status": status});
+        let head = |k: Kind, o: &Value| face::verdict(k, o, now).1;
+        // From Kubedog's own verdicts, so a change in their words shows here.
+        let short = d(serde_json::json!({"replicas": 3}), serde_json::json!({"replicas": 3, "readyReplicas": 2, "updatedReplicas": 3, "observedGeneration": 1}));
+        assert!(availability(Kind::Deployments, &head(Kind::Deployments, &short)));
+        let paused = d(serde_json::json!({"replicas": 3, "paused": true}), serde_json::json!({"replicas": 3, "readyReplicas": 3, "updatedReplicas": 3, "observedGeneration": 1}));
+        assert_eq!(face::verdict(Kind::Deployments, &paused, now).0, Tone::Warning);
+        assert!(!availability(Kind::Deployments, &head(Kind::Deployments, &paused)));
+        let rolling = d(serde_json::json!({"replicas": 3}), serde_json::json!({"replicas": 1, "readyReplicas": 0, "updatedReplicas": 1, "observedGeneration": 1}));
+        assert_eq!(face::verdict(Kind::Deployments, &rolling, now).0, Tone::Warning);
+        assert!(availability(Kind::Deployments, &head(Kind::Deployments, &rolling)));
+        let ds = serde_json::json!({"metadata": {"name": "agent"}, "spec": {}, "status": {"desiredNumberScheduled": 4, "numberReady": 1, "updatedNumberScheduled": 4}});
+        assert!(availability(Kind::DaemonSets, &head(Kind::DaemonSets, &ds)));
+        let sts = serde_json::json!({"metadata": {"name": "db"}, "spec": {"replicas": 3}, "status": {"replicas": 3, "readyReplicas": 1}});
+        assert!(availability(Kind::StatefulSets, &head(Kind::StatefulSets, &sts)));
+        let pending = serde_json::json!({"metadata": {"name": "data"}, "status": {"phase": "Pending"}});
+        assert!(availability(Kind::PersistentVolumeClaims, &head(Kind::PersistentVolumeClaims, &pending)));
+        let odd = serde_json::json!({"metadata": {"name": "data"}, "status": {"phase": "Odd"}});
+        assert!(!availability(Kind::PersistentVolumeClaims, &head(Kind::PersistentVolumeClaims, &odd)));
+        let pressed = serde_json::json!({"metadata": {"name": "node-1"}, "spec": {}, "status": {"conditions": [{"type": "Ready", "status": "True"}, {"type": "MemoryPressure", "status": "True", "message": "low"}]}});
+        assert_eq!(face::verdict(Kind::Nodes, &pressed, now).0, Tone::Warning);
+        assert!(!availability(Kind::Nodes, &head(Kind::Nodes, &pressed)));
+        let cordoned = serde_json::json!({"metadata": {"name": "node-1"}, "spec": {"unschedulable": true}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}});
+        assert!(!availability(Kind::Nodes, &head(Kind::Nodes, &cordoned)));
+        let leaving = serde_json::json!({"metadata": {"name": "web", "deletionTimestamp": "2027-01-15T08:00:00Z"}, "spec": {"replicas": 3}, "status": {}});
+        assert!(!availability(Kind::Deployments, &head(Kind::Deployments, &leaving)));
+        assert!(!availability(Kind::Deployments, "3/3 pods ready") && !availability(Kind::Deployments, "x/y pods ready"));
+    }
+
+    #[test]
+    fn scopes() {
+        let w = |t: &str| scope_words(t).unwrap();
+        assert_eq!(w(" shop, team-* !kube-*,,shop "), vec!["shop", "team-*", "!kube-*"]);
+        assert_eq!(w(""), Vec::<String>::new());
+        assert_eq!(w("Shop"), vec!["shop"]);
+        for bad in ["a/b", "x@example.com", "!", "web_1", "\"web\""] {
+            assert!(scope_words(bad).is_err(), "{bad}");
+        }
+        assert!(scope_words(&(0..31).map(|i| format!("n{i}")).collect::<Vec<_>>().join(",")).is_err());
+        // Nothing listed: all. Only words with !: all but those. Words without: only those.
+        assert!(in_scope(&[], "shop") && in_scope(&[], ""));
+        let not_sys = w("!kube-*, !openshift-*");
+        assert!(in_scope(&not_sys, "shop") && !in_scope(&not_sys, "kube-system") && !in_scope(&not_sys, "openshift-dns"));
+        let teams = w("team-*, shop, !team-old");
+        assert!(in_scope(&teams, "team-a") && in_scope(&teams, "shop") && !in_scope(&teams, "team-old") && !in_scope(&teams, "data"));
+        // A node has no namespace: left out when namespaces are listed, not by the ones with !.
+        assert!(!in_scope(&teams, "") && in_scope(&not_sys, ""));
+        assert!(in_scope(&w("*-canary"), "web-canary") && !in_scope(&w("!*-canary"), "web-canary") && in_scope(&w("!*-canary"), "web"));
+    }
+
+    #[test]
+    fn which_case_goes_where() {
+        let mut c = chan("a");
+        let broken = case(1, 0, "");
+        let mut short = case(2, 0, "");
+        (short.tone, short.head) = (Tone::Warning, "2/3 pods ready".into());
+        let mut leaving = case(3, 0, "");
+        (leaving.tone, leaving.head) = (Tone::Warning, "Terminating for 2h".into());
+        let mut node = case(4, 0, "");
+        (node.kind, node.ns, node.name, node.head) = (Kind::Nodes, String::new(), "node-1".into(), "Not ready".into());
+        let all = [&broken, &short, &leaving, &node];
+        let goes_to = |c: &Channel| all.iter().map(|f| goes(c, f)).collect::<Vec<_>>();
+        // Critical only (the default).
+        assert_eq!(goes_to(&c), vec![true, false, false, true]);
+        (c.broken, c.minor, c.avail) = Preset::Availability.ticks();
+        assert_eq!(goes_to(&c), vec![true, true, false, true]);
+        (c.broken, c.minor, c.avail) = Preset::Everything.ticks();
+        assert_eq!(goes_to(&c), vec![true, true, true, true]);
+        (c.broken, c.minor, c.avail) = Preset::MinorOnly.ticks();
+        assert_eq!(goes_to(&c), vec![false, true, true, false]);
+        // Scopes: namespaces (the node is left out once namespaces are listed), names, clusters.
+        (c.broken, c.minor, c.avail) = Preset::Everything.ticks();
+        c.ns = vec!["shop".into()];
+        assert_eq!(goes_to(&c), vec![true, true, true, false]);
+        c.ns = vec!["!shop".into()];
+        assert_eq!(goes_to(&c), vec![false, false, false, true]);
+        c.ns = vec![];
+        c.names = vec!["!web".into()];
+        assert_eq!(goes_to(&c), vec![false, false, false, true]);
+        c.names = vec!["node-*".into()];
+        assert_eq!(goes_to(&c), vec![false, false, false, true]);
+        c.names = vec![];
+        c.ctxs = vec!["other".into()];
+        assert_eq!(goes_to(&c), vec![false, false, false, false]);
+        c.ctxs = vec![];
+        c.on = false;
+        assert_eq!(goes_to(&c), vec![false, false, false, false]);
+        // decide_problem follows it: a case out of scope goes nowhere, and says nothing.
+        let mut rep = Reports::default();
+        let mut d = chan("d");
+        d.names = vec!["api-*".into()];
+        assert!(decide_problem(&broken, &[d.clone()], &names(), &mut rep, 100, false, false).is_empty());
+        d.names = vec!["web*".into()];
+        assert_eq!(sends(&decide_problem(&case(9, 0, ""), &[d], &names(), &mut rep, 100, false, false)), vec!["d"]);
     }
 
     #[test]

@@ -24,6 +24,14 @@ The short version is in the [README](../README.md). This is the whole list.
     is shown for a cluster without restrictions.
 - **Several clusters at once:** each cluster has its own colour stripe in every list, the namespace
   menu is grouped by cluster, and every confirmation says which cluster it acts on.
+  - The lists are one table over all open clusters: a Context column (sorted by the names shown), `cluster:shop` in
+    the filter, and above the table a strip **All clusters 8 · shop 5 · lab 3**: how many rows each cluster has, in
+    its colour. A cluster whose list wasn't read yet says "reading", one that refused it "not allowed", never 0. A
+    click on a cluster shows it alone (the same as "All of shop" in the namespace menu); a click on it again, or on
+    All clusters, shows all.
+  - The colour also marks the node cards of Cluster > Overview (each cluster's nodes together), the cluster cards
+    under Resource Usage, and the "can't list" notes above a list. Settings > Clusters picks a cluster's colour
+    (8 to choose from) and short name.
 - **Lists of every common kind:** workloads, networking, configuration, storage, access control,
   CRDs.
   - CPU and memory bars, a filter box and sorting.
@@ -381,14 +389,26 @@ The short version is in the [README](../README.md). This is the whole list.
       (signal-cli-rest-api) with a phone number registered to it; Kubedog sends to the bridge and doesn't install
       it. **WhatsApp** needs a WhatsApp Business account at Meta and a message template Meta approved beforehand (the
       words are fixed, only the names are filled in), and Meta may charge per message. The form says so.
-    - Per channel: a name, the address or key, which clusters (all watched, or chosen), what to tell (Broken, Not
-      quite right, Solved), and at most how many messages an hour (10 to start with; the rest become one line,
+    - Per channel: a name, the address or key, which clusters (all watched, or chosen), which problems, whether
+      to tell when one is solved, which namespaces and names, and at most how many messages an hour (10 to start with; the rest become one line,
       "4 more problems"; a "more problems" line that couldn't go keeps its count for the next one, but one that may
       have arrived doesn't, so no problem is counted twice). **Try it with a
       made-up problem** sends one message about deployment web in shop; it's offered only for a saved channel that
       is on, and a try isn't counted in the hour's limit or among the messages sent. The first time a channel is
       saved, the exact message is shown before anything goes out. Removing a channel takes its address or key out of
       the keychain; when the keychain refuses, the channel stays and the page says so.
+    - **Which problems** (one of three, the form says what each takes in, from Kubedog's own verdicts):
+      *Critical only*: what's broken (a workload with no pod ready, a rollout stuck past its deadline, pods that
+      can't be made, a DaemonSet ready on no node, a node not ready, a volume claim whose volume is lost).
+      *Critical and availability*: that, and what runs short (fewer pods or DaemonSet nodes ready than wanted, a
+      rollout with no pod ready yet, a volume claim waiting for its volume). *Everything*: also nodes under pressure
+      or with scheduling off, paused rollouts, things stuck terminating, claims in a phase Kubedog doesn't know.
+      Channels from before these choices keep sending what they sent (one that told only about "not quite right"
+      shows that as a fourth choice until another is picked).
+    - **Namespaces** and **Names**: words with `*` for any letters and `!` in front to leave out (`team-*, !kube-*`,
+      `!*-canary`); empty is all. Names are of what's broken (a workload, a node, a volume claim). A node has no
+      namespace: it isn't sent once namespaces are listed. A case that falls outside goes nowhere; its card on the
+      Cases tab counts only the channels it goes to. A problem that was sent always gets its "solved".
     - The address (whoever has a Slack webhook's address can post), tokens and mail passwords go in the system's
       keychain, bound to the host they were typed for, and are forgotten when it changes. They're never shown
       again. Addresses are checked per kind (Slack's must be on hooks.slack.com, Discord's on discord.com) and may

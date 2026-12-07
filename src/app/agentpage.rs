@@ -110,10 +110,10 @@ pub(super) fn reports_to<'a>(channels: &'a [Channel], ctx: &str, airgapped: bool
     channels.iter().filter(|c| c.on && !report::paused(c.kind, airgapped) && (c.ctxs.is_empty() || c.ctxs.iter().any(|x| x == ctx))).collect()
 }
 
-/// How many of the channels that report on a cluster want a case of this tone: broken (Danger) when `broken` is
-/// ticked, not quite right (Warning) when `minor` is.
-pub(super) fn wanting(channels: &[Channel], ctx: &str, tone: Tone, airgapped: bool) -> usize {
-    reports_to(channels, ctx, airgapped).into_iter().filter(|c| if tone == Tone::Danger { c.broken } else { c.minor }).count()
+/// How many of the channels that report on a case's cluster want its problem (`report::goes`: its preset and its
+/// namespaces and names).
+pub(super) fn wanting(channels: &[Channel], f: &report::Facts, airgapped: bool) -> usize {
+    reports_to(channels, &f.ctx, airgapped).into_iter().filter(|c| report::goes(c, f)).count()
 }
 
 /// The last entry per channel, in the order the channels first appear (a "Send again" adds another).
@@ -623,7 +623,7 @@ impl KubedogApp {
         let Some(c) = self.companion.cases.iter().find(|c| c.id == case_id) else { return None };
         let ctx = c.sel.ctx.clone();
         let held = c.sent.is_empty() && self.companion.log.iter().any(|l| l.case == Some(case_id) && l.step == Step::Held);
-        let f = CaseFacts { old: c.old, put_aside: c.report_old, first: c.first, cause: &c.cause, gone: c.gone.is_some(), sent: &c.sent, solved_sent: &c.solved_sent, named: report::short_name(&self.prefs.report_names, &ctx).is_some(), wanted: wanting(&self.prefs.channels, &ctx, c.tone, airgapped), held };
+        let f = CaseFacts { old: c.old, put_aside: c.report_old, first: c.first, cause: &c.cause, gone: c.gone.is_some(), sent: &c.sent, solved_sent: &c.solved_sent, named: report::short_name(&self.prefs.report_names, &ctx).is_some(), wanted: wanting(&self.prefs.channels, &report::facts(c), airgapped), held };
         let now = kube::now_secs();
         let names = self.chan_names();
         let lines = case_lines(&f, now, &names, &|t| ops::ago(now, Some(t)));
@@ -865,12 +865,20 @@ mod tests {
         // Paused by Air-gapped: not where it reports to.
         assert_eq!(ids(reports_to(&l, "shop-prod", true)), vec!["all", "prod"]);
         // Not quite right only for channels that tell about it.
-        assert_eq!(wanting(&l, "shop-prod", Tone::Danger, false), 3);
-        assert_eq!(wanting(&l, "shop-prod", Tone::Warning, false), 0);
+        let f = |tone: Tone, head: &str, ns: &str| report::Facts { id: 1, ctx: "shop-prod".into(), tone, old: false, put_aside: false, first: 0, gone: None, cause: String::new(), kind: Kind::Deployments, ns: ns.into(), name: "web".into(), head: head.into() };
+        let (broken, short, paused) = (f(Tone::Danger, "0/3 pods ready", "shop"), f(Tone::Warning, "2/3 pods ready", "shop"), f(Tone::Warning, "3/3 pods ready", "shop"));
+        assert_eq!(wanting(&l, &broken, false), 3);
+        assert_eq!(wanting(&l, &short, false), 0);
         let mut m = l.clone();
         m[0].minor = true;
         m[2].broken = false;
-        assert_eq!((wanting(&m, "shop-prod", Tone::Warning, false), wanting(&m, "shop-prod", Tone::Danger, false)), (1, 2));
+        assert_eq!((wanting(&m, &short, false), wanting(&m, &broken, false)), (1, 2));
+        // Critical and availability: what runs short, not a paused rollout with all ready; namespaces count.
+        m[0].avail = true;
+        assert_eq!((wanting(&m, &short, false), wanting(&m, &paused, false)), (1, 0));
+        m[0].ns = vec!["!shop".into()];
+        assert_eq!(wanting(&m, &short, false), 0);
+        assert_eq!(wanting(&m, &f(Tone::Warning, "2/3 pods ready", "data"), false), 1);
         assert_eq!(chan_label(&l, "prod"), "#prod (Email)");
         assert_eq!(chan_label(&l, "gone"), "a removed channel");
     }

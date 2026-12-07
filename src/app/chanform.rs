@@ -4,7 +4,7 @@
 use super::face::{Face, Side};
 use super::incident::chip_button;
 use super::pg::pill;
-use super::report::{self, cloud_of, Channel, ChannelKind, Secret, X_CHAT, X_FROM, X_HEADER, X_LANG, X_NUMBER, X_PHONE_ID, X_PORT, X_RECIPIENTS, X_SHARED_CA, X_TEMPLATE, X_TLS, X_TO, X_USER};
+use super::report::{self, cloud_of, Channel, ChannelKind, Preset, Secret, X_CHAT, X_FROM, X_HEADER, X_LANG, X_NUMBER, X_PHONE_ID, X_PORT, X_RECIPIENTS, X_SHARED_CA, X_TEMPLATE, X_TLS, X_TO, X_USER};
 use super::work::said;
 use super::*;
 use std::collections::BTreeMap;
@@ -32,6 +32,9 @@ pub(super) enum Slot {
     Extra(&'static str),
     Clusters,
     Tells,
+    /// Its namespaces and names (`report::scope_words`).
+    Namespaces,
+    Names,
     Cap,
 }
 
@@ -248,14 +251,29 @@ pub(super) fn goes_to(ch: &Channel) -> String {
     }
 }
 
-/// What it tells about, in words ("broken, solved").
+/// What it tells about, in words ("critical only, solved").
 pub(super) fn tells(ch: &Channel) -> String {
-    let w: Vec<&str> = [(ch.broken, "broken"), (ch.minor, "not quite right"), (ch.solved, "solved")].into_iter().filter(|x| x.0).map(|x| x.1).collect();
+    let mut w: Vec<String> = Preset::of(ch).map(|p| p.label().to_lowercase()).into_iter().collect();
+    if ch.solved {
+        w.push("solved".into());
+    }
     if w.is_empty() {
         "nothing".into()
     } else {
         w.join(", ")
     }
+}
+
+/// Where it reports, in words: its clusters (`cluster` gives a context's name for reports), then its namespaces
+/// and names when it has them ("all watched; namespaces !kube-*; names web-*").
+pub(super) fn reach(ch: &Channel, cluster: impl Fn(&str) -> String) -> String {
+    let mut out = if ch.ctxs.is_empty() { "all watched".to_string() } else { ch.ctxs.iter().map(|c| cluster(c)).collect::<Vec<_>>().join(", ") };
+    for (what, l) in [("namespaces", &ch.ns), ("names", &ch.names)] {
+        if !l.is_empty() {
+            out += &format!("; {what} {}", l.join(", "));
+        }
+    }
+    out
 }
 
 /// Its last message, from `Reports::last`: "7m ago, sent", "7m ago, not sent: ...", "never". And whether it went.
@@ -304,7 +322,11 @@ pub(super) struct Draft {
     pub(super) ctxs: Vec<String>,
     pub(super) broken: bool,
     pub(super) minor: bool,
+    pub(super) avail: bool,
     pub(super) solved: bool,
+    /// The namespaces and names as typed ("shop, !kube-*").
+    pub(super) ns: String,
+    pub(super) names: String,
     pub(super) cap: String,
     /// Email's server.
     pub(super) server: String,
@@ -344,7 +366,10 @@ impl Draft {
             ctxs: ch.ctxs.clone(),
             broken: ch.broken,
             minor: ch.minor,
+            avail: ch.avail,
             solved: ch.solved,
+            ns: ch.ns.join(", "),
+            names: ch.names.join(", "),
             cap: ch.cap.to_string(),
             server: if ch.kind == ChannelKind::Email { ch.host.clone() } else { String::new() },
             extra,
@@ -400,8 +425,16 @@ pub(super) fn check(d: &Draft, id: &str, old: Option<&Channel>, had: bool, addre
         errs.push((Slot::Clusters, "Pick a cluster, or All watched.".into()));
     }
     if !d.broken && !d.minor {
-        errs.push((Slot::Tells, "Pick Broken or Not quite right: Solved is only sent for what was reported.".into()));
+        errs.push((Slot::Tells, "Pick which problems: Solved is only sent for what was reported.".into()));
     }
+    let mut scope = |slot: Slot, text: &str| match report::scope_words(text) {
+        Ok(w) => w,
+        Err(e) => {
+            errs.push((slot, e));
+            vec![]
+        }
+    };
+    let (ns, names) = (scope(Slot::Namespaces, &d.ns), scope(Slot::Names, &d.names));
     let old = old.filter(|o| o.kind == d.kind);
     let kept = |o: &Channel| (o.host.clone(), cloud_of(o));
     // The host is what `report::check_address` says, for every kind: what the secret is bound to and what
@@ -501,7 +534,7 @@ pub(super) fn check(d: &Draft, id: &str, old: Option<&Channel>, had: bool, addre
     let secret = Secret { address: d.typed(Slot::Address).to_string(), token: d.typed(Slot::Token).to_string(), password: d.password.clone() };
     let typed = secret != Secret::default();
     let ctxs = if d.all { vec![] } else { d.ctxs.clone() };
-    let ch = Channel { id: id.into(), kind: d.kind, name: name.into(), host: host.clone(), on: d.on, ctxs, broken: d.broken, minor: d.minor, solved: d.solved, cap: cap.unwrap_or(10), extra };
+    let ch = Channel { id: id.into(), kind: d.kind, name: name.into(), host: host.clone(), on: d.on, ctxs, broken: d.broken, minor: d.minor, avail: d.avail && d.minor, solved: d.solved, ns, names, cap: cap.unwrap_or(10), extra };
     Ok(Saving { ch, secret, typed, merge: !fresh, forget: old.filter(|_| moved).map(|o| o.host.clone()) })
 }
 
@@ -673,7 +706,7 @@ impl KubedogApp {
                             }
                         }
                     });
-                    let clusters = if ch.ctxs.is_empty() { "all watched".to_string() } else { ch.ctxs.iter().map(|c| self.chan_ctx_name(c)).collect::<Vec<_>>().join(", ") };
+                    let clusters = reach(ch, |c| self.chan_ctx_name(c));
                     cell(ui, w[2], |ui| {
                         ui.add(egui::Label::new(RichText::new(clusters).size(z(12.5)).color(TEXT_MUTED())).wrap());
                     });
@@ -786,7 +819,8 @@ impl KubedogApp {
                 d.name = old.name.clone();
                 d.all = old.all;
                 d.ctxs = old.ctxs.clone();
-                (d.broken, d.minor, d.solved, d.cap) = (old.broken, old.minor, old.solved, old.cap.clone());
+                (d.broken, d.minor, d.avail, d.solved, d.cap) = (old.broken, old.minor, old.avail, old.solved, old.cap.clone());
+                (d.ns, d.names) = (old.ns.clone(), old.names.clone());
             }
             self.chan_open(d);
         }
@@ -930,14 +964,36 @@ impl KubedogApp {
                     said(ui, &format!("Nothing is sent for {} until it has a name for reports (Cases tab).", unnamed.join(", ")), TEXT_PLACEHOLDER());
                 });
             }
-            row(ui, "Tell about", |ui| {
-                for (t, v) in [("Broken", &mut d.broken), ("Not quite right", &mut d.minor), ("Solved", &mut d.solved)] {
-                    if chip_button(ui, t, *v) {
-                        *v = !*v;
+            // Which problems: the presets; one chosen before them (only the not quite right) is shown while it's set.
+            let now_preset = Preset::from_ticks(d.broken, d.minor, d.avail);
+            row(ui, "Problems", |ui| {
+                for p in Preset::OFFERED.into_iter().chain((now_preset == Some(Preset::MinorOnly)).then_some(Preset::MinorOnly)) {
+                    if chip_button(ui, p.label(), now_preset == Some(p)) {
+                        (d.broken, d.minor, d.avail) = p.ticks();
                     }
                 }
             });
+            if let Some(p) = now_preset {
+                under(ui, p.includes());
+            }
             err(ui, Slot::Tells);
+            row(ui, "When solved", |ui| {
+                if chip_button(ui, "Tell", d.solved) {
+                    d.solved = true;
+                }
+                if chip_button(ui, "Don't tell", !d.solved) {
+                    d.solved = false;
+                }
+            });
+            for (slot, label, hint) in [(Slot::Namespaces, "Namespaces", "all; or like shop, team-*, !kube-*"), (Slot::Names, "Names", "all; or like web-*, !*-canary")] {
+                row(ui, label, |ui| {
+                    let v = if slot == Slot::Namespaces { &mut d.ns } else { &mut d.names };
+                    let w = (ui.available_width() - 8.0).clamp(u(120.0), u(300.0));
+                    ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(w));
+                });
+                err(ui, slot);
+            }
+            under(ui, "* stands for any letters; ! in front leaves out. A node has no namespace: it isn't sent once namespaces are listed. Names are of what's broken: a workload, a node, a volume claim.");
             row(ui, "At most", |ui| {
                 ui.add(egui::TextEdit::singleline(&mut d.cap).desired_width(u(44.0)));
                 ui.label(RichText::new("messages an hour; more become one line \"4 more problems\"").size(z(11.5)).color(TEXT_PLACEHOLDER()));
@@ -1233,6 +1289,7 @@ impl KubedogApp {
             solved,
             cap: 10,
             extra: extra.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Default::default()
         };
         self.prefs.channels.extend([
             mk("shot-1", ChannelKind::Slack, "#ops-alerts", "hooks.slack.com", true, vec![ctx.clone()], false, true, &[]),
@@ -1242,6 +1299,11 @@ impl KubedogApp {
             // On, and of a kind Air-gapped pauses: so a picture can show a paused channel.
             mk("shot-5", ChannelKind::Teams, "Ops team", "teams.example.com", true, vec![], true, false, &[]),
         ]);
+        // One with a preset and a scope: what runs short too, not in the system's namespaces.
+        if let Some(c) = self.prefs.channels.iter_mut().find(|c| c.id == "shot-1") {
+            (c.broken, c.minor, c.avail) = Preset::Availability.ticks();
+            c.ns = vec!["!kube-*".into()];
+        }
         self.reports.last.insert("shot-1".into(), (now - 300, Ok(())));
         self.reports.last.insert("shot-2".into(), (now - 26 * 3600, Ok(())));
         self.reports.last.insert("shot-3".into(), (now - 720, Ok(())));
@@ -1296,6 +1358,14 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
         add(ui)
     });
     ui.add_space(2.0);
+}
+
+/// A line under a row of the form, lined up with the row's fields, wrapping there.
+fn under(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(z(140.0));
+        ui.vertical(|ui| said(ui, text, TEXT_PLACEHOLDER()));
+    });
 }
 
 /// A made-up name that fits the kind, for a new channel's form in a picture.
@@ -1417,9 +1487,20 @@ mod tests {
     #[test]
     fn list_words() {
         let mut ch = slack();
-        assert_eq!(tells(&ch), "broken, solved");
+        assert_eq!(tells(&ch), "critical only, solved");
         ch.minor = true;
-        assert_eq!(tells(&ch), "broken, not quite right, solved");
+        assert_eq!(tells(&ch), "everything, solved");
+        ch.avail = true;
+        ch.solved = false;
+        assert_eq!(tells(&ch), "critical and availability");
+        (ch.broken, ch.minor) = (false, false);
+        assert_eq!(tells(&ch), "nothing");
+        ch.minor = true;
+        assert_eq!(tells(&ch), "only not quite right");
+        let name = |c: &str| format!("<{c}>");
+        assert_eq!(reach(&ch, name), "all watched");
+        (ch.ctxs, ch.ns, ch.names) = (vec!["a".into(), "b".into()], vec!["shop".into(), "!kube-*".into()], vec!["web-*".into()]);
+        assert_eq!(reach(&ch, name), "<a>, <b>; namespaces shop, !kube-*; names web-*");
         assert!(cloud_of(&ch));
         let mm = Channel { kind: ChannelKind::Mattermost, host: "chat.example.com".into(), ..slack() };
         assert!(!cloud_of(&mm));
@@ -1478,6 +1559,15 @@ mod tests {
         let s = check(&d, "c1", None, false, Some(Ok(("hooks.slack.com".into(), true)))).unwrap();
         // The context's name is kept: that's what `wants` compares.
         assert_eq!((s.ch.cap, s.ch.ctxs.clone(), s.ch.broken, s.ch.minor), (4, vec!["admin@shop-prod".to_string()], false, true));
+        assert!(s.ch.ns.is_empty() && s.ch.names.is_empty() && !s.ch.avail);
+        // A preset and a scope.
+        (d.broken, d.minor, d.avail) = Preset::Availability.ticks();
+        (d.ns, d.names) = (" team-*, !team-old ".into(), "Web-*".into());
+        let s = check(&d, "c1", None, false, Some(Ok(("hooks.slack.com".into(), true)))).unwrap();
+        assert_eq!((s.ch.avail, s.ch.ns.clone(), s.ch.names.clone()), (true, vec!["team-*".to_string(), "!team-old".to_string()], vec!["web-*".to_string()]));
+        assert_eq!(Draft::of(&s.ch).ns, "team-*, !team-old");
+        d.names = "web/api, x".into();
+        assert_eq!(check(&d, "c1", None, false, Some(Ok(("hooks.slack.com".into(), true)))).unwrap_err().iter().map(|x| x.0).collect::<Vec<_>>(), vec![Slot::Names]);
     }
 
     #[test]

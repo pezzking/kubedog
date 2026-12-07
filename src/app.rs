@@ -5,6 +5,7 @@ use crate::kube::{self, ContextInfo, Kubectl, Msg};
 use crate::logparse::{self, Level};
 
 mod clusters;
+mod bycluster;
 mod ingress;
 mod netpol;
 mod settings;
@@ -5097,6 +5098,7 @@ impl KubedogApp {
         let noun = kind.label();
         let count = if shown == total { format!("{shown} {noun}") } else { format!("{shown} of {total} {noun}") };
         self.header(ui, kind.namespaced(), Some(count), true);
+        self.cluster_strip(ui, kind, cache.rows.iter().map(|(c, _)| c.as_str()));
         if let Some((said, _)) = &early {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(u(12.0)));
@@ -5115,10 +5117,20 @@ impl KubedogApp {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if is_refusal(e) {
-                        ui.label(RichText::new(format!("{}: your account can't list {}", ctx_label(c), noun.to_lowercase())).color(WARNING()).strong()).on_hover_text(truncate(e, 400));
+                        ui.horizontal(|ui| {
+                            if multi {
+                                bycluster::ctx_bar(ui, c, 1.0);
+                            }
+                            ui.label(RichText::new(format!("{}: your account can't list {}", ctx_label(c), noun.to_lowercase())).color(WARNING()).strong()).on_hover_text(truncate(e, 400));
+                        });
                         ui.add(egui::Label::new(RichText::new(if kind.namespaced() { "The cluster refused it for these namespaces." } else { "This needs a right for the whole cluster, which yours doesn't have. The rest of Kubedog works without it." }).color(TEXT_MUTED()).size(z(12.5))).wrap());
                     } else {
-                        ui.label(RichText::new(format!("{}: couldn't list {}", ctx_label(c), noun.to_lowercase())).color(WARNING()).strong());
+                        ui.horizontal(|ui| {
+                            if multi {
+                                bycluster::ctx_bar(ui, c, 1.0);
+                            }
+                            ui.label(RichText::new(format!("{}: couldn't list {}", ctx_label(c), noun.to_lowercase())).color(WARNING()).strong());
+                        });
                         ui.label(RichText::new(truncate(e, 400)).color(TEXT_MUTED()).size(z(12.0)));
                     }
                 });
@@ -5737,7 +5749,7 @@ impl KubedogApp {
         let sk = |i: usize| -> SortKey {
             let x = &rows[i];
             match sort_col {
-                "Context" => SortKey::Text(x.0.clone()),
+                "Context" => SortKey::Text(ctx_label(&x.0)),
                 "Namespace" => SortKey::Text(x.1.ns.clone()),
                 "Name" => SortKey::Text(x.1.name.clone()),
                 "CPU Usage" => SortKey::Num(usage[i].map(|u| u.0).unwrap_or(-1.0)),
@@ -5852,7 +5864,13 @@ impl KubedogApp {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.set_width(u(380.0) - u(80.0));
-                                        ui.label(RichText::new(fit(ui, ctx_label(c).as_ref(), u(290.0), z(16.0))).size(z(16.0)).color(TEXT_DEFAULT())).on_hover_text(c);
+                                        ui.horizontal(|ui| {
+                                            // Its colour, as in the sidebar and the rows of the lists, with several open.
+                                            if ctxs.len() > 1 {
+                                                bycluster::ctx_bar(ui, c, 1.0);
+                                            }
+                                            ui.label(RichText::new(fit(ui, ctx_label(c).as_ref(), u(280.0), z(16.0))).size(z(16.0)).color(TEXT_DEFAULT())).on_hover_text(c);
+                                        });
                                         ui.label(RichText::new(info.as_ref().map(|i| i.cluster.clone()).unwrap_or_default()).size(z(12.5)).color(TEXT_SUBTLE()));
                                     });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -16,7 +16,7 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
 - **Every change asks first.** Nothing is scaled, deleted or restarted until you confirm, and the confirmation says
   what will happen and which cluster it acts on. A cluster can be protected (its lock, or Settings > Clusters): then
   it refuses changes until you allow them.
-- **Several clusters side by side**, each with its own colour in every list.
+- **Several clusters side by side**, each with its own colour in every list, in one table with a count per cluster.
 - **Up to four pods side by side:** tick 2 to 4 pods for their logs on one page (one set of controls, scrolling
   together by time, or merged into one list), or a shell in each. Every shell has its own input: what you type goes
   only to the one you clicked.
@@ -40,7 +40,8 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
 - **An Ai Agent that can tell your team.** Switched on per cluster, it watches while Kubedog is open and opens a case
   for what stays broken, on a page of its own (Ai Agent, under Superpowers). If you add a channel (Slack,
   Mattermost, Email, Microsoft Teams, Telegram, Discord, Signal, WhatsApp or a plain webhook), it sends a few
-  lines there: which cluster, what's broken and Kubedog's likely cause. Never logs, values or secrets. With AI on,
+  lines there: which cluster, what's broken and Kubedog's likely cause. Never logs, values or secrets. Per channel you
+  choose what counts (critical only, critical and availability, or everything) and which namespaces and names. With AI on,
   a box at the bottom of its page takes questions about the cases ("what broke overnight?").
 
 Everything it does is in [docs/FEATURES.md](docs/FEATURES.md).

@@ -104,6 +104,7 @@ platform-specific.
 | `src/app/shells.rs` | Shell: terminals set up for a cluster, the question before changes, the ready commands |
 | `src/app/favs.rs` | Favorite pages in the sidebar |
 | `src/app/filters.rs` | The last ten filters of the Filter box, offered under it |
+| `src/app/bycluster.rs` | The strip over a list with several clusters open: rows per cluster in its colour, a click to see one alone |
 | `src/app/chips.rs` | The Filter box's chips (`namespace:shop status:crash`): taking the text apart, matching rows, what's offered while typing |
 | `src/app/logfields.rs` | Log lines as fields (JSON, logfmt) with the "Fields" switch, and marked lines with their list |
 | `src/app/scope.rs` | Which namespaces a cluster is read in: asks once whether the account may read all; every read across namespaces goes through `reach()` |

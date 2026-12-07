@@ -285,7 +285,9 @@ impl KubedogApp {
 
         section(ui, "Pods and nodes", "");
         let mut sorted = nodes.clone();
-        sorted.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+        // With several clusters open, each cluster's nodes together, each card with its cluster's colour.
+        let multi = self.active.len() > 1;
+        sorted.sort_by(|a, b| if multi { ctx_label(&a.0).cmp(&ctx_label(&b.0)) } else { std::cmp::Ordering::Equal }.then_with(|| a.1.name.cmp(&b.1.name)));
         let (gap, node_h, ring_w) = (12.0, u(96.0), u(330.0));
         let side = ui.available_width() > ring_w + u(380.0);
         let room = ui.available_width() - if side { ring_w + gap } else { 0.0 };
@@ -328,7 +330,10 @@ impl KubedogApp {
                 let resp = ui.interact(r, egui::Id::new(("dash-node", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().rect_filled(r, CornerRadius::same(8), if resp.hovered() { BG_HOVER() } else { BG_CARD() });
                 ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, if use_.is_some() { hot.gamma_multiply(0.6) } else { BORDER_SUBTLE() }), egui::StrokeKind::Inside);
-                let inner = r.shrink2(egui::vec2(12.0, 0.0));
+                if multi {
+                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(r.left() + 4.0, r.top() + 8.0), egui::vec2(u(4.0), r.height() - 16.0)), CornerRadius::same(2), context_color(c));
+                }
+                let inner = r.shrink2(egui::vec2(if multi { 16.0 } else { 12.0 }, 0.0)).translate(egui::vec2(if multi { 4.0 } else { 0.0 }, 0.0));
                 let part = |f: f32| egui::Rect::from_center_size(egui::pos2(inner.center().x, r.top() + r.height() * f), egui::vec2(inner.width(), u(18.0)));
                 let ready = n.cells.first().map(|x| x.text == "Ready").unwrap_or(false);
                 let top = part(0.22);
@@ -340,7 +345,7 @@ impl KubedogApp {
                     bar(ui, l, 0.22, 0.52, x, col);
                     at_end(ui, l, 1.0, &if use_.is_some() { format!("{:.0}%", x * 100.0) } else { "–".into() }, 11.0, TEXT_MUTED());
                 }
-                if resp.on_hover_text(format!("Open {}", n.name)).clicked() {
+                if resp.on_hover_text(if multi { format!("Open {} ({})", n.name, ctx_label(c)) } else { format!("Open {}", n.name) }).clicked() {
                     open = Some(Selected { ctx: c.clone(), kind: Kind::Nodes, ns: String::new(), name: n.name.clone() });
                 }
             });
