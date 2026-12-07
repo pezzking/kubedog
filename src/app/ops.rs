@@ -221,6 +221,7 @@ impl KubedogApp {
             "prom" => self.ask_alerts(force),
             "backups" => self.ask_kasten(force),
             "openshift" => self.ask_openshift(force),
+            "gpu" => self.ask_dra(force),
             _ => {}
         }
     }

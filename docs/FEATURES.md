@@ -219,8 +219,19 @@ The short version is in the [README](../README.md). This is the whole list.
   Kubedog work through it: kubectl and helm run in that Linux, and the clusters are the ones in its own kubeconfig
   (`~/.kube/config` there, or what `KUBECONFIG` says in its shell), so logins made there work in Kubedog. The
   kubeconfig files added in Kubedog aren't used meanwhile. Not yet tried on a Windows PC with WSL.
-- **Readiness:** before an upgrade, a drain rehearsal, what expires, who may do what, what's wasted,
-  what's unsafe, and old config.
+- **Readiness:** before an upgrade, a drain rehearsal, what expires, who may do what, efficiency (what's used,
+  reserved and wasted), what's unsafe, and old config.
+  - **Efficiency** (the tab that was called Waste): per cluster, CPU and memory as one bar each in three parts: in
+    use now (from metrics), reserved by pods but idle (requests minus use, per pod), and never reserved (what the
+    nodes can give minus all requests); pods without a reading yet are shown apart. Then namespaces ranked by what
+    they reserve and don't use, and the workloads that ask for more than they use. A request is suggested (with
+    Copy and Apply, which asks first, through the lock) only from a whole day of history in Prometheus: the 95th
+    percentile of CPU and the most memory of each container over the past day, with half as much again. That day is
+    read through the Grafana set up for the cluster in Settings > Special monitoring, only once you've logged in to
+    it, at most every half hour, with three fixed questions; no other connection is made. Without it, or with less
+    than a day of readings, it says "needs a day of history from Prometheus" and suggests nothing (before, a
+    suggestion came after about ten minutes of Kubedog's own readings). Where only some namespaces are read, it says
+    so, and what's never reserved isn't known; where nodes can't be read, neither.
   - **Can it lose a node?** At the top of the Drain tab, one sentence for the whole cluster: each ready node is taken
     away in turn and its pods are put on the others by what they ask for (cpu, memory, number of pods), taints, node
     selectors, required node affinity and pods that must keep apart from their own app. Then the nodes that can't be
@@ -241,6 +252,15 @@ The short version is in the [README](../README.md). This is the whole list.
   Prometheus, gateways and routes, GPUs, backups (Velero, Kasten), Flux as a chain, Flagger's canaries;
   Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
   and conditions. They appear by themselves when a cluster has them.
+  - **GPUs: why something waits.** On the GPU page, pods that ask for a GPU (`nvidia.com/gpu`, MIG slices,
+    `amd.com/gpu` and the like) and aren't placed, and device claims (dynamic resource allocation) not given their
+    devices, each with a verdict: *none left* (the GPUs it may use are all taken) or *none fits* (no node has that
+    resource, the nodes with it are reserved by taints, lack a label it asks for such as the card's model, or are
+    short of CPU or memory; a device class that doesn't exist, or no device of the class has the model or memory
+    asked). It's worked out from the nodes and the pods on them, and from the scheduler's own words when nodes
+    can't be read. For device claims, the resource slices and device classes are read, and simple rules are checked
+    (driver, attributes, capacity); other rules, and which nodes may take the pod, are left to the scheduler and
+    shown as "not known". Accounts that see some namespaces are told GPUs held elsewhere aren't counted.
 - **AI (optional, off by default):** an AI button at the top right opens a chat about the page you're on
   (lists, overviews, objects, configuration, networking, superpowers); go to another page and ask on. Explain
   buttons are in lists next to logs and shell, on objects, in the Incident Room and on log errors.
@@ -496,6 +516,7 @@ The short version is in the [README](../README.md). This is the whole list.
   certificate authority (file, paste or drop). Reads only; certificates are always checked. The password is asked
   for once per run and kept in memory only, or, with a tick, kept in the system's keychain once Grafana accepts it,
   so it isn't asked again. It is never in the settings, and a settings file doesn't carry it or say that it's kept.
+  Readiness > Efficiency also asks it for the past day of each container's CPU and memory (see there).
 - **Shared certificate authorities** (Settings > Special monitoring): an authority of your own that signs several
   servers is added once and kept for all of Kubedog. Each Grafana and each Proxmox uses it when "Also trust the
   shared certificate authorities" is ticked in its settings, and an Ai Agent channel to a server of your own when its

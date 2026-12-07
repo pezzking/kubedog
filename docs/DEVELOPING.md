@@ -98,6 +98,8 @@ platform-specific.
 | `src/app/splitshell.rs` | Shells in 2 to 4 pods on one page, each with its own input |
 | `src/app/readiness.rs` | Readiness |
 | `src/app/nodeloss.rs` | Readiness > Drain: can the cluster lose any one node, apps with all pods on one node |
+| `src/app/efficiency.rs` | Readiness > Efficiency: CPU and memory in use, reserved but idle, never reserved; namespaces by what they don't use; suggestions only from a day in Prometheus |
+| `src/app/gpuwait.rs` | GPU page: why a pod or device claim waits for a GPU (none left or none fits), device claims, slices and classes |
 | `src/app/oldconfig.rs` | Pods running old config: Readiness > Old config and the card on a workload's page |
 | `src/app/shells.rs` | Shell: terminals set up for a cluster, the question before changes, the ready commands |
 | `src/app/favs.rs` | Favorite pages in the sidebar |
@@ -196,7 +198,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
 - `KUBEDOG_SHOT_PAGE=op:<id>` shows an operator's page by its id in `powers.rs` (`op:flux`, `op:flagger`, `op:argo`; with `op:argo`, `KUBEDOG_SHOT_OBJ=<app>` opens that app's page)
 - `KUBEDOG_SHOT_PAGE=releases` shows the Releases page
-- `KUBEDOG_SHOT_PAGE=readiness` with `KUBEDOG_SHOT_TAB=0..6` (6 is Old config; it waits for the config maps' times)
+- `KUBEDOG_SHOT_PAGE=readiness` with `KUBEDOG_SHOT_TAB=0..6` (4 is Efficiency: with a Grafana in `KUBEDOG_SHOT_PREFS` and `KUBEDOG_SHOT_GRAFANA=answers.json`, its `day` part holds made-up answers for the past day (`cpu`, `mem`, `first`); 6 is Old config; it waits for the config maps' times)
 - `KUBEDOG_SHOT_PAGE=autoscaling` shows the Autoscaling page (it waits for the HPAs, KEDA's and Karpenter's lists and the cluster autoscaler's status)
 - `KUBEDOG_SHOT_PAGE=list:<Kind>` (as the code names it: `list:CronJobs`, `list:PersistentVolumes`) shows the list of any kind
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels|work` (or 0, 1, 2, 3) shows the Ai Agent page;

@@ -247,11 +247,26 @@ impl KubedogApp {
             }
         }
         let ill = own.iter().filter(|i| i.bad()).count() + pol.iter().filter(|i| i.bad()).count();
+        let (waits, wait_notes) = self.gpu_waits();
+        let mut notes = vec![];
+        if !waits.is_empty() {
+            let n = |w: gpuwait::Wait| waits.iter().filter(|i| i.cells[1] == gpuwait::word(w).1).count();
+            let mut why = vec![];
+            for (w, words) in [(gpuwait::Wait::NoneLeft, "none is left"), (gpuwait::Wait::NoneFits, "none fits"), (gpuwait::Wait::NotKnown, "it isn't known why")] {
+                if n(w) > 0 {
+                    why.push(format!("{} because {words}", n(w)));
+                }
+            }
+            notes.push(format!("{} for a GPU: {}.", if waits.len() == 1 { "1 waits".to_string() } else { format!("{} wait", waits.len()) }, why.join(", ")));
+        }
+        if ill > 0 {
+            notes.push(format!("{} of the GPU operator need a look.", many(ill as i64, "part")));
+        }
         let f = Face {
-            tone: if ill > 0 { Tone::Warning } else if total > 0.0 { Tone::Success } else { Tone::Muted },
+            tone: if ill > 0 || waits.iter().any(|i| i.bad()) { Tone::Warning } else if total > 0.0 { Tone::Success } else { Tone::Muted },
             head: if total > 0.0 { format!("{asked:.0} of {total:.0} requested") } else { self.active.iter().find_map(|c| self.missing(c, Kind::Nodes)).unwrap_or("No GPUs found".into()) },
             sub: if shared { "some cards are shared, so there are more to ask for than cards".into() } else { "by what pods ask for; how busy a card is isn't known here".into() },
-            notes: if ill > 0 { vec![format!("{} of the GPU operator need a look.", many(ill as i64, "part"))] } else { vec![] },
+            notes,
             pills: vec![],
             facts: vec![Fact::new("Not requested", format!("{:.0}", (total - asked).max(0.0))), Fact::new("Nodes", nodes.len().to_string()), Fact::new("Pods with one", holders.len().to_string()), Fact::new("Operator", pol.first().map(|p| p.cells[1].clone()).unwrap_or("-".into()))],
         };
@@ -259,6 +274,16 @@ impl KubedogApp {
         face::show(ui, &f, Side::Ring(share, format!("{:.0}%", share * 100.0), "requested".into()));
         ui.add_space(12.0);
         self.bad_switch(ui);
+        if !waits.is_empty() || !wait_notes.is_empty() {
+            let hint = "none left: the GPUs it may use are all taken; none fits: no node or device matches what it asks for";
+            go = table(ui, &format!("Waiting for a GPU ({})", waits.len()), hint, &[("Pod or claim", 0.24), ("Why", 0.1), ("In words", 0.53), ("Asks", 0.13)], &self.op_filter(waits), 60, "Nothing waits for a GPU.").or(go);
+            for n in &wait_notes {
+                said(ui, n, TEXT_SUBTLE());
+            }
+            if !wait_notes.is_empty() {
+                ui.add_space(12.0);
+            }
+        }
         go = table(ui, "Nodes", "", &[("Node", 0.18), ("State", 0.16), ("Card", 0.22), ("Allocatable", 0.14), ("Requested", 0.1), ("Shared", 0.12), ("Memory", 0.08)], &self.op_filter(nodes), 40, "None.").or(go);
         worst_first(&mut holders);
         go = table(ui, &format!("Pods with a GPU ({})", holders.len()), "", &[("Pod", 0.4), ("State", 0.18), ("GPUs", 0.08), ("Node", 0.16), ("Uses", 0.18)], &self.op_filter(holders), 60, "No pod asks for one.").or(go);

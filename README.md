@@ -57,7 +57,7 @@ be set to Auto, On or Off in Settings; Off reads nothing for it.
 | | |
 |---|---|
 | ![Incident Room](docs/images/incident.png) **Incident Room:** what changed, why it's broken, errors in logs, can A reach B, comparing clusters and drift from Git; its Ai Agent watches and reports. | ![Pod Hive](docs/images/hive.png) **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit, with what's close to the edge and what asks for far more than it uses. |
-| ![Readiness](docs/images/readiness.png) **Readiness:** before an upgrade or a drain: what stands in the way, whether the cluster can lose a node, pods running old config, what expires, who may do what, what's wasted. | ![Network Lab](docs/images/netlab.png) **Network Lab:** is the network well, from what the cluster says itself, with tests from this computer or from a pod, and a look at packets. |
+| ![Readiness](docs/images/readiness.png) **Readiness:** before an upgrade or a drain: what stands in the way, whether the cluster can lose a node, pods running old config, what expires, who may do what, what's used, reserved and wasted (with requests suggested from a day of Prometheus history). | ![Network Lab](docs/images/netlab.png) **Network Lab:** is the network well, from what the cluster says itself, with tests from this computer or from a pod, and a look at packets. |
 
 ![Shell](docs/images/shell.png)
 

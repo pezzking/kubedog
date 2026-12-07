@@ -376,6 +376,52 @@ fn history_queries(label: &str, rate: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// A container's last day, from Prometheus: CPU (millicores, the 95th percentile of 5-minute rates), memory (the
+/// most of its working set) and the first reading within the day.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct DayRow {
+    pub ns: String,
+    pub pod: String,
+    pub container: String,
+    pub cpu: Option<f64>,
+    pub mem: Option<f64>,
+    pub first: Option<i64>,
+}
+
+fn day_queries(label: &str) -> Vec<(&'static str, String)> {
+    let sel = r#"container!="",container!="POD""#;
+    vec![
+        ("cpu", format!("max by (namespace, pod, container) (quantile_over_time(0.95, rate({}[5m])[1d:5m]))", m("container_cpu_usage_seconds_total", sel, label))),
+        ("mem", format!("max by (namespace, pod, container) (max_over_time({}[1d]))", m("container_memory_working_set_bytes", sel, label))),
+        ("first", format!("min by (namespace, pod, container) (min_over_time(timestamp({})[1d:10m]))", m("container_memory_working_set_bytes", sel, label))),
+    ]
+}
+
+/// Every container's last day, from the three answers.
+pub(super) fn day_rows(label: &str, mut ask: impl FnMut(&str, &str) -> Result<Value, Fail>) -> Result<Vec<DayRow>, Fail> {
+    let mut rows: Vec<DayRow> = vec![];
+    let mut at: HashMap<(String, String, String), usize> = HashMap::new();
+    for (k, q) in day_queries(label) {
+        let answer = ask(k, &q)?;
+        for (l, v) in samples(&answer) {
+            let key = (lab(&l, "namespace").to_string(), lab(&l, "pod").to_string(), lab(&l, "container").to_string());
+            if key.0.is_empty() || key.1.is_empty() || key.2.is_empty() {
+                continue;
+            }
+            let i = *at.entry(key.clone()).or_insert_with(|| {
+                rows.push(DayRow { ns: key.0.clone(), pod: key.1.clone(), container: key.2.clone(), ..Default::default() });
+                rows.len() - 1
+            });
+            match k {
+                "cpu" => rows[i].cpu = Some(v * 1000.0),
+                "mem" => rows[i].mem = Some(v),
+                _ => rows[i].first = Some(v as i64),
+            }
+        }
+    }
+    Ok(rows)
+}
+
 /// (name, seconds back, step, rate window)
 const WINDOWS: [(&str, i64, i64, &str); 4] = [("1 hour", 3600, 60, "5m"), ("6 hours", 21600, 180, "5m"), ("24 hours", 86400, 600, "10m"), ("7 days", 604800, 3600, "1h")];
 
@@ -573,6 +619,18 @@ pub(super) enum Answer {
     Now(Result<Data, Fail>),
     Hist(usize, Result<Hist, Fail>),
     Sources(Result<Vec<(String, String)>, Fail>),
+    Day(Result<Vec<DayRow>, Fail>),
+}
+
+/// Where a cluster's day of history from Prometheus stands.
+pub(super) enum DayState<'a> {
+    /// The Grafana superpower is off.
+    Off,
+    NoGrafana,
+    NotLoggedIn,
+    Reading,
+    Failed(String),
+    Got(&'a [DayRow]),
 }
 
 /// The key of the shared list in the certificate form's state.
@@ -589,6 +647,9 @@ pub(super) struct Graf {
     hist: HashMap<usize, (Instant, Hist)>,
     hist_loading: bool,
     sources: Option<Vec<(String, String)>>,
+    /// The last day of every container, and when it was asked.
+    day: Option<(Instant, Result<Vec<DayRow>, Fail>)>,
+    day_loading: bool,
 }
 
 #[derive(Default)]
@@ -721,6 +782,12 @@ impl KubedogApp {
             self.save();
             self.toast(format!("The Grafana login of {} isn't kept: {why}", ctx_label(&c)), true);
         }
+        // Readiness > Efficiency suggests requests from a day of history.
+        if self.view == View::Readiness && self.ready_tab() == readiness::EFFICIENCY && !self.power_off("readiness") {
+            for c in self.active.clone() {
+                self.grafana_day(&c, force);
+            }
+        }
         for c in self.active.clone() {
             self.grafana_from_keychain(&c);
             if self.grafana_conf(&c).map(|x| x.uid.is_empty()).unwrap_or(true) || !self.wants_grafana(&c) || self.grafana_secret(&c).is_none() {
@@ -766,6 +833,53 @@ impl KubedogApp {
                     move |e| Answer::Hist(win, Err(e)),
                 );
             }
+        }
+    }
+
+    /// A day of every container's use from Prometheus, through the cluster's Grafana: only when one is set up
+    /// and logged in to (the person's own choice), at most every half hour. Nothing else is asked for it.
+    pub(super) fn grafana_day(&mut self, ctx: &str, force: bool) {
+        if self.power_off("grafana") || self.demo {
+            return;
+        }
+        self.grafana_from_keychain(ctx);
+        if self.grafana_conf(ctx).map(|x| x.uid.is_empty()).unwrap_or(true) || self.grafana_secret(ctx).is_none() {
+            return;
+        }
+        if self.screenshot.is_some() {
+            let g = self.grafana.state.entry(ctx.to_string()).or_default();
+            if g.day.is_none() {
+                let v: Value = std::env::var("KUBEDOG_SHOT_GRAFANA").ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+                g.day = Some((Instant::now(), day_rows("", |k, _| Ok(v["day"][k].clone()))));
+            }
+            return;
+        }
+        let label = self.prefs.grafana.get(ctx).map(|x| x.label.clone()).unwrap_or_default();
+        let g = self.grafana.state.entry(ctx.to_string()).or_default();
+        if matches!(g.fail, Some(Fail::Login(_))) || g.day_loading {
+            return;
+        }
+        if !force && g.day.as_ref().map(|d| d.0.elapsed() < Duration::from_secs(1800)).unwrap_or(false) {
+            return;
+        }
+        g.day_loading = true;
+        self.grafana_spawn(ctx, move |cl| Answer::Day(day_rows(&label, |_, q| cl.prom("query", &[("query", q)]))), |e| Answer::Day(Err(e)));
+    }
+
+    pub(super) fn grafana_day_state(&self, ctx: &str) -> DayState<'_> {
+        if self.power_off("grafana") {
+            return DayState::Off;
+        }
+        if self.grafana_conf(ctx).map(|x| x.uid.is_empty()).unwrap_or(true) {
+            return DayState::NoGrafana;
+        }
+        if self.grafana_secret(ctx).is_none() {
+            return DayState::NotLoggedIn;
+        }
+        match self.grafana.state.get(ctx).and_then(|g| g.day.as_ref()) {
+            Some((_, Ok(rows))) => DayState::Got(rows),
+            Some((_, Err(e))) => DayState::Failed(e.text().to_string()),
+            None => DayState::Reading,
         }
     }
 
@@ -851,6 +965,15 @@ impl KubedogApp {
                         fail = Some(e);
                     }
                 }
+            }
+            Answer::Day(r) => {
+                g.day_loading = false;
+                if let Err(e) = &r {
+                    if matches!(e, Fail::Login(_)) {
+                        fail = Some(e.clone());
+                    }
+                }
+                g.day = Some((Instant::now(), r));
             }
             Answer::Sources(r) => {
                 g.loading = false;
@@ -940,7 +1063,7 @@ impl KubedogApp {
     // ---------- pages ----------
 
     /// The password box of a cluster's Grafana.
-    fn grafana_login_row(&mut self, ui: &mut Ui, ctx: &str) {
+    pub(super) fn grafana_login_row(&mut self, ui: &mut Ui, ctx: &str) {
         let conf = self.prefs.grafana.get(ctx).cloned().unwrap_or_default();
         let g = self.grafana.state.get(ctx);
         let (busy, fail) = (g.map(|g| g.loading).unwrap_or(false), g.and_then(|g| g.fail.clone()));
@@ -2070,6 +2193,29 @@ mod tests {
             assert!(read_ca(bad.as_bytes()).is_err(), "{bad}");
         }
         assert!(read_ca(format!("{ca}-----BEGIN RSA PRIVATE KEY-----\nx").as_bytes()).unwrap_err().contains("private key"));
+    }
+
+    #[test]
+    fn a_day_of_containers() {
+        use serde_json::json;
+        let v = |rows: Vec<(Value, f64)>| json!({"data": {"result": rows.into_iter().map(|(m, x)| json!({"metric": m, "value": [0, x.to_string()]})).collect::<Vec<_>>()}});
+        let c = |pod: &str| json!({"namespace": "shop", "pod": pod, "container": "app"});
+        let mut asked = vec![];
+        let rows = day_rows(r#"cluster="a""#, |k, q| {
+            asked.push(q.to_string());
+            Ok(match k {
+                "cpu" => v(vec![(c("web-1"), 0.25), (json!({"namespace": "shop", "pod": "x"}), 1.0)]),
+                "mem" => v(vec![(c("web-1"), 1048576.0), (c("web-2"), 2.0)]),
+                _ => v(vec![(c("web-1"), 1000.0)]),
+            })
+        })
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], DayRow { ns: "shop".into(), pod: "web-1".into(), container: "app".into(), cpu: Some(250.0), mem: Some(1048576.0), first: Some(1000) });
+        assert_eq!((rows[1].cpu, rows[1].first), (None, None));
+        // Every question keeps to the label of the cluster, and nothing else is asked.
+        assert_eq!(asked.len(), 3);
+        assert!(asked.iter().all(|q| q.contains(r#"cluster="a""#)));
     }
 
     #[test]

@@ -40,7 +40,7 @@ fn expr(e: &Value, labels: &Value, name: &str, fields: bool) -> bool {
 
 /// What a pod asks for, by resource (CPU in m, the rest as numbers). Init containers count when
 /// one alone needs more; sidecars are added.
-fn wants(o: &Value) -> HashMap<String, f64> {
+pub(super) fn wants(o: &Value) -> HashMap<String, f64> {
     let of = |c: &Value| -> HashMap<String, f64> {
         let mut m: HashMap<String, f64> = HashMap::new();
         for from in ["limits", "requests"] {
