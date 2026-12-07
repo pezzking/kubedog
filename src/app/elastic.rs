@@ -512,6 +512,14 @@ impl KubedogApp {
         let mut open = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             open = self.super_cards(ui, &cards);
+            // As wide as three of the cards above at most, the way they're laid out.
+            let (gap, avail) = (14.0, ui.available_width());
+            let cols = ((avail + gap) / (u(400.0) + gap)).floor().max(1.0);
+            let one = ((avail + gap) / cols - gap).min(u(520.0));
+            let wide = (3.0 * one + 2.0 * gap).min(avail);
+            let card = |ui: &mut Ui, add: &dyn Fn(&mut Ui)| {
+                ui.allocate_ui_with_layout(egui::vec2(wide, 0.0), Layout::top_down(Align::Min), |ui| card(ui, add));
+            };
             for (c, a) in &lic {
                 let title = if multi { format!("ECK operator licence · {}", ctx_label(c)) } else { "ECK operator licence".into() };
                 let found: Vec<Eck> = match a {
@@ -526,13 +534,13 @@ impl KubedogApp {
                 };
                 ui.add_space(4.0);
                 if !note.is_empty() {
-                    card(ui, |ui| {
+                    card(ui, &|ui: &mut Ui| {
                         panel(ui, &title, "");
                         check_rows(ui, &note);
                     });
                 }
                 for e in &found {
-                    card(ui, |ui| eck_card(ui, e, now, &title));
+                    card(ui, &|ui: &mut Ui| eck_card(ui, e, now, &title));
                     ui.add_space(8.0);
                 }
             }
