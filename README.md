@@ -73,6 +73,7 @@ Found by themselves when a cluster has them:
 - Rook Ceph and Longhorn, Velero and Kasten backups, Prometheus, GPUs, gateways and routes
 - Strimzi, Redis, MongoDB, RabbitMQ, MetalLB and Keycloak
 - **Releases** (always there): per workload its image, when it rolled out, what manages it and its Git commit
+- **Autoscaling** (always there): per workload what its HPA or KEDA says in words (at its maximum, can't read its metric, scaled to zero), and how far each node pool can still grow (cluster autoscaler, Karpenter)
 - **Proxmox** (optional): the hosts and virtual machines under the cluster
 
 The pictures show a made-up cluster.

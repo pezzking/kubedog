@@ -124,6 +124,7 @@ platform-specific.
 | `src/app/channels.rs` | The shape of a message per kind of channel (Slack, Mattermost, Webhook, Email, Teams, Telegram, Discord, Signal, WhatsApp) and posting it |
 | `src/app/chanform.rs` | The Ai Agent's Channels tab: the list, the form per kind, Try, the look at the message before the first save |
 | `src/app/backup.rs` | Settings as a file: export (channels without secrets or who gets them) and import |
+| `src/app/scaling.rs` | Autoscaling: HPAs and KEDA per workload in words; node pools against their ceiling (the cluster autoscaler's status config map, Karpenter NodePools) |
 | `src/app/releases.rs` | Releases: per workload its image, when it rolled out, what manages it, its Git commit (a link opened only on a click) |
 | `src/app/workload.rs` | References (uses / used by) and deployment Revisions |
 | `src/app/search.rs` | The ⌘K search box |
@@ -193,6 +194,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
 - `KUBEDOG_SHOT_PAGE=op:<id>` shows an operator's page by its id in `powers.rs` (`op:flux`, `op:flagger`, `op:argo`; with `op:argo`, `KUBEDOG_SHOT_OBJ=<app>` opens that app's page)
 - `KUBEDOG_SHOT_PAGE=releases` shows the Releases page
+- `KUBEDOG_SHOT_PAGE=autoscaling` shows the Autoscaling page (it waits for the HPAs, KEDA's and Karpenter's lists and the cluster autoscaler's status)
 - `KUBEDOG_SHOT_PAGE=list:<Kind>` (as the code names it: `list:CronJobs`, `list:PersistentVolumes`) shows the list of any kind
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels|work` (or 0, 1, 2, 3) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;

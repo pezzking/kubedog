@@ -530,20 +530,13 @@ pub(super) fn verdict(kind: Kind, o: &Value, now: i64) -> Verdict {
             }
         }
         Kind::HorizontalPodAutoscalers => {
-            let (cur, max, min) = (n(&st["currentReplicas"]), n(&spec["maxReplicas"]), spec["minReplicas"].as_i64().unwrap_or(1));
-            if let Some(c) = cond(o, "ScalingActive").filter(|c| c["status"] == "False") {
-                if c["reason"] == "ScalingDisabled" {
-                    return (Tone::Muted, "Scaling disabled: target at 0 replicas".into(), vec![]);
-                }
-                return (Tone::Danger, "Can't read its metrics".into(), msg(c));
+            // The same words as the Autoscaling page.
+            let s = scaling::hpa_says(o);
+            let mut head = s.words.clone();
+            if let Some(f) = head.get(..1) {
+                head = format!("{}{}", f.to_uppercase(), &head[1..]);
             }
-            if let Some(c) = cond(o, "AbleToScale").filter(|c| c["status"] == "False") {
-                return (Tone::Warning, "Not able to scale".into(), msg(c));
-            }
-            if max > 0 && cur >= max && max > min && cond(o, "ScalingLimited").map(|c| c["status"] == "True").unwrap_or(false) {
-                return (Tone::Warning, format!("At max replicas ({max})"), vec!["The metrics ask for more replicas than the maximum.".into()]);
-            }
-            (Tone::Success, many(cur, "replica"), vec![])
+            (s.tone, head, if s.why.is_empty() { vec![] } else { vec![s.why] })
         }
         Kind::PodDisruptionBudgets => {
             let (ok, want, all, may) = (n(&st["currentHealthy"]), n(&st["desiredHealthy"]), n(&st["expectedPods"]), n(&st["disruptionsAllowed"]));

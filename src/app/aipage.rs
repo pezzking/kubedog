@@ -158,6 +158,7 @@ impl KubedogApp {
             View::Readiness => "Readiness".into(),
             View::Security => "Security".into(),
             View::Releases => "Releases".into(),
+            View::Autoscaling => "Autoscaling".into(),
         };
         let ns = match &self.ns_filter {
             Some(n) => format!(" in {n}"),
@@ -214,6 +215,7 @@ impl KubedogApp {
             View::Readiness => "readiness".into(),
             View::Security => "these findings".into(),
             View::Releases => "these releases".into(),
+            View::Autoscaling => "these autoscalers".into(),
         }
     }
 
@@ -326,7 +328,7 @@ impl KubedogApp {
                 // (The figures from Grafana and Proxmox stay out: they may be about more than these clusters.)
                 self.list_facts(&mut f, Kind::Nodes, 60);
             }
-            View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::Releases => {
+            View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::Releases | View::Autoscaling => {
                 if self.view == View::Incident && self.incident.tab == 0 {
                     for m in self.moments(6 * 3600).into_iter().take(50) {
                         f.add(Class::State, format!("{}: {} ({})", ops::ago(kube::now_secs(), Some(m.at)), m.title, m.detail), m.go);

@@ -542,13 +542,21 @@ impl KubedogApp {
                     match self.missing(&sel.ctx, Kind::HorizontalPodAutoscalers) {
                         Some(w) => said(ui, &w, TEXT_PLACEHOLDER()),
                         None => {
-                            for h in self.refs(&sel.ctx, Kind::HorizontalPodAutoscalers, &sel.ns).unwrap_or_default() {
-                                let t = &h["spec"]["scaleTargetRef"];
-                                if t["kind"] == kind && t["name"].as_str() == Some(&sel.name) {
-                                    scaled = true;
-                                    let (min, max, cur) = (h["spec"]["minReplicas"].as_i64().unwrap_or(1), h["spec"]["maxReplicas"].as_i64().unwrap_or(0), h["status"]["currentReplicas"].as_i64().unwrap_or(0));
-                                    let v = face::verdict(Kind::HorizontalPodAutoscalers, h, now);
-                                    self.link_line(ui, &format!("{}: min {min}, max {max}, now {cur}", name_of(h)), &v.1, tone_color(v.0), Selected { ctx: sel.ctx.clone(), kind: Kind::HorizontalPodAutoscalers, ns: sel.ns.clone(), name: name_of(h).into() }, open);
+                            // HPAs and KEDA's scaled objects, in the words of the Autoscaling page.
+                            let hpas = self.refs(&sel.ctx, Kind::HorizontalPodAutoscalers, &sel.ns).unwrap_or_default();
+                            for (by, name, s, to) in self.scalers_of(&sel.ctx, &sel.ns, kind, &sel.name) {
+                                scaled = true;
+                                let h = to.as_ref().and_then(|t| hpas.iter().find(|h| name_of(h) == t.name));
+                                let range = h.map(|h| format!(", min {}, max {}, now {}", h["spec"]["minReplicas"].as_i64().unwrap_or(1), h["spec"]["maxReplicas"].as_i64().unwrap_or(0), h["status"]["currentReplicas"].as_i64().unwrap_or(0))).unwrap_or_default();
+                                let label = format!("{by} {name}{range}");
+                                match to {
+                                    Some(to) => self.link_line(ui, &label, &s.words, tone_color(s.tone), to, open),
+                                    None => {
+                                        ui.horizontal(|ui| {
+                                            said(ui, &label, TEXT_DEFAULT());
+                                            said(ui, &s.words, tone_color(s.tone));
+                                        });
+                                    }
                                 }
                             }
                             if !scaled {

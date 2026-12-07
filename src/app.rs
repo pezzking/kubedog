@@ -35,6 +35,7 @@ mod argo;
 mod flux;
 mod flagger;
 mod releases;
+mod scaling;
 mod opsec;
 mod opinfra;
 mod opnet;
@@ -161,6 +162,8 @@ enum View {
     Vllm,
     /// Per workload: its image, when it rolled out, what manages it, its commit.
     Releases,
+    /// Per workload what scales it, in words; node pools against their ceiling.
+    Autoscaling,
     /// A honeycomb of pods.
     Hive,
     /// Nodes as a Grafana sees them.
@@ -1352,6 +1355,7 @@ impl KubedogApp {
             View::PortForwards | View::Helm | View::Settings | View::Custom(_) => vec![],
             View::Postgres | View::Elastic | View::Pulsar | View::Silo | View::Vllm => vec![Kind::Pods],
             View::Releases => self.releases_kinds(),
+            View::Autoscaling => self.scaling_kinds(),
             View::Hive => vec![Kind::Pods, Kind::Events, Kind::ResourceQuotas],
             View::Observatory => vec![Kind::Pods],
             View::Proxmox => vec![Kind::Pods, Kind::Nodes],
@@ -1401,6 +1405,7 @@ impl KubedogApp {
         self.refresh_silo(force);
         self.refresh_vllm(force);
         self.refresh_releases(force);
+        self.refresh_scaling(force);
         self.refresh_grafana(force);
         self.refresh_proxmox(force);
         self.refresh_netlab(force);
@@ -2843,6 +2848,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::Silo,
         View::Vllm,
         View::Releases,
+        View::Autoscaling,
         View::Hive,
         View::Observatory,
         View::Proxmox,
@@ -7959,6 +7965,7 @@ impl KubedogApp {
                         "silo" | "silocluster" => View::Silo,
                         "vllm" | "vllmmodel" => View::Vllm,
                         "releases" => View::Releases,
+                        "autoscaling" => View::Autoscaling,
                         "hive" => View::Hive,
                         "incident" => View::Incident,
                         "agent" => View::Agent,
@@ -8244,6 +8251,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(page.as_deref() == Some("security") && !self.security_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("hive") && !self.hive_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("releases") && !self.releases_ready() && elapsed < Duration::from_secs(20));
+        let data_ready = data_ready && !(page.as_deref() == Some("autoscaling") && !self.scaling_ready() && elapsed < Duration::from_secs(20));
         // Custom resource pages wait for their list (and an object's page for its YAML).
         let data_ready = data_ready
             && !(matches!(self.view, View::Custom(_)) && {
@@ -8506,7 +8514,7 @@ impl eframe::App for KubedogApp {
         self.picks_bar(ui);
         // With the AI's panel open, what the page shows is written down for it.
         // (Only of the pages that are told that way.)
-        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::Releases));
+        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::Releases | View::Autoscaling));
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_DEFAULT()))
             .show(ui, |ui| {
@@ -8540,6 +8548,7 @@ impl eframe::App for KubedogApp {
                             View::Silo => self.silo_view(ui),
                             View::Vllm => self.vllm_view(ui),
                             View::Releases => self.releases_view(ui),
+                            View::Autoscaling => self.scaling_view(ui),
                             View::Hive => self.hive_view(ui),
                             View::Observatory => self.observatory_view(ui),
                             View::Proxmox => self.proxmox_view(ui),

@@ -53,6 +53,7 @@ pub(super) const OWN: &[(&str, &str, &str, View)] = &[
     ("shell", "Shell", "always there", View::Shells),
     ("hive", "Pod Hive", "always there", View::Hive),
     ("releases", "Releases", "always there", View::Releases),
+    ("autoscaling", "Autoscaling", "always there", View::Autoscaling),
     ("grafana", "Nodes (Grafana)", "a Grafana in Settings > Special monitoring", View::Observatory),
     ("proxmox", "Proxmox", "one that is set up here, or a cluster that runs on it", View::Proxmox),
     ("postgres", "Postgres Clusters", "CloudNativePG clusters", View::Postgres),
@@ -127,7 +128,7 @@ impl KubedogApp {
     /// Whether the open clusters have it.
     pub(super) fn power_found(&self, id: &str) -> bool {
         match id {
-            "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" | "releases" => true,
+            "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" | "releases" | "autoscaling" => true,
             "grafana" => self.has_grafana(),
             "proxmox" => self.has_proxmox(),
             "postgres" => self.has_pg(),

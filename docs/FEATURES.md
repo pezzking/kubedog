@@ -465,7 +465,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
   Postgres, Elasticsearch, Pulsar, Silo, vLLM. Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
-  Pod Hive and Releases are always there.
+  Pod Hive, Releases and Autoscaling are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
   than they use, quotas, and what your account may do.
@@ -499,6 +499,24 @@ The short version is in the [README](../README.md). This is the whole list.
   it runs (Elasticsearch, Kibana, APM Server, Logstash...). Read from its
   `elastic-licensing` config map, found by name in whatever namespace the operator runs in (with a
   limited account, in the namespaces it may read); no login needed.
+- **Autoscaling:** one line per workload for what scales it: an HPA, a KEDA scaled object (with the HPA it
+  makes, shown as one) or a KEDA scaled job. In words: at its maximum, at its minimum, can't read its metric (an
+  HPA's `ScalingActive` false for a metric, a metric with no reading, KEDA not ready because of its scaler, or on
+  its fallback), can't scale (with why, from `AbleToScale` and the other reasons), scaled to zero, scaling up or
+  down, paused (KEDA's paused annotations, with the replicas it's held at), idle, within its range, and two
+  autoscalers on one workload. With the replicas now and wanted, min and max, and the metric closest to its target
+  (all of them in the tip). What needs a look comes first; a click opens the HPA or the scaled object. A
+  workload's own page says the same line under "Autoscaler and disruption budget" (and an HPA's page its heading).
+  **Node pools against their ceiling**, read only from inside the cluster (no cloud is asked): the cluster
+  autoscaler's `cluster-autoscaler-status` config map, found by name in whatever namespace it is (older plain
+  text and newer YAML both read), gives per node group its min and max size, nodes ready and registered and what
+  the cloud is asked for; Karpenter's NodePools give `spec.limits` against `status.resources`. Each pool says how
+  far it can still grow (nodes, or CPU and memory left), "at its ceiling" as a warning, near its ceiling (90%),
+  backing off after a failed scale-up (with the cloud's error when said), or no ceiling set. The autoscaler's own
+  health and when it last wrote its status are said under the table (more than ten minutes ago: it may not be
+  running). Without either: "No node autoscaler found". An account limited to some namespaces is told that the
+  status is usually in kube-system and whether there is one isn't known. KEDA switched off: its objects aren't
+  read, and the HPAs it makes say "made by KEDA". Reading only.
 - **Releases:** per deployment, stateful set and daemon set: the image it runs, when its revision rolled out
   (from its replica sets or controller revisions; "rolling out", "stopped" with why, or "paused" while it isn't
   done), the image before it, what manages it (a Flux Kustomization or Helm release, an Argo CD app, a Helm
