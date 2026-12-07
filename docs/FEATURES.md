@@ -220,7 +220,23 @@ The short version is in the [README](../README.md). This is the whole list.
   (`~/.kube/config` there, or what `KUBECONFIG` says in its shell), so logins made there work in Kubedog. The
   kubeconfig files added in Kubedog aren't used meanwhile. Not yet tried on a Windows PC with WSL.
 - **Readiness:** before an upgrade, a drain rehearsal, what expires, who may do what, what's wasted,
-  what's unsafe.
+  what's unsafe, and old config.
+  - **Can it lose a node?** At the top of the Drain tab, one sentence for the whole cluster: each ready node is taken
+    away in turn and its pods are put on the others by what they ask for (cpu, memory, number of pods), taints, node
+    selectors, required node affinity and pods that must keep apart from their own app. Then the nodes that can't be
+    lost and which pods would have no place and why; apps with all their pods on one node (or a single pod); budgets
+    that allow no pod to go, which hold up a drain (a node that fails isn't held up by them); pods nothing makes
+    again; and what pods ask for of what's left without the biggest node. A guess, not a promise: other affinity,
+    even spreading, where disks can be attached and nodes an autoscaler would add aren't looked at. Where Kubedog
+    sees only some namespaces, or nodes can't be read, it says the answer isn't known.
+  - **Old config** (its own tab, and a card on each workload's page): pods whose container started before a config
+    map or secret was written, and that take it as variables (`env`, `envFrom`) or as a single file by `subPath`,
+    which don't follow changes. It says which pods, which config map or secret, which keys or file, when it was
+    written, and what to do; on the workload's page a Restart button asks the usual way (lock and confirmation).
+    Only names and who wrote each and when are read (`managedFields`), never values; a write of the values counts as
+    "changed", any other as "written" (Kubernetes doesn't say whether the values differ). Secrets' times are read
+    only after a click on "Check the secrets' times". Accounts that see some namespaces are told only those are
+    looked at.
 - **Operators:** pages for Argo CD, External Secrets and Vault, cert-manager, KEDA, Rook Ceph,
   Prometheus, gateways and routes, GPUs, backups (Velero, Kasten), Flux as a chain, Flagger's canaries;
   Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns

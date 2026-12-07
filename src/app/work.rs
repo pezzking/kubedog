@@ -280,6 +280,8 @@ impl KubedogApp {
         let mut logs: Option<String> = None;
         let now = kube::now_secs();
         let pod = sample(sel.kind, o);
+        self.old_config_ask(sel, o);
+        let (mut restart, mut check) = (false, false);
         self.page_scroll().id_salt("work-overview").show(ui, |ui| {
             let pods = self.pods_of(sel, o);
             let old = self.is_old(sel, o);
@@ -290,6 +292,8 @@ impl KubedogApp {
                 open = Some(s);
             }
             ui.add_space(12.0);
+            // Pods that still run what a config map or secret held when they started.
+            self.old_config_card(ui, sel, o, pods.as_deref().unwrap_or(&[]), &mut restart, &mut check);
             // The map. A job's old pods are in the list below.
             let mapped: Vec<Cell> = if sel.kind == Kind::CronJobs { self.cells(&sel.ctx, &sel.name, &self.latest_run(sel, o, pods.as_deref().unwrap_or(&[])), &|_| false) } else { self.cells(&sel.ctx, &sel.name, pods.as_deref().unwrap_or(&[]), &*old) };
             let (want, least, tall) = cells_size(mapped.len());
@@ -351,6 +355,13 @@ impl KubedogApp {
             }
             ui.add_space(20.0);
         });
+        if restart {
+            self.ask_restart(sel);
+        }
+        if check {
+            self.ready.secret_times.insert(format!("{}|{}", sel.ctx, sel.ns));
+            self.ask_config_times(&sel.ctx, &sel.ns, "secret", true);
+        }
         if let Some(c) = logs {
             self.pod_logs_of(sel, &c);
         }

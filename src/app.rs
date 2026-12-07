@@ -45,6 +45,8 @@ mod loghunt;
 mod connect;
 mod compare;
 mod readiness;
+mod nodeloss;
+mod oldconfig;
 mod security;
 mod aifacts;
 mod aiharness;
@@ -8252,6 +8254,8 @@ impl KubedogApp {
         let data_ready = data_ready && !(page.as_deref() == Some("hive") && !self.hive_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("releases") && !self.releases_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("autoscaling") && !self.scaling_ready() && elapsed < Duration::from_secs(20));
+        let data_ready = data_ready && !(page.as_deref() == Some("deploy") && !self.old_config_ready() && elapsed < Duration::from_secs(20));
+        let data_ready = data_ready && !(self.view == View::Readiness && self.ready_tab() == 6 && self.active.iter().any(|c| self.config_times(c, "", "configmap").is_none()) && elapsed < Duration::from_secs(20));
         // Custom resource pages wait for their list (and an object's page for its YAML).
         let data_ready = data_ready
             && !(matches!(self.view, View::Custom(_)) && {

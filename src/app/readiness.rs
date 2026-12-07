@@ -9,7 +9,7 @@ use super::podxray::Go;
 use super::work::{name_of, said};
 use super::*;
 
-const TABS: [&str; 6] = ["Upgrade", "Drain", "Expiry", "Access", "Waste", "Security"];
+const TABS: [&str; 7] = ["Upgrade", "Drain", "Expiry", "Access", "Waste", "Security", "Old config"];
 
 #[derive(Default)]
 pub(super) struct Ready {
@@ -20,6 +20,10 @@ pub(super) struct Ready {
     /// What's asked about access: (verb, group, resource).
     ask: usize,
     who: String,
+    /// Per cluster: when "can it lose a node?" was worked out, and the answer.
+    pub(super) loss: HashMap<String, (Instant, nodeloss::Loss)>,
+    /// "cluster|namespace" (or "cluster|" for all of it) where the person asked for secrets' times.
+    pub(super) secret_times: HashSet<String>,
 }
 
 // ---------- drain ----------
@@ -233,12 +237,17 @@ pub(super) fn suggest(cpu: f64, mem: f64) -> (i64, i64) {
 }
 
 impl KubedogApp {
+    pub(super) fn ready_tab(&self) -> usize {
+        self.ready.tab
+    }
+
     pub(super) fn ready_kinds(&self) -> Vec<Kind> {
         match self.ready.tab {
             0 => vec![Kind::Nodes, Kind::PodDisruptionBudgets, Kind::Deployments, Kind::StatefulSets, Kind::Pods, Kind::MutatingWebhooks, Kind::ValidatingWebhooks, Kind::Services, Kind::EndpointSlices],
             1 => vec![Kind::Nodes, Kind::Pods, Kind::PodDisruptionBudgets],
             2 => vec![Kind::Ingresses, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets],
             3 => vec![Kind::Roles, Kind::ClusterRoles, Kind::RoleBindings, Kind::ClusterRoleBindings],
+            6 => vec![Kind::Pods],
             4 => vec![Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs, Kind::Jobs, Kind::ReplicaSets, Kind::PersistentVolumeClaims, Kind::PersistentVolumes, Kind::ConfigMaps, Kind::Services, Kind::EndpointSlices, Kind::Ingresses, Kind::ServiceAccounts],
             _ => vec![Kind::Pods, Kind::NetworkPolicies],
         }
@@ -275,6 +284,12 @@ impl KubedogApp {
                         Ok(Value::Array(l).to_string())
                     });
                 }
+                6 => {
+                    self.ask_config_times(&c, "", "configmap", force);
+                    if self.ready.secret_times.contains(&format!("{c}|")) {
+                        self.ask_config_times(&c, "", "secret", force);
+                    }
+                }
                 _ => {}
             }
         }
@@ -310,7 +325,8 @@ impl KubedogApp {
                 2 => self.expiry(ui),
                 3 => self.access(ui),
                 4 => self.waste(ui),
-                _ => self.security(ui),
+                5 => self.security(ui),
+                _ => self.old_config_tab(ui),
             };
             ui.add_space(20.0);
         });
@@ -426,7 +442,7 @@ impl KubedogApp {
     }
 
     fn drain_rehearsal(&mut self, ui: &mut Ui) -> Option<Go> {
-        let mut go = None;
+        let mut go = self.lose_a_node(ui);
         let mut all: Vec<(String, String, String)> = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             for n in self.refs(c, Kind::Nodes, "").unwrap_or_default() {
@@ -478,15 +494,15 @@ impl KubedogApp {
         ui.add_space(10.0);
         let Some((ctx, _)) = self.ready.nodes.iter().next().cloned() else {
             said(ui, "Pick one or more nodes.", TEXT_SUBTLE());
-            return None;
+            return go;
         };
         if self.some_namespaces(&ctx) || self.refused(&ctx, Kind::Namespaces) {
             said(ui, "Kubedog only sees the pods of some namespaces here, so it can't tell how full the nodes are.", WARNING());
-            return None;
+            return go;
         }
         if let Some(w) = [Kind::Nodes, Kind::Pods, Kind::PodDisruptionBudgets].iter().find_map(|k| self.missing(&ctx, *k)) {
             said(ui, &w, TEXT_SUBTLE());
-            return None;
+            return go;
         }
         if self.ready.plan.is_none() {
             let away: HashSet<String> = self.ready.nodes.iter().filter(|n| n.0 == ctx).map(|n| n.1.clone()).collect();
