@@ -50,8 +50,8 @@ fn fetch(k: &Kubectl, id: &PgId, tls: bool) -> Result<String, String> {
 /// The ECK operator writes what its licence allows, and what it runs, in this config map, in the namespace the
 /// operator runs in. That namespace differs from cluster to cluster, so it's looked for by name.
 const ECK_MAP: &str = "elastic-licensing";
-/// What's kept of it; anything else in it is left behind.
-const ECK_KEYS: [&str; 6] = ["eck_license_level", "eck_license_expiry_date", "enterprise_resource_units", "max_enterprise_resource_units", "total_managed_memory", "timestamp"];
+/// What's kept of it: the licence, the count, and the memory per kind of thing run; anything else is left behind.
+const ECK_KEYS: [&str; 5] = ["eck_license_level", "eck_license_expiry_date", "enterprise_resource_units", "max_enterprise_resource_units", "timestamp"];
 
 /// Every elastic-licensing config map the account may read, wherever it is.
 fn eck_fetch(k: &Kubectl, ctx: &str, reach: &scope::Reach, seen: &[String]) -> Result<String, String> {
@@ -66,9 +66,11 @@ fn eck_fetch(k: &Kubectl, ctx: &str, reach: &scope::Reach, seen: &[String]) -> R
 
 fn eck_slim(o: &Value) -> Value {
     let mut out = serde_json::json!({ "ns": o["metadata"]["namespace"] });
-    for key in ECK_KEYS {
-        if let Some(t) = o["data"][key].as_str() {
-            out[key] = t.into();
+    for (key, v) in o["data"].as_object().into_iter().flatten() {
+        if ECK_KEYS.contains(&key.as_str()) || key.ends_with("_memory_bytes") {
+            if let Some(t) = v.as_str() {
+                out[key] = t.into();
+            }
         }
     }
     out
@@ -88,60 +90,170 @@ fn eck_time(s: &str) -> Option<i64> {
     Some(t - sign * (h * 3600 + m * 60))
 }
 
-/// The operator's licence, looked over: its kind, when it ends, and whether more is run than it allows.
+/// One ECK operator's licence, as read.
+#[derive(Debug, Clone, PartialEq)]
+struct Eck {
+    ns: String,
+    level: String,
+    /// When it ends, and that day as the operator wrote it.
+    ends: Option<(i64, String)>,
+    units: Option<f64>,
+    max_units: Option<f64>,
+    memory: Option<f64>,
+    /// Memory per kind of thing the operator runs, biggest first; none of 0.
+    parts: Vec<(String, f64)>,
+    /// When the operator counted.
+    at: Option<i64>,
+}
+
+fn eck_read(e: &Value) -> Eck {
+    let n = |k: &str| e[k].as_str().and_then(|t| t.trim().parse::<f64>().ok());
+    let written = e["eck_license_expiry_date"].as_str().unwrap_or("");
+    let mut parts: Vec<(String, f64)> = e.as_object().into_iter().flatten()
+        .filter_map(|(k, _)| Some((k.strip_suffix("_memory_bytes")?.to_string(), n(k)?)))
+        .filter(|(k, b)| k != "total_managed" && *b > 0.0)
+        .map(|(k, b)| (eck_part(&k), b))
+        .collect();
+    parts.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+    Eck {
+        ns: e["ns"].as_str().unwrap_or("").into(),
+        level: e["eck_license_level"].as_str().unwrap_or("").into(),
+        ends: eck_time(written).map(|t| (t, written.get(..10).unwrap_or(written).to_string())),
+        units: n("enterprise_resource_units"),
+        max_units: n("max_enterprise_resource_units"),
+        memory: n("total_managed_memory_bytes"),
+        parts,
+        at: e["timestamp"].as_str().and_then(eck_time),
+    }
+}
+
+/// "enterprise_trial" → "Enterprise trial".
+fn eck_level(l: &str) -> String {
+    let t = l.replace('_', " ");
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => "Not known".into(),
+    }
+}
+
+fn eck_part(k: &str) -> String {
+    match k {
+        "elasticsearch" => "Elasticsearch".into(),
+        "kibana" => "Kibana".into(),
+        "apm" => "APM Server".into(),
+        "logstash" => "Logstash".into(),
+        "enterprise_search" => "Enterprise Search".into(),
+        o => eck_level(o),
+    }
+}
+
+/// When it ends, and how that is: the words under the date and their tone.
+fn eck_ends(e: &Eck, now: i64) -> Option<(String, Tone)> {
+    let (t, _) = e.ends.as_ref()?;
+    let days = (t - now).div_euclid(86400);
+    Some(if *t < now {
+        (format!("ended {} days ago", (now - t).div_euclid(86400)), Tone::Danger)
+    } else if days == 0 {
+        ("ends today".into(), Tone::Danger)
+    } else {
+        (format!("ends in {days} day{}", if days == 1 { "" } else { "s" }), if days <= 7 { Tone::Danger } else if days <= 30 { Tone::Warning } else { Tone::Success })
+    })
+}
+
+/// For the health checks of an Elasticsearch: when the operator's licence ends.
 fn eck_checks(v: &Value, now: i64) -> Vec<Check> {
     let mut out = vec![];
-    let mut add = |tone: Tone, title: &str, detail: String| out.push(Check { tone, title: title.into(), detail });
     let found = v["found"].as_array().cloned().unwrap_or_default();
     if found.is_empty() {
         let why = if v["some"].as_bool() == Some(true) { "not in the namespaces your account may read" } else { "the operator hasn't written it" };
-        add(Tone::Muted, "ECK licence not known", format!("config map {ECK_MAP}: {why}"));
+        out.push(Check { tone: Tone::Muted, title: "ECK licence not known".into(), detail: format!("config map {ECK_MAP}: {why}") });
     }
-    let many = found.len() > 1;
-    for e in &found {
-        let at = if many { format!(" ({})", e["ns"].as_str().unwrap_or("")) } else { String::new() };
-        let level = e["eck_license_level"].as_str().unwrap_or("not known");
-        let n = |k: &str| e[k].as_str().and_then(|t| t.trim().parse::<f64>().ok());
-        let mut use_ = vec![];
-        if let Some(u) = n("enterprise_resource_units") {
-            use_.push(match n("max_enterprise_resource_units") {
-                Some(m) => format!("{u} of {m} resource units"),
-                None => format!("{u} resource units"),
-            });
-        }
-        if let Some(m) = e["total_managed_memory"].as_str() {
-            use_.push(format!("{m} memory managed"));
-        }
-        if !many {
-            use_.push(format!("operator in {}", e["ns"].as_str().unwrap_or("")));
-        }
-        let used = format!(" · {}", use_.join(", "));
-        if let (Some(u), Some(m)) = (n("enterprise_resource_units"), n("max_enterprise_resource_units")) {
-            if u > m {
-                add(Tone::Danger, &format!("ECK licence exceeded{at}"), format!("{u} resource units in use, {m} allowed: more Elastic runs than is paid for"));
+    for e in found.iter().map(eck_read) {
+        let kind = eck_level(&e.level);
+        let (title, detail, tone) = match (eck_ends(&e, now), &e.ends) {
+            (Some((when, tone)), Some((_, day))) => {
+                let title = match tone { Tone::Danger if when.starts_with("ended") => "ECK licence ended", Tone::Danger => "ECK licence about to end", Tone::Warning => "ECK licence ends soon", _ => "ECK licence valid" };
+                (title, format!("{kind}, {when} ({day}), operator in {}", e.ns), tone)
             }
-        }
-        let written = e["eck_license_expiry_date"].as_str().unwrap_or("");
-        match eck_time(written) {
-            Some(t) => {
-                let days = (t - now).div_euclid(86400);
-                // The day as the operator wrote it, in its own time zone.
-                let on = written.get(..10).unwrap_or(written);
-                if t < now {
-                    add(Tone::Danger, &format!("ECK licence expired{at}"), format!("{level}, on {on}{used}"));
-                } else if days <= 7 {
-                    add(Tone::Danger, &format!("ECK licence about to expire{at}"), format!("{level}, on {on} (in {days}d){used}"));
-                } else if days <= 30 {
-                    add(Tone::Warning, &format!("ECK licence expires soon{at}"), format!("{level}, on {on} (in {days}d){used}"));
-                } else {
-                    add(Tone::Success, &format!("ECK licence valid{at}"), format!("{level}, until {on} ({days} days left){used}"));
-                }
-            }
-            None if level == "basic" => add(Tone::Success, &format!("ECK licence basic{at}"), format!("free, no end; enterprise features are off{used}")),
-            None => add(Tone::Success, &format!("ECK licence {level}{at}"), format!("no end date given{used}")),
-        }
+            _ => ("ECK licence", format!("{kind}, no end date, operator in {}", e.ns), Tone::Success),
+        };
+        out.push(Check { tone, title: title.into(), detail });
     }
     out
+}
+
+/// One operator's licence: its kind, when it ends, what it counts, and where the memory goes.
+fn eck_card(ui: &mut Ui, e: &Eck, now: i64, title: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(title).size(z(14.5)).strong().color(TEXT_DEFAULT()));
+        pill(ui, &eck_level(&e.level), if e.level == "basic" { TEXT_SUBTLE() } else { INFO() });
+        let at = e.at.map(|t| format!(", counted {} ago", kube::human_duration((now - t).max(0)))).unwrap_or_default();
+        ui.label(RichText::new(format!("operator in {}{at}", e.ns)).size(z(11.5)).color(TEXT_PLACEHOLDER()));
+    });
+    ui.add_space(8.0);
+    let stat = |ui: &mut Ui, value: &str, col: Color32, label: &str, note: Option<String>| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(value).size(z(19.0)).color(col));
+            ui.label(RichText::new(label).size(z(11.0)).color(TEXT_SUBTLE()));
+            if let Some(n) = note {
+                ui.label(RichText::new(n).size(z(11.0)).color(TEXT_PLACEHOLDER()));
+            }
+        })
+        .response
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = u(36.0);
+        match (eck_ends(e, now), &e.ends) {
+            (Some((when, tone)), Some((_, day))) => {
+                stat(ui, day, if tone == Tone::Success { TEXT_DEFAULT() } else { tone_color(tone) }, &when, None);
+            }
+            _ => {
+                stat(ui, "No end", TEXT_DEFAULT(), if e.level == "basic" { "basic is free" } else { "no end date given" }, None);
+            }
+        }
+        if let Some(n) = e.units {
+            let (value, note) = match e.max_units {
+                Some(m) if n > m => (format!("{n} of {m}"), Some(format!("{} more than the licence counts", n - m))),
+                Some(m) => (format!("{n} of {m}"), None),
+                None => (format!("{n}"), None),
+            };
+            stat(ui, &value, TEXT_DEFAULT(), "resource units", note)
+                .on_hover_text("ECK counts one enterprise resource unit for every 64 GiB of memory it manages, rounded up.");
+        }
+        if let Some(m) = e.memory {
+            stat(ui, &bytes(m), TEXT_DEFAULT(), "memory managed", None);
+        }
+    });
+    let total: f64 = e.parts.iter().map(|p| p.1).sum();
+    if total <= 0.0 {
+        return;
+    }
+    ui.add_space(10.0);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(8.0)), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::same(4), BG_MUTED());
+    let mut x = r.left();
+    for (i, (_, b)) in e.parts.iter().enumerate() {
+        let w = (r.width() as f64 * b / total) as f32;
+        let seg = egui::Rect::from_min_max(egui::pos2(x, r.top()), egui::pos2((x + w).min(r.right()), r.bottom()));
+        p.rect_filled(seg.shrink2(egui::vec2(0.5, 0.0)), CornerRadius::same(4), CTX_PALETTE[i % CTX_PALETTE.len()]);
+        x += w;
+    }
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = u(16.0);
+        for (i, (name, b)) in e.parts.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (d, _) = ui.allocate_exact_size(egui::vec2(u(9.0), u(9.0)), Sense::hover());
+                ui.painter().rect_filled(d, CornerRadius::same(2), CTX_PALETTE[i % CTX_PALETTE.len()]);
+                ui.label(RichText::new(name).size(z(12.0)).color(TEXT_MUTED()));
+                ui.label(RichText::new(bytes(*b)).size(z(12.0)).color(TEXT_SUBTLE()));
+            });
+        }
+    });
 }
 
 fn num(v: &Value) -> f64 {
@@ -392,18 +504,37 @@ impl KubedogApp {
             ui.label(RichText::new("None here.").color(TEXT_SUBTLE()));
         }
         let mut ctxs: Vec<String> = cards.iter().map(|c| c.0.ctx.clone()).collect();
+        ctxs.sort();
         ctxs.dedup();
-        let lic: Vec<(String, Vec<Check>)> = ctxs.into_iter().map(|c| { let l = self.eck_list(&c); (c, l) }).filter(|(_, l)| !l.is_empty()).collect();
         let multi = self.active.len() > 1;
+        let now = kube::now_secs();
+        let lic: Vec<(String, Option<Result<Value, String>>)> = ctxs.into_iter().map(|c| { let a = self.answer(&Self::eck_key(&c)).cloned(); (c, a) }).collect();
         let mut open = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             open = self.super_cards(ui, &cards);
-            for (c, l) in &lic {
+            for (c, a) in &lic {
+                let title = if multi { format!("ECK operator licence · {}", ctx_label(c)) } else { "ECK operator licence".into() };
+                let found: Vec<Eck> = match a {
+                    Some(Ok(v)) => v["found"].as_array().into_iter().flatten().map(eck_read).collect(),
+                    _ => vec![],
+                };
+                let note = match a {
+                    None => continue,
+                    Some(Ok(v)) if found.is_empty() => eck_checks(v, now),
+                    Some(Err(_)) => self.eck_list(c),
+                    _ => vec![],
+                };
                 ui.add_space(4.0);
-                card(ui, |ui| {
-                    panel(ui, &if multi { format!("ECK operator licence · {}", ctx_label(c)) } else { "ECK operator licence".into() }, "what the operator writes in its elastic-licensing config map");
-                    check_rows(ui, l);
-                });
+                if !note.is_empty() {
+                    card(ui, |ui| {
+                        panel(ui, &title, "");
+                        check_rows(ui, &note);
+                    });
+                }
+                for e in &found {
+                    card(ui, |ui| eck_card(ui, e, now, &title));
+                    ui.add_space(8.0);
+                }
             }
         });
         if open.is_some() {
@@ -653,31 +784,36 @@ mod tests {
         assert_eq!(eck_time("2027-01-01T00:59:59+01:00"), kube::parse_time("2026-12-31T23:59:59Z"));
         assert_eq!(eck_time("2027-01-01T00:00:00.123-02:30"), kube::parse_time("2027-01-01T02:30:00Z"));
         assert_eq!(eck_time("2027-01-01T00:00:00Z"), kube::parse_time("2027-01-01T00:00:00Z"));
-        // Only the known keys are kept, wherever the operator runs.
-        let map = serde_json::json!({"metadata": {"name": "elastic-licensing", "namespace": "ops-elastic"}, "data": {"eck_license_level": "enterprise", "eck_license_expiry_date": "2027-03-01T00:59:59+01:00", "enterprise_resource_units": "3", "max_enterprise_resource_units": "10", "total_managed_memory": "64.00GiB", "other": "x"}});
-        let e = eck_slim(&map);
-        assert_eq!((e["ns"].as_str(), e["other"].is_null()), (Some("ops-elastic"), true));
+        // Only the known keys and the memory counts are kept, wherever the operator runs.
+        let map = serde_json::json!({"metadata": {"name": "elastic-licensing", "namespace": "ops-elastic"}, "data": {
+            "eck_license_level": "enterprise_trial", "eck_license_expiry_date": "2027-03-01T00:59:59+01:00",
+            "enterprise_resource_units": "2", "max_enterprise_resource_units": "1", "timestamp": "2026-12-07T10:00:00Z",
+            "elasticsearch_memory": "96.00GiB", "elasticsearch_memory_bytes": "103079215104", "kibana_memory_bytes": "8589934592",
+            "apm_memory_bytes": "1073741824", "logstash_memory_bytes": "0", "total_managed_memory_bytes": "112742891520", "other": "x"}});
+        let v = eck_slim(&map);
+        assert_eq!((v["ns"].as_str(), v["other"].is_null(), v["elasticsearch_memory"].is_null()), (Some("ops-elastic"), true, true));
+        let e = eck_read(&v);
+        assert_eq!(eck_level(&e.level), "Enterprise trial");
+        assert_eq!(e.ends.as_ref().map(|x| x.1.as_str()), Some("2027-03-01"));
+        assert_eq!((e.units, e.max_units, e.memory), (Some(2.0), Some(1.0), Some(112742891520.0)));
+        let names: Vec<&str> = e.parts.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(names, ["Elasticsearch", "Kibana", "APM Server"]);
+        assert_eq!(e.at, kube::parse_time("2026-12-07T10:00:00Z"));
+        // More units than the licence counts is no alarm: only the end is checked.
         let one = |e: Value| eck_checks(&serde_json::json!({"found": [e], "some": false}), now);
-        let r = one(e.clone());
+        let r = one(v.clone());
         assert_eq!((r.len(), r[0].tone, r[0].title.as_str()), (1, Tone::Success, "ECK licence valid"));
-        assert!(r[0].detail.contains("enterprise, until 2027-03-01") && r[0].detail.contains("3 of 10 resource units") && r[0].detail.contains("64.00GiB"), "{}", r[0].detail);
-        let mut soon = e.clone();
-        soon["eck_license_expiry_date"] = "2026-12-20T00:00:00Z".into();
-        assert_eq!(one(soon)[0].tone, Tone::Warning);
-        let mut gone = e.clone();
-        gone["eck_license_expiry_date"] = "2026-12-01T00:00:00+01:00".into();
-        gone["enterprise_resource_units"] = "12".into();
-        let r = one(gone);
-        assert!(r.iter().any(|c| c.title == "ECK licence expired" && c.tone == Tone::Danger), "{r:?}");
-        assert!(r.iter().any(|c| c.title == "ECK licence exceeded" && c.tone == Tone::Danger), "{r:?}");
-        let r = one(serde_json::json!({"ns": "elastic-system", "eck_license_level": "basic"}));
-        assert_eq!((r[0].tone, r[0].title.as_str()), (Tone::Success, "ECK licence basic"));
+        assert!(r[0].detail.contains("Enterprise trial, ends in 83 days (2027-03-01)"), "{}", r[0].detail);
+        let with = |date: &str| { let mut x = v.clone(); x["eck_license_expiry_date"] = date.into(); one(x)[0].clone() };
+        assert_eq!(with("2026-12-20T00:00:00Z").tone, Tone::Warning);
+        assert_eq!((with("2026-12-10T00:00:00Z").tone, with("2026-12-10T00:00:00Z").title.as_str()), (Tone::Danger, "ECK licence about to end"));
+        assert_eq!(with("2026-12-01T00:00:00+01:00").title, "ECK licence ended");
+        let basic = eck_read(&serde_json::json!({"ns": "elastic-system", "eck_license_level": "basic"}));
+        assert_eq!((basic.ends.is_none(), basic.parts.is_empty()), (true, true));
+        assert_eq!(one(serde_json::json!({"ns": "elastic-system", "eck_license_level": "basic"}))[0].tone, Tone::Success);
         // Not found: why depends on whether the whole cluster was read.
         let none = |some: bool| eck_checks(&serde_json::json!({"found": [], "some": some}), now)[0].detail.clone();
         assert!(none(true).contains("may read") && none(false).contains("hasn't written"));
-        // Two operators: each says where it is.
-        let two = eck_checks(&serde_json::json!({"found": [{"ns": "a", "eck_license_level": "basic"}, {"ns": "b", "eck_license_level": "basic"}], "some": false}), now);
-        assert_eq!(two.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["ECK licence basic (a)", "ECK licence basic (b)"]);
     }
 
     #[test]
