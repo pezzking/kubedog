@@ -15,11 +15,13 @@ pub(super) struct Item {
     pub cells: Vec<String>,
     pub tip: String,
     pub go: Option<Go>,
+    /// A cell that's a web address (its column, the address): opened in the browser on a click, and only then.
+    pub link: Option<(usize, String)>,
 }
 
 impl Item {
     pub fn new(tone: Tone, cells: Vec<String>) -> Item {
-        Item { tone, cells, tip: String::new(), go: None }
+        Item { tone, cells, tip: String::new(), go: None, link: None }
     }
     pub fn tip(mut self, t: impl Into<String>) -> Item {
         self.tip = t.into();
@@ -27,6 +29,10 @@ impl Item {
     }
     pub fn go(mut self, g: Option<Go>) -> Item {
         self.go = g;
+        self
+    }
+    pub fn link(mut self, col: usize, url: Option<String>) -> Item {
+        self.link = url.map(|u| (col, u));
         self
     }
     pub fn bad(&self) -> bool {
@@ -116,13 +122,30 @@ pub(super) fn table(ui: &mut Ui, title: &str, hint: &str, heads: &[(&str, f32)],
         for it in items.iter().take(max) {
             let (r, resp) = line(ui, u(28.0), it.go.is_some());
             ui.painter().circle_filled(egui::pos2(r.left() + u(5.0), r.center().y), u(4.5), if matches!(it.tone, Tone::Muted | Tone::Normal) { TEXT_PLACEHOLDER() } else { tone_color(it.tone) });
+            let mut on_link = None;
             for (i, c) in it.cells.iter().enumerate().take(heads.len()) {
                 let (x, w) = col(r, i);
+                if let Some((_, url)) = it.link.as_ref().filter(|l| l.0 == i) {
+                    let g = ui.painter().layout_no_wrap(fit(ui, &c.replace('\n', " "), w - 8.0, z(12.5)), FontId::proportional(z(12.5)), PRIMARY_TEXT());
+                    let cell = egui::Rect::from_min_size(egui::pos2(x, r.center().y - g.size().y / 2.0), g.size());
+                    let over = resp.hover_pos().is_some_and(|p| cell.contains(p));
+                    if over {
+                        ui.painter().line_segment([cell.left_bottom(), cell.right_bottom()], Stroke::new(1.0, PRIMARY_TEXT()));
+                        on_link = Some(url.clone());
+                    }
+                    ui.painter().galley(cell.min, g, PRIMARY_TEXT());
+                    continue;
+                }
                 let cc = if i == 0 { if it.go.is_some() { PRIMARY_TEXT() } else { TEXT_DEFAULT() } } else if i == 1 && it.bad() { tone_color(it.tone) } else { TEXT_MUTED() };
                 label_at(ui, ui.painter(), egui::pos2(x, r.center().y), &c.replace('\n', " "), if i == 0 { 13.0 } else { 12.5 }, cc, w - 8.0);
             }
             let tip = if it.tip.is_empty() { it.cells.join("\n") } else { it.tip.clone() };
-            if resp.on_hover_text(truncate(&tip, 1200)).clicked() {
+            if let Some(url) = on_link {
+                // Nothing is asked of the address before this click.
+                if resp.on_hover_text(format!("Opens {url} in the browser")).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            } else if resp.on_hover_text(truncate(&tip, 1200)).clicked() {
                 go = it.go.clone();
             }
         }

@@ -465,7 +465,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
   Postgres, Elasticsearch, Pulsar, Silo, vLLM. Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
-  and Pod Hive are always there.
+  Pod Hive and Releases are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
   than they use, quotas, and what your account may do.
@@ -499,6 +499,24 @@ The short version is in the [README](../README.md). This is the whole list.
   it runs (Elasticsearch, Kibana, APM Server, Logstash...). Read from its
   `elastic-licensing` config map, found by name in whatever namespace the operator runs in (with a
   limited account, in the namespaces it may read); no login needed.
+- **Releases:** per deployment, stateful set and daemon set: the image it runs, when its revision rolled out
+  (from its replica sets or controller revisions; "rolling out", "stopped" with why, or "paused" while it isn't
+  done), the image before it, what manages it (a Flux Kustomization or Helm release, an Argo CD app, a Helm
+  release, an operator that owns it, or none found, from the marks those tools leave on what they apply), and a
+  Git commit when something says one: an image tag that is a commit (`sha-1a2b3c4`), the change cause,
+  `org.opencontainers.image.revision` and similar annotations, or the commit Argo CD synced or Flux applied. The
+  commit is a link when its repository is known and on GitHub, GitLab, Bitbucket, Gitea, Codeberg or Azure DevOps;
+  it opens in the browser only on a click, and nothing is asked to check it. What's stopped or rolling out comes
+  first, then the newest. Lists that couldn't be read, and namespaces not read, are said above the table. Reading
+  only.
+- **Argo CD:** apps with their state and why, what's in each, its history, Sync and Roll back. For an app that's
+  out of sync, whether Argo CD will put it back by itself, in words: yes with self-heal on (or a newer commit in
+  Git and auto-sync on), only on the next commit without self-heal, no with auto-sync off, not now while a sync
+  window of its project holds it back (deny windows that are open, allow windows that aren't; windows in another
+  time zone than UTC aren't judged and are named), and no when auto-sync already failed on that commit without a
+  retry policy. Also said: what Git no longer has that a sync without prune leaves, and `ignoreDifferences` rules.
+  App of apps: the list shows the app that makes each one, or how many apps it makes; an app's page lists its
+  parent and its children with their state, a click away.
 - **Flux, as a chain: where did the deploy stop?** Its sources (Git and OCI repositories, buckets, Helm
   repositories and charts) first, then Kustomizations and Helm releases in the order they wait for each
   other: by their source, their `dependsOn` and the Kustomization that applies them, numbered as steps.

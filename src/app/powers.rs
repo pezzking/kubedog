@@ -21,7 +21,7 @@ const fn op(id: &'static str, label: &'static str, find: &'static [&'static str]
 
 pub(super) const OPS: &[Op] = &[
     op("openshift", "OpenShift", &[openshift::VERSIONS], openshift::MORE, &[], &[Kind::Nodes, Kind::Pods, Kind::CertificateSigningRequests]),
-    op("argo", "Argo CD", &["applications.argoproj.io"], &["applicationsets.argoproj.io"], &[], &[]),
+    op("argo", "Argo CD", &["applications.argoproj.io"], &["applicationsets.argoproj.io", argo::PROJECTS], &[], &[]),
     op("secrets", "External Secrets", &["externalsecrets.external-secrets.io"], &["secretstores.external-secrets.io", "clustersecretstores.external-secrets.io", "pushsecrets.external-secrets.io"], &[], &[Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs]),
     op("certs", "Certificates", &["certificates.cert-manager.io"], &["issuers.cert-manager.io", "clusterissuers.cert-manager.io"], &["certificaterequests.cert-manager.io", "orders.acme.cert-manager.io", "challenges.acme.cert-manager.io"], &[Kind::Ingresses]),
     op("keda", "KEDA", &["scaledobjects.keda.sh", "scaledjobs.keda.sh"], &["triggerauthentications.keda.sh"], &[], &[Kind::HorizontalPodAutoscalers]),
@@ -52,6 +52,7 @@ pub(super) const OWN: &[(&str, &str, &str, View)] = &[
     ("netlab", "Network Lab", "always there", View::NetLab),
     ("shell", "Shell", "always there", View::Shells),
     ("hive", "Pod Hive", "always there", View::Hive),
+    ("releases", "Releases", "always there", View::Releases),
     ("grafana", "Nodes (Grafana)", "a Grafana in Settings > Special monitoring", View::Observatory),
     ("proxmox", "Proxmox", "one that is set up here, or a cluster that runs on it", View::Proxmox),
     ("postgres", "Postgres Clusters", "CloudNativePG clusters", View::Postgres),
@@ -126,7 +127,7 @@ impl KubedogApp {
     /// Whether the open clusters have it.
     pub(super) fn power_found(&self, id: &str) -> bool {
         match id {
-            "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" => true,
+            "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" | "releases" => true,
             "grafana" => self.has_grafana(),
             "proxmox" => self.has_proxmox(),
             "postgres" => self.has_pg(),
