@@ -66,7 +66,7 @@ protected cluster, zsh and bash ask before a command that changes something.
 
 Found by themselves when a cluster has them:
 
-- **Argo CD**, Flux and Tekton
+- **Argo CD**, **Flux** (where a deploy stopped, and what waits behind it), **Flagger** canaries (traffic moved, the check that failed) and Tekton
 - **OpenShift:** updates, known risks and what's in the way; and when your login has ended, a Log in button that opens the sign-in in your browser (`oc login --web`)
 - **Postgres** (CloudNativePG), **Elasticsearch** (ECK, with the operator's licence), **Pulsar**, **Silo/MinIO** (S3 storage) and **vLLM** (model servers: ready, busy, why one doesn't start)
 - External Secrets and Vault, cert-manager, KEDA, Kyverno and Gatekeeper, Crossplane

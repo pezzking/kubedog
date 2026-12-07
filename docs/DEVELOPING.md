@@ -88,7 +88,7 @@ platform-specific.
 | `src/app/work.rs` | Workload pages |
 | `src/app/objects.rs` | Pages of all other kinds, and the workloads summary and map |
 | `src/app/powers.rs` | Superpowers: Auto, On, Off, and finding out what's there |
-| `src/app/ops.rs`, `argo.rs`, `opsec.rs`, `opinfra.rs`, `opnet.rs` | Operators' pages |
+| `src/app/ops.rs`, `argo.rs`, `flux.rs`, `flagger.rs`, `opsec.rs`, `opinfra.rs`, `opnet.rs` | Operators' pages |
 | `src/app/incident.rs`, `detect.rs`, `loghunt.rs`, `connect.rs`, `compare.rs` | Incident Room |
 | `src/app/picks.rs` | Several rows of a list at once |
 | `src/app/live.rs` | Lists read as they download and kept current by a watch (`kubectl get --raw`): the paths per kind, the reader of a list that is still arriving, the watches and what ends them |
@@ -190,6 +190,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   with `auto` and channels that are on, of other kinds than Slack, Mattermost and Email, the top bar also says how many
   are paused
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
+- `KUBEDOG_SHOT_PAGE=op:<id>` shows an operator's page by its id in `powers.rs` (`op:flux`, `op:flagger`, `op:argo`)
 - `KUBEDOG_SHOT_PAGE=list:<Kind>` (as the code names it: `list:CronJobs`, `list:PersistentVolumes`) shows the list of any kind
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels|work` (or 0, 1, 2, 3) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;

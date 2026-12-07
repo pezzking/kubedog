@@ -231,6 +231,8 @@ impl KubedogApp {
                 "prom" => self.prom_page(ui),
                 "gateways" => self.gateways_page(ui),
                 "backups" => self.backups_page(ui),
+                "flux" => self.flux_page(ui, op),
+                "flagger" => self.flagger_page(ui),
                 _ => self.generic_page(ui, op),
             };
             ui.add_space(20.0);
@@ -309,9 +311,14 @@ impl KubedogApp {
                 go = Some(g);
             }
         }
-        // Its other kinds, unread.
+        self.other_kinds(ui, op).or(go)
+    }
+
+    /// An operator's other kinds, unread: a button for each.
+    pub(super) fn other_kinds(&mut self, ui: &mut Ui, op: &powers::Op) -> Option<Go> {
         let groups: HashSet<String> = op.find.iter().filter_map(|f| f.split_once('.')).map(|x| x.1.to_string()).collect();
-        let others: Vec<(u32, String)> = self.crds.iter().enumerate().filter(|(_, k)| groups.contains(&k.group) && !op.find.contains(&k.key.as_str()) && !op.more.contains(&k.key.as_str())).map(|(i, k)| (i as u32, k.kind.clone())).collect();
+        // Flux's kinds are in several groups of its own (alerts, image automation...).
+        let others: Vec<(u32, String)> = self.crds.iter().enumerate().filter(|(_, k)| (groups.contains(&k.group) || (op.id == "flux" && k.group.ends_with(".toolkit.fluxcd.io"))) && !op.find.contains(&k.key.as_str()) && !op.more.contains(&k.key.as_str())).map(|(i, k)| (i as u32, k.kind.clone())).collect();
         if !others.is_empty() {
             let mut open = None;
             card(ui, |ui| {
@@ -328,7 +335,7 @@ impl KubedogApp {
                 self.open_custom(i);
             }
         }
-        go
+        None
     }
 }
 

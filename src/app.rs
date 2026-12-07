@@ -32,6 +32,8 @@ mod objects;
 mod powers;
 mod ops;
 mod argo;
+mod flux;
+mod flagger;
 mod opsec;
 mod opinfra;
 mod opnet;

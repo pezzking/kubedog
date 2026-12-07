@@ -222,8 +222,8 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Readiness:** before an upgrade, a drain rehearsal, what expires, who may do what, what's wasted,
   what's unsafe.
 - **Operators:** pages for Argo CD, External Secrets and Vault, cert-manager, KEDA, Rook Ceph,
-  Prometheus, gateways and routes, GPUs, backups (Velero, Kasten); Strimzi, Redis, MongoDB, RabbitMQ,
-  Flux, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
+  Prometheus, gateways and routes, GPUs, backups (Velero, Kasten), Flux as a chain, Flagger's canaries;
+  Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
   and conditions. They appear by themselves when a cluster has them.
 - **AI (optional, off by default):** an AI button at the top right opens a chat about the page you're on
   (lists, overviews, objects, configuration, networking, superpowers); go to another page and ask on. Explain
@@ -499,6 +499,21 @@ The short version is in the [README](../README.md). This is the whole list.
   it runs (Elasticsearch, Kibana, APM Server, Logstash...). Read from its
   `elastic-licensing` config map, found by name in whatever namespace the operator runs in (with a
   limited account, in the namespaces it may read); no login needed.
+- **Flux, as a chain: where did the deploy stop?** Its sources (Git and OCI repositories, buckets, Helm
+  repositories and charts) first, then Kustomizations and Helm releases in the order they wait for each
+  other: by their source, their `dependsOn` and the Kustomization that applies them, numbered as steps.
+  "Where it stopped" names the first broken one of each line (failed, suspended, a `dependsOn` that comes
+  back to itself, or a source or dependency that isn't there) with how many wait behind it, and fix-first
+  order: what fails only because of something before it is counted behind it, not named again. Next to
+  each, the revision that runs and the one that was tried, when they differ (a Helm release's chart
+  version from its history). With an account that reads only some namespaces, what waits for something
+  outside them is said as "can't see", never as missing; a kind it may not read is named as not in the
+  chain. Flux's other kinds (alerts, providers...) are a click away. Reading only.
+- **Flagger (canaries):** per canary where it is (analysing, waiting to promote, promoted, rolled back),
+  how much traffic has moved to the new version (`30% on the new version, up to 50% by 10%`; for A/B and
+  blue/green the run it's at), how many checks failed against the threshold, and which check of the
+  analysis failed (a metric or a webhook, named from Flagger's own warnings on the canary), with its
+  metric templates and alert providers. Reading only.
 - **Pulsar:** topics with their writers and readers, waiting messages, brokers, health checks. Found by
   its pods (the Helm chart, or a standalone pod).
 - **Silo and MinIO** (S3 storage in the cluster; Silo is MinIO's community-kept continuation and answers the same
