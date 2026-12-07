@@ -108,7 +108,7 @@ impl KubedogApp {
         let pods = self.items_of(Kind::Pods);
         let total = services.iter().filter(|(_, o)| self.ns_ok(o["metadata"]["namespace"].as_str().unwrap_or(""))).count();
         self.header(ui, true, Some(format!("{total} Services")), true);
-        let search = self.search.to_lowercase();
+        let search = self.search_words();
         let loaded = self.view_kinds().iter().all(|k| self.active.iter().all(|c| self.lists.get(&Self::list_key(c, *k)).map(|l| l.fetched.is_some()).unwrap_or(false)));
         if !loaded && services.is_empty() {
             ui.add_space(30.0);

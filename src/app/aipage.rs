@@ -453,7 +453,7 @@ impl KubedogApp {
             }
             return;
         }
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let mut n = 0;
         for c in &f.ctxs.clone() {
             let Some(l) = self.lists.get(&Self::custom_list_key(c, k)) else { continue };

@@ -847,7 +847,7 @@ impl KubedogApp {
         ui.add_space(10.0);
         go = self.efficiency_top(ui).or(go);
         // Requests, with a button each.
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let mut act: Option<(Selected, Vec<String>, String)> = None;
         card(ui, |ui| {
             panel(ui, &format!("Ask for more than they use ({})", sizes.len()), "a request is suggested only from a whole day of history in Prometheus; Apply asks first, pods are replaced one by one, and Git may put the old ones back");

@@ -116,7 +116,7 @@ impl KubedogApp {
                 }
             }
         }
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let total = apps.len();
         let shown: Vec<&Selected> = apps.iter().filter(|s| self.incident.hunt.picked.contains(&s.key()) || q.is_empty() || format!("{}/{}", s.ns, s.name).to_lowercase().contains(&q)).take(60).collect();
         let mut start = false;

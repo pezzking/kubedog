@@ -62,6 +62,8 @@ pub(super) struct LogPart {
     goto: Option<Goto>,
     /// (gen, lines) and the lines in time order, for a pod whose containers kubectl gives one after the other.
     order: ((u64, usize), Vec<u32>),
+    /// Lines marked to come back to, and opened to all their fields (memory only, with this log).
+    pub marks: logfields::Marks,
 }
 
 impl Drop for LogPart {
@@ -421,7 +423,7 @@ impl KubedogApp {
             SplitKind::Logs => {
                 let mut s = Split::new(SplitKind::Logs);
                 for p in pods {
-                    s.logs.push(LogPart { pod: p, container: String::new(), id: 0, child: None, lines: vec![], counts: HashMap::new(), dropped: 0, running: false, error: None, gen: 0, top: 0, goto: None, order: ((u64::MAX, 0), vec![]) });
+                    s.logs.push(LogPart { pod: p, container: String::new(), id: 0, child: None, lines: vec![], counts: HashMap::new(), dropped: 0, running: false, error: None, gen: 0, top: 0, goto: None, order: ((u64::MAX, 0), vec![]), marks: Default::default() });
                 }
                 self.split = Some(s);
                 for i in 0..self.split.as_ref().map(|s| s.logs.len()).unwrap_or(0) {
@@ -447,6 +449,7 @@ impl KubedogApp {
         part.lines.clear();
         part.counts.clear();
         part.dropped = 0;
+        part.marks.clear();
         part.error = None;
         part.gen += 1;
         part.top = 0;
@@ -484,6 +487,7 @@ impl KubedogApp {
                 }
             }
             part.dropped += cut;
+            part.marks.forget_before(part.dropped);
             part.gen += 1;
         }
     }
@@ -751,6 +755,7 @@ impl KubedogApp {
             ui.checkbox(&mut self.log_prefs.source, "Container names").on_hover_text("Which container a line is from, in front of it, for pods with several: [app]. Hidden, it isn't searched or copied either.");
             restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed containers").changed();
             ui.checkbox(&mut self.log_prefs.wrap, "Wrap");
+            ui.checkbox(&mut self.log_prefs.fields, "Fields").on_hover_text(logfields::FIELDS_TIP);
             resized = text_size_buttons(ui, &mut self.prefs.log_size, LOG_SIZES, false);
             if !merged {
                 if let Some(s) = self.split.as_mut() {
@@ -772,6 +777,27 @@ impl KubedogApp {
             }
             if button(ui, "Clear", false, false) {
                 clear = true;
+            }
+            // The marked lines of all pods, to go to one.
+            let (hide, hidden) = (self.log_hide(), &self.log_prefs.hidden_levels);
+            let mut list: Vec<(u8, usize, String, bool)> = vec![];
+            if let Some(s) = &self.split {
+                let names = short_names(&s.logs.iter().map(|p| (p.pod.sel.ctx.clone(), p.pod.sel.ns.clone(), p.pod.sel.name.clone())).collect::<Vec<_>>());
+                for (pi, p) in s.logs.iter().enumerate() {
+                    for n in &p.marks.set {
+                        if let Some(l) = n.checked_sub(p.dropped).and_then(|k| p.lines.get(k)) {
+                            let who = if s.logs.len() > 1 { format!("{} ", names[pi]) } else { String::new() };
+                            list.push((pi as u8, *n, format!("{who}{}", logfields::mark_label(&l.body)), passes(l, hidden, &hide)));
+                        }
+                    }
+                }
+            }
+            let (to, unmark) = logfields::marks_menu(ui, &list);
+            self.log_go = to;
+            if unmark {
+                for p in self.split.iter_mut().flat_map(|s| s.logs.iter_mut()) {
+                    p.marks.set.clear();
+                }
             }
         });
         // One toggle per level, with the count of all of them.
@@ -811,6 +837,7 @@ impl KubedogApp {
             if let Some(s) = self.split.as_mut() {
                 for p in &mut s.logs {
                     p.lines.clear();
+                    p.marks.clear();
                     p.counts.clear();
                     p.gen += 1;
                     p.top = 0;
@@ -854,6 +881,18 @@ impl KubedogApp {
             }
         }
         self.log_find = find;
+        // A marked line asked for: its part goes there (and the others follow, when they scroll together).
+        if let (Some((pi, num)), Some(s)) = (self.log_go.take(), self.split.as_mut()) {
+            if let Some(p) = s.logs.get_mut(pi as usize) {
+                let order = p.shown_order(&hidden, &hide);
+                if let Some(row) = num.checked_sub(p.dropped).and_then(|li| order.iter().position(|k| *k == li)) {
+                    let to = Goto::Line(row.saturating_sub(2));
+                    p.goto = Some(to);
+                    let t = carried(order[..=row].iter().map(|k| p.lines[*k].at)).last().copied().filter(|t| *t != i64::MIN);
+                    moved = Some((pi as usize, to, t));
+                }
+            }
+        }
         self.split_room(ui, n, full, true, |app, ui, i| {
             if let Some(m) = app.split_part(ui, i, clusters) {
                 moved = Some((i, m.0, m.1));
@@ -971,7 +1010,9 @@ impl KubedogApp {
         let (filter, mark) = (self.log_hide(), self.log_mark());
         let (wrap, ts, log_size) = (self.log_prefs.wrap, self.log_prefs.timestamps, self.prefs.log_size);
         let src = self.log_prefs.source;
+        let fields = self.log_prefs.fields;
         let at = self.log_find.at;
+        let mut picked: Option<String> = None;
         let part = self.split.as_mut()?.logs.get_mut(i)?;
         if let Some(e) = &part.error {
             Frame::new().fill(DANGER().gamma_multiply(0.10)).stroke(Stroke::new(1.0, DANGER().gamma_multiply(0.5))).corner_radius(CornerRadius::same(5)).inner_margin(Margin::symmetric(8, 5)).show(ui, |ui| {
@@ -1015,17 +1056,30 @@ impl KubedogApp {
             let step = row_h + ui.spacing().item_spacing.y;
             let pointer_here = ui.rect_contains_pointer(ui.max_rect());
             let by_hand = pointer_here && ui.input(|i| i.smooth_scroll_delta.y != 0.0 || (i.pointer.primary_down() && i.pointer.delta().y != 0.0));
+            // Lines as fields have heights of their own: drawn one by one, as wrapped lines are.
+            let flow = wrap || fields;
             let mut sa = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
             sa = sa.id_salt(("split-lines", i)).auto_shrink([false, false]).stick_to_bottom(goto.is_none() || goto == Some(Goto::End));
-            if let (Some(Goto::Line(k)), false) = (goto, wrap) {
+            if let (Some(Goto::Line(k)), false) = (goto, flow) {
                 sa = sa.vertical_scroll_offset(k as f32 * step);
             }
-            if let (Some(Goto::End), false) = (goto, wrap) {
+            if let (Some(Goto::End), false) = (goto, flow) {
                 // The real end (an offset past it isn't held back by egui).
                 sa = sa.vertical_scroll_offset((shown.len() as f32 * step - ui.available_height()).max(0.0));
             }
             let text_of = |l: &SLine| shown_text(l, ts, many_c);
-            let (top, at_end) = if wrap {
+            let dropped = part.dropped;
+            let marks = part.marks.clone();
+            let mut did: Vec<(usize, logfields::LineOut)> = vec![];
+            let mut draw = |ui: &mut Ui, li: usize, l: &SLine, wrap: bool| -> egui::Response {
+                let n = li + dropped;
+                let t = text_of(l);
+                let o = logfields::line_ui(ui, &logfields::LineDraw { text: &t, lead: None, color: level_color(l.level), mark: &mark, size: log_size, wrap, fields, open: marks.open.contains(&n), marked: marks.set.contains(&n), current: at == Some(li) });
+                let r = o.resp.clone();
+                did.push((n, o));
+                r
+            };
+            let (top, at_end) = if flow {
                 let start = shown.len().saturating_sub(WRAP_RENDER_LINES);
                 let mut top = start;
                 let o = sa.show(ui, |ui| {
@@ -1033,7 +1087,7 @@ impl KubedogApp {
                     let mut found = false;
                     for (k, li) in shown.iter().enumerate().skip(start) {
                         let l = &part.lines[*li];
-                        let r = log_row(ui, egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level), &mark)).wrap(), at == Some(*li));
+                        let r = draw(ui, *li, l, wrap);
                         if !found && r.rect.bottom() > clip.top() {
                             top = k;
                             found = true;
@@ -1050,7 +1104,7 @@ impl KubedogApp {
                 let o = sa.show_rows(ui, row_h, shown.len(), |ui, range| {
                     for li in &shown[range] {
                         let l = &part.lines[*li];
-                        log_row(ui, egui::Label::new(log_job(&text_of(l), log_size, level_color(l.level), &mark)).extend(), at == Some(*li));
+                        draw(ui, *li, l, false);
                     }
                 });
                 (((o.state.offset().y / step).floor().max(0.0) as usize).min(shown.len().saturating_sub(1)), o.state.offset().y + o.inner_rect.height() >= o.content_size.y - 2.0)
@@ -1060,7 +1114,22 @@ impl KubedogApp {
                 out = Some((if at_end { Goto::End } else { Goto::Line(top) }, t));
             }
             part.top = top;
+            for (n, o) in did {
+                if o.flip_mark {
+                    part.marks.flip(n);
+                }
+                if o.flip_open {
+                    part.marks.flip_open(n);
+                }
+                if o.value.is_some() {
+                    picked = o.value;
+                }
+            }
         });
+        if let Some(v) = picked {
+            self.log_prefs.filter = v;
+            self.log_find.at = None;
+        }
         out
     }
 
@@ -1104,22 +1173,31 @@ impl KubedogApp {
             order.iter().enumerate().filter(|(_, (pi, li))| s.logs[*pi as usize].lines[*li as usize].low.contains(&mark)).map(|(row, k)| (row, *k)).collect()
         };
         let to = find.turn(&hits, s.stamp());
+        // A marked line asked for: its row.
+        let to = self.log_go.take().and_then(|(pi, n)| {
+            let li = n.checked_sub(s.logs.get(pi as usize)?.dropped)? as u32;
+            order.iter().position(|k| *k == (pi, li))
+        }).or(to);
         let at = find.at;
         self.log_find = find;
+        let fields = self.log_prefs.fields;
+        let mut did: Vec<(u8, usize, logfields::LineOut)> = vec![];
         let Some(s) = self.split.as_mut() else { return };
         let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(4);
         let logs = &s.logs;
-        let job = |ui: &Ui, pi: u8, li: u32| {
+        let mut draw = |ui: &mut Ui, pi: u8, li: u32, wrap: bool| -> egui::Response {
             let p = &logs[pi as usize];
             let l = &p.lines[li as usize];
-            let font = FontId::monospace(log_size);
-            let mut j = egui::text::LayoutJob::default();
-            j.append(&format!("{:<width$} ", names[pi as usize]), 0.0, egui::TextFormat { font_id: font.clone(), color: part_color(pi as usize), ..Default::default() });
-            log_append(&mut j, &shown_text(l, ts, src && p.many_containers()), log_size, level_color(l.level), &mark);
-            if wrap {
-                j.wrap.max_width = ui.available_width();
-            }
-            j
+            let n = li as usize + p.dropped;
+            let lead = format!("{:<width$} ", names[pi as usize]);
+            let t = shown_text(l, ts, src && p.many_containers());
+            let o = logfields::line_ui(
+                ui,
+                &logfields::LineDraw { text: &t, lead: Some((&lead, part_color(pi as usize))), color: level_color(l.level), mark: &mark, size: log_size, wrap, fields, open: p.marks.open.contains(&n), marked: p.marks.set.contains(&n), current: at == Some((pi, li)) },
+            );
+            let r = o.resp.clone();
+            did.push((pi, n, o));
+            r
         };
         Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1131,17 +1209,18 @@ impl KubedogApp {
             }
             let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(log_size)));
             let step = row_h + ui.spacing().item_spacing.y;
+            // Lines as fields have heights of their own: drawn one by one, as wrapped lines are.
+            let flow = wrap || fields;
             let mut sa = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
             sa = sa.id_salt("split-merged").auto_shrink([false, false]).stick_to_bottom(to.is_none());
-            if let (Some(row), false) = (to, wrap) {
+            if let (Some(row), false) = (to, flow) {
                 sa = sa.vertical_scroll_offset(row.saturating_sub(3) as f32 * step);
             }
-            if wrap {
+            if flow {
                 sa.show(ui, |ui| {
                     let start = order.len().saturating_sub(WRAP_RENDER_LINES);
                     for (row, (pi, li)) in order.iter().enumerate().skip(start) {
-                        let j = job(ui, *pi, *li);
-                        let r = log_row(ui, egui::Label::new(j).wrap(), at == Some((*pi, *li)));
+                        let r = draw(ui, *pi, *li, wrap);
                         if to.map(|t| t.max(start)) == Some(row) {
                             r.scroll_to_me(Some(Align::Center));
                         }
@@ -1150,12 +1229,29 @@ impl KubedogApp {
             } else {
                 sa.show_rows(ui, row_h, order.len(), |ui, range| {
                     for (pi, li) in &order[range] {
-                        let j = job(ui, *pi, *li);
-                        log_row(ui, egui::Label::new(j).extend(), at == Some((*pi, *li)));
+                        draw(ui, *pi, *li, false);
                     }
                 });
             }
         });
+        let mut picked = None;
+        for (pi, n, o) in did {
+            if let Some(p) = s.logs.get_mut(pi as usize) {
+                if o.flip_mark {
+                    p.marks.flip(n);
+                }
+                if o.flip_open {
+                    p.marks.flip_open(n);
+                }
+            }
+            if o.value.is_some() {
+                picked = o.value;
+            }
+        }
+        if let Some(v) = picked {
+            self.log_prefs.filter = v;
+            self.log_find.at = None;
+        }
     }
 }
 
@@ -1368,11 +1464,11 @@ mod tests {
     #[test]
     fn log_arguments() {
         let sel = Selected { ctx: "shop".into(), kind: Kind::Pods, ns: "shop".into(), name: "web-1".into() };
-        let p = LogPrefs { source: true, keep_all: false, hidden_levels: HashSet::new(), container: String::new(), follow: true, timestamps: false, wrap: false, previous: false, since: "1h", filter: String::new() };
+        let p = LogPrefs { source: true, fields: false, keep_all: false, hidden_levels: HashSet::new(), container: String::new(), follow: true, timestamps: false, wrap: false, previous: false, since: "1h", filter: String::new() };
         let a = log_args(&sel, "", &p, true);
         assert_eq!(a, ["--context", "shop", "-n", "shop", "logs", "web-1", "--max-log-requests=50", "--all-containers", "--prefix", "--since=1h", "-f", "--timestamps"]);
         // The last lines, and new ones after them.
-        let l = LogPrefs { source: true, keep_all: false, since: "300 lines", hidden_levels: HashSet::new(), container: String::new(), filter: String::new(), follow: true, timestamps: false, wrap: false, previous: false };
+        let l = LogPrefs { source: true, fields: false, keep_all: false, since: "300 lines", hidden_levels: HashSet::new(), container: String::new(), filter: String::new(), follow: true, timestamps: false, wrap: false, previous: false };
         assert_eq!(log_args(&sel, "", &l, true)[6..], ["--max-log-requests=50", "--all-containers", "--prefix", "--tail=300", "-f", "--timestamps"]);
         // A picture never follows; "previous" doesn't follow.
         assert!(!log_args(&sel, "app", &p, false).contains(&"-f".to_string()));

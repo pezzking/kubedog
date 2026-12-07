@@ -104,6 +104,8 @@ platform-specific.
 | `src/app/shells.rs` | Shell: terminals set up for a cluster, the question before changes, the ready commands |
 | `src/app/favs.rs` | Favorite pages in the sidebar |
 | `src/app/filters.rs` | The last ten filters of the Filter box, offered under it |
+| `src/app/chips.rs` | The Filter box's chips (`namespace:shop status:crash`): taking the text apart, matching rows, what's offered while typing |
+| `src/app/logfields.rs` | Log lines as fields (JSON, logfmt) with the "Fields" switch, and marked lines with their list |
 | `src/app/scope.rs` | Which namespaces a cluster is read in: asks once whether the account may read all; every read across namespaces goes through `reach()` |
 | `src/app/secrets.rs` | Secrets without their values: the list asks for names, types and key names; one secret is read when its page opens |
 | `src/app/rowmenu.rs` | The right-click menu on list rows |
@@ -178,6 +180,8 @@ reads from clusters and never saves settings. Environment variables choose what 
   whether something is still loading or not (a list while it arrives, a list after a watch brought changes), and
   `KUBEDOG_SHOT_KEPT=1` keeps and shows the rows of last time, in the folder `HOME` points at. `KUBEDOG_SHOT_CLOUD=aws` (or `aws-browser`, `google`) opens the cloud card in Settings > Clusters with made-up clusters (nothing is read or asked in a picture). `KUBEDOG_SHOT_DOCTOR=1` fills Settings > Doctor with made-up findings (nothing is checked in a picture). `KUBEDOG_SHOT_WINDOWS=1` shows what Settings > General shows on Windows only. `KUBEDOG_SHOT_SPEED=1` shows made-up numbers under "Where the time goes" in Settings > Doctor (nothing is measured in a picture). Without
   `KUBEDOG_SHOT_LIVE` a picture reads lists the old way (`get <kind> -o json`), starts no watch and keeps nothing.
+- `KUBEDOG_SHOT_LOGFIELDS=1` switches Fields on in the logs; `KUBEDOG_SHOT_LOGMARKS=3,7` marks those lines (counted from 0,
+  in every log shown) and `KUBEDOG_SHOT_LOGOPEN=4` opens that line to all its fields
 - `KUBEDOG_SHOT_LOGFILTER=text` fills the logs' filter box (on `KUBEDOG_SHOT_PAGE=logs` and the pods side by side), `KUBEDOG_SHOT_LOGMARK=1` ticks "Highlight only", and `KUBEDOG_SHOT_LOGGO="back back"` (or `on`) goes to the line with the text before (or the next), once per word; `KUBEDOG_SHOT_LOGSOURCE=0` hides the `[pod/name/container]` in front of the lines
 - `KUBEDOG_SHOT_PAGE=pods` with `KUBEDOG_SHOT_PICK=name,name,...` and `KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave`:
   the logs of those pods side by side, merged, the first one full size, made-up shell screens (with `KUBEDOG_SHOT_FOCUS=1`
@@ -215,7 +219,8 @@ reads from clusters and never saves settings. Environment variables choose what 
   `KUBEDOG_SHOT_HSCROLL=<points>` (a list scrolled sideways)
 - `KUBEDOG_SHOT_SETTINGS=<section>` opens that section of Settings (its name, or how it starts: `ai`, `clusters`);
   `KUBEDOG_SHOT_SETUP=1` (or `netlab`) opens the setup of Proxmox (or the Network Lab) in Settings > Superpowers
-- `KUBEDOG_SHOT_FILTER=text` types in a list's filter; `KUBEDOG_SHOT_PICKER=1` shows the column menu open;
+- `KUBEDOG_SHOT_FILTER=text` types in a list's filter (`key:value` words become chips; with `KUBEDOG_SHOT_FILTERFOCUS=1`
+  what's offered for the last word is shown, as if the box had the keyboard); `KUBEDOG_SHOT_PICKER=1` shows the column menu open;
   `KUBEDOG_SHOT_HISTORY=1` makes up a node's readings for its chart; `KUBEDOG_SHOT_READINGS=<n>` waits for that many
   Postgres readings before the picture
 - `KUBEDOG_SHOT_EDIT=1` opens a config map's data for editing (nothing is saved); `KUBEDOG_SHOT_REVEAL=1` shows the

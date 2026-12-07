@@ -26,7 +26,9 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
   without a Pod Security level or a deny-all network policy, ingresses without TLS and more, the riskiest namespace
   first, each with how to fix it as text to copy. It only reads.
 - **Logs you can search:** the text you look for is marked, with every other line hidden or kept (Highlight only),
-  and ↑ ↓ go from one match to the next.
+  and ↑ ↓ go from one match to the next. JSON lines can be shown as fields, and lines marked to come back to.
+- **Filter with chips:** type `namespace:shop status:crash restarts:>3 label:app=web` in a list's filter and each
+  becomes a chip, with namespaces, nodes, statuses and labels offered as you type.
 - **Lists that keep up by themselves:** a page's lists are read once and then follow the cluster's changes, and
   rows show while a big list is still arriving.
 - **Works without internet.** Nothing is downloaded after installing and there are no statistics. Every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask (and keeps the Ai Agent to Slack, Mattermost and Email).

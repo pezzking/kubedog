@@ -210,7 +210,7 @@ impl KubedogApp {
 
     /// Keep what the filter box and the problems switch let through.
     pub(super) fn op_filter(&self, items: Vec<Item>) -> Vec<Item> {
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         items.into_iter().filter(|i| (!self.powers.bad_only || i.bad()) && (q.is_empty() || i.cells.iter().any(|c| c.to_lowercase().contains(&q)))).collect()
     }
 

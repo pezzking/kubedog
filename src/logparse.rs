@@ -161,7 +161,7 @@ pub fn split_prefixes(line: &str) -> (&str, &str) {
 }
 
 /// Names loggers give the field.
-fn is_level_field(k: &str) -> bool {
+pub fn is_level_field(k: &str) -> bool {
     let k = k.trim_start_matches('@').to_ascii_lowercase().replace(['_', '-', '.'], "");
     matches!(k.as_str(), "level" | "lvl" | "l" | "severity" | "severitytext" | "loglevel" | "levelname")
 }

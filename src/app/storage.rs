@@ -263,7 +263,7 @@ impl KubedogApp {
         let filtered: Vec<(String, Value)> = claims
             .into_iter()
             .filter(|(_, o)| self.ns_ok(o["metadata"]["namespace"].as_str().unwrap_or("")))
-            .filter(|(_, o)| self.search.is_empty() || o.to_string().to_lowercase().contains(&self.search.to_lowercase()))
+            .filter(|(_, o)| self.search_words().is_empty() || o.to_string().to_lowercase().contains(&self.search_words()))
             .collect();
         self.header(ui, true, Some(format!("{} Persistent Volume Claims", filtered.len())), true);
         let mut rows: Vec<(String, Value, Option<ClaimUsage>)> = filtered

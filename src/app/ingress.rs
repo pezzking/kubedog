@@ -299,7 +299,7 @@ impl KubedogApp {
     }
 
     fn ingress_hosts(&self) -> Vec<Host> {
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let mut out: Vec<Host> = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             let Some(list) = self.lists.get(&Self::list_key(c, Kind::Ingresses)) else { continue };

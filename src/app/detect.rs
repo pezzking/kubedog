@@ -415,7 +415,7 @@ impl KubedogApp {
                 }
             }
         }
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         if !q.is_empty() {
             // Anything can be looked into by name.
             for c in self.active.iter().filter(|c| self.ctx_shown(c)) {

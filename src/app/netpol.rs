@@ -514,7 +514,7 @@ impl KubedogApp {
         let pods = self.refs(ctx, Kind::Pods, ns).unwrap_or_default();
         let live: Vec<&Value> = pods.iter().filter(|x| !matches!(x["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))).copied().collect();
         let all = groups(&live, &policies);
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let mut shown: Vec<Group> = all.iter().filter(|g| q.is_empty() || g.name.to_lowercase().contains(&q)).cloned().collect();
         let more = all.len() - shown.len().min(MOST);
         shown.truncate(MOST);

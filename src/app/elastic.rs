@@ -478,7 +478,7 @@ impl KubedogApp {
             self.elastic_page(ui, &id);
             return;
         }
-        let search = self.search.to_lowercase();
+        let search = self.search_words();
         let mut cards = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             for o in self.es_items(c) {

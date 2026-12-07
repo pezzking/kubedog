@@ -493,7 +493,7 @@ impl KubedogApp {
             return;
         }
         let multi = self.active.len() > 1;
-        let search = self.search.to_lowercase();
+        let search = self.search_words();
         let mut rows: Vec<CRow> = vec![];
         let mut total = 0;
         let mut loading = false;

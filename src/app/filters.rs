@@ -44,8 +44,9 @@ pub(super) fn cleaned(list: Vec<String>) -> Vec<String> {
 }
 
 impl KubedogApp {
-    /// Under the Filter box: the last filters, while the box is in use. A click takes one, its x forgets it.
-    pub(super) fn filter_history(&mut self, ui: &mut Ui, r: &egui::Response) {
+    /// Under the Filter box: the last filters, while the box is in use. A click takes one, its x forgets it. Not
+    /// while keys and values for chips are offered there (`offering`).
+    pub(super) fn filter_history(&mut self, ui: &mut Ui, r: &egui::Response, offering: bool) {
         let open_id = r.id.with("history-open");
         let rect_id = r.id.with("history-rect");
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
@@ -78,7 +79,7 @@ impl KubedogApp {
         }
         let list: Vec<String> = offered(&self.prefs.filters, if all { "" } else { &self.search }).into_iter().map(String::from).collect();
         let mut rect = None;
-        if open && !list.is_empty() {
+        if open && !list.is_empty() && !offering {
             let (mut take, mut drop): (Option<String>, Option<String>) = (None, None);
             let w = r.rect.width();
             let area = egui::Area::new(r.id.with("history")).order(egui::Order::Foreground).fixed_pos(r.rect.left_bottom() + egui::vec2(0.0, 3.0)).show(ui.ctx(), |ui| {

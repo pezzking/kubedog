@@ -753,7 +753,7 @@ impl KubedogApp {
         }
         // What the cluster publishes.
         let all = self.net_published();
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let l: Vec<&Target> = all.iter().filter(|t| q.is_empty() || t.label().to_lowercase().contains(&q) || t.of.to_lowercase().contains(&q)).collect();
         card(ui, |ui| {
             let n = l.len().min(nettest::MOST);

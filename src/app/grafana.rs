@@ -1206,7 +1206,7 @@ impl KubedogApp {
             self.grafana_node_page(ui, ctx, &data.nodes[i], known[i].as_deref());
             return;
         }
-        let search = self.search.to_lowercase();
+        let search = self.search_words();
         let shown: Vec<usize> = (0..data.nodes.len()).filter(|i| search.is_empty() || known_name(&data.nodes[*i], known[*i].as_deref()).to_lowercase().contains(&search) || data.nodes[*i].instance.contains(&search)).collect();
         let nodes: Vec<(&Node, String, bool)> = shown.iter().map(|i| (&data.nodes[*i], known_name(&data.nodes[*i], known[*i].as_deref()), known[*i].is_some())).collect();
         graf_tiles(ui, &data.nodes);

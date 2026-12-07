@@ -157,7 +157,7 @@ impl KubedogApp {
         } else {
             (self.picture(&b), left)
         };
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let mut rows: Vec<(Tone, String, String, Vec<(String, String, String)>)> = vec![];
         let mut same = 0;
         let mut ones = 0;

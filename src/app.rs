@@ -85,9 +85,10 @@ mod scope;
 mod netpath;
 mod nsfind;
 mod logfind;
+mod chips;
+mod logfields;
 mod live;
 mod kept;
-use logfind::log_row;
 mod resize;
 mod openshift;
 mod oscatalog;
@@ -308,6 +309,8 @@ struct LogState {
     lines: Vec<LogLine>,
     dropped: usize,
     running: bool,
+    /// Lines marked to come back to, and opened to all their fields (memory only, with this log).
+    marks: logfields::Marks,
 }
 
 #[derive(Clone)]
@@ -338,6 +341,8 @@ struct LogPrefs {
     keep_all: bool,
     /// Which pod and container a line is from stands in front of it, when several are read together.
     source: bool,
+    /// "Fields": JSON and key=value lines shown as their level, time, message and fields.
+    fields: bool,
 }
 
 struct PortForward {
@@ -531,6 +536,8 @@ pub struct KubedogApp {
     /// Each page keeps its own filter text (key: the page).
     /// The shared filter while on Nodes, and the Nodes filter while elsewhere.
     filter_stash: String,
+    /// The Filter box's chips and words (chips.rs).
+    chip_box: chips::ChipBox,
     node_filter: String,
     focus_search: bool,
     prefs: Prefs,
@@ -660,6 +667,8 @@ pub struct KubedogApp {
     log: Option<LogState>,
     log_prefs: LogPrefs,
     log_find: logfind::LogFind,
+    /// A marked log line to go to: (which pod of the ones side by side, its number since the log began).
+    log_go: Option<(u8, usize)>,
     /// Logs or shells of 2 to 4 pods on one page.
     split: Option<split::Split>,
     next_id: u64,
@@ -729,6 +738,7 @@ impl KubedogApp {
             other_ns: None,
             search: String::new(),
             filter_stash: String::new(),
+            chip_box: Default::default(),
             node_filter: String::new(),
             focus_search: false,
             prefs: Prefs::default(),
@@ -819,6 +829,7 @@ impl KubedogApp {
             log: None,
             split: None,
             log_find: Default::default(),
+            log_go: None,
             log_prefs: LogPrefs {
                 container: String::new(),
                 follow: true,
@@ -829,6 +840,7 @@ impl KubedogApp {
                 filter: String::new(),
                 keep_all: false,
                 source: true,
+                fields: false,
                 hidden_levels: HashSet::new(),
             },
             next_id: 1,
@@ -1750,6 +1762,7 @@ impl KubedogApp {
                             let cut = MAX_LOG_LINES / 10;
                             l.lines.drain(0..cut);
                             l.dropped += cut;
+                            l.marks.forget_before(l.dropped);
                         }
                     } else if let Some(pf) = self.port_forwards.iter_mut().find(|p| p.id == id) {
                         if line.starts_with("Forwarding from") {
@@ -2170,6 +2183,7 @@ impl KubedogApp {
                 lines: demo_logs(),
                 dropped: 0,
                 running: false,
+                marks: Default::default(),
             });
             return;
         }
@@ -2178,7 +2192,7 @@ impl KubedogApp {
             move || c.request_repaint()
         };
         if let Some(e) = problem {
-            self.log = Some(LogState { id, target, child: None, lines: vec![LogLine::new(e, true)], running: false, dropped: 0 });
+            self.log = Some(LogState { id, target, child: None, lines: vec![LogLine::new(e, true)], running: false, dropped: 0, marks: Default::default() });
             return;
         }
         let (child, lines) = match self.kubectl.spawn_stream(&args, id, self.tx.clone(), rp) {
@@ -2186,7 +2200,7 @@ impl KubedogApp {
             Err(e) => (None, vec![LogLine::new(e, true)]),
         };
         let running = child.is_some();
-        self.log = Some(LogState { id, target, child, lines, running, dropped: 0 });
+        self.log = Some(LogState { id, target, child, lines, running, dropped: 0, marks: Default::default() });
     }
 
     /// Open an object's page, remembering where we came from (Back / ⌘←).
@@ -4830,12 +4844,12 @@ impl KubedogApp {
                     });
             }
             if show_filter {
-                let r = filter_styled(ui, &mut self.search, "Filter", 292.0, 6, None);
+                let (r, offering) = self.chip_filter(ui);
                 if self.focus_search {
                     r.request_focus();
                     self.focus_search = false;
                 }
-                self.filter_history(ui, &r);
+                self.filter_history(ui, &r, offering);
                 // The link toggle: on keeps the filter across pages (Nodes has its own).
                 let on = self.prefs.shared_filter;
                 if link_toggle(ui, on)
@@ -5689,11 +5703,12 @@ impl KubedogApp {
     }
 
     fn build_list_cache(&self, kind: Kind, key: String, sort_col: &str, asc: bool) -> ListCache {
-        let search = self.search.to_lowercase();
+        let query = chips::parse(&self.search, &chips::keys_for(&kind.all_columns(), kind.namespaced()));
         let mut rows: Vec<(String, Row)> = vec![];
         let mut total = 0usize;
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             if let Some(l) = self.lists.get(&Self::list_key(c, kind)) {
+                let label = ctx_label(c);
                 // Not read yet: what's there to show meanwhile.
                 let shown = match &l.early {
                     Some(e) if l.fetched.is_none() => &e.rows,
@@ -5704,11 +5719,7 @@ impl KubedogApp {
                         continue;
                     }
                     total += 1;
-                    if !search.is_empty()
-                        && !r.name.to_lowercase().contains(&search)
-                        && !r.ns.to_lowercase().contains(&search)
-                        && !r.cells.iter().any(|x| x.text.to_lowercase().contains(&search))
-                    {
+                    if !query.is_empty() && !query.matches(r, &label) {
                         continue;
                     }
                     rows.push((c.clone(), r.clone()));
@@ -6250,7 +6261,7 @@ impl KubedogApp {
                 None => loading = true,
             }
         }
-        let search = self.search.to_lowercase();
+        let search = self.search_words();
         rows.retain(|(c, v)| {
             self.ctx_shown(c)
                 && self.ns_ok(v["namespace"].as_str().unwrap_or(""))
@@ -7145,11 +7156,13 @@ impl KubedogApp {
             }
             restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed container").changed();
             ui.checkbox(&mut self.log_prefs.wrap, "Wrap");
+            ui.checkbox(&mut self.log_prefs.fields, "Fields").on_hover_text(logfields::FIELDS_TIP);
             resized = text_size_buttons(ui, &mut self.prefs.log_size, LOG_SIZES, false);
         });
         if resized {
             self.save();
         }
+        let mut go: Option<(u8, usize)> = None;
         ui.horizontal(|ui| {
             let (n, running) = self.log.as_ref().map(|l| (l.lines.len(), l.running)).unwrap_or((0, false));
             self.log_filter_box(ui, "Filter lines…", 220.0, n);
@@ -7168,6 +7181,27 @@ impl KubedogApp {
             if button(ui, "Clear", false, false) {
                 if let Some(l) = self.log.as_mut() {
                     l.lines.clear();
+                    l.marks.clear();
+                }
+            }
+            // The marked lines, to go to one.
+            let (hide, hidden, source) = (self.log_hide(), &self.log_prefs.hidden_levels, self.log_prefs.source);
+            let list: Vec<(u8, usize, String, bool)> = self
+                .log
+                .as_ref()
+                .map(|l| {
+                    l.marks.set.iter().filter_map(|n| {
+                        let x = l.lines.get(n.checked_sub(l.dropped)?)?;
+                        let t = if source { x.text.as_str() } else { logparse::without_source(&x.text) };
+                        Some((0, *n, logfields::mark_label(t), !hidden.contains(&x.level) && (hide.is_empty() || t.to_lowercase().contains(&hide))))
+                    }).collect()
+                })
+                .unwrap_or_default();
+            let (to, clear) = logfields::marks_menu(ui, &list);
+            go = to;
+            if clear {
+                if let Some(l) = self.log.as_mut() {
+                    l.marks.set.clear();
                 }
             }
         });
@@ -7238,35 +7272,67 @@ impl KubedogApp {
             let stamp = self.log.as_ref().map(|l| l.id.wrapping_mul(1_000_003).wrapping_add(l.dropped as u64)).unwrap_or(0);
             let to = self.log_find.turn(&hits, stamp);
             let at = self.log_find.at;
+            // A marked line asked for: its row.
+            let dropped = self.log.as_ref().map(|l| l.dropped).unwrap_or(0);
+            let to = go.and_then(|(_, n)| lines.iter().position(|(k, _)| k + dropped == n)).or(to);
             let log_size = self.prefs.log_size;
+            let fields = self.log_prefs.fields;
+            let marks = self.log.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
+            // What was clicked in a line: (its number, mark it, open it, a value to filter on).
+            let mut did: Vec<(usize, logfields::LineOut)> = vec![];
+            let draw = |ui: &mut Ui, k: usize, x: &LogLine, wrap: bool| {
+                let n = k + dropped;
+                logfields::line_ui(
+                    ui,
+                    &logfields::LineDraw { text: shown_as(x, source), lead: None, color: level_color(x.level), mark: &mark, size: log_size, wrap, fields, open: marks.open.contains(&n), marked: marks.set.contains(&n), current: at == Some((0, k as u32)) },
+                )
+            };
             // One line's height in the log font, so rows never overlap at larger sizes.
             let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(log_size)));
             let step = row_h + ui.spacing().item_spacing.y;
+            // Lines as fields have heights of their own: drawn one by one, as wrapped lines are.
+            let flow = wrap || fields;
             let mut sa = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
             sa = sa.auto_shrink([false, false]).stick_to_bottom(to.is_none());
-            if let (Some(row), false) = (to, wrap) {
+            if let (Some(row), false) = (to, flow) {
                 // A few lines above it stay in sight.
                 sa = sa.vertical_scroll_offset(row.saturating_sub(3) as f32 * step);
             }
             if lines.is_empty() {
                 ui.label(RichText::new(if self.log.as_ref().map(|l| l.running).unwrap_or(false) { "Waiting for log lines…" } else { "No log lines." }).color(TEXT_SUBTLE()).monospace());
             }
-            if wrap {
+            if flow {
                 sa.show(ui, |ui| {
                     let start = lines.len().saturating_sub(WRAP_RENDER_LINES);
                     for (row, (k, x)) in lines.iter().enumerate().skip(start) {
-                        let r = log_row(ui, egui::Label::new(log_job(shown_as(x, source), log_size, level_color(x.level), &mark)).wrap(), at == Some((0, *k as u32)));
+                        let o = draw(ui, *k, x, wrap);
                         if to.map(|t| t.max(start)) == Some(row) {
-                            r.scroll_to_me(Some(Align::Center));
+                            o.resp.scroll_to_me(Some(Align::Center));
                         }
+                        did.push((k + dropped, o));
                     }
                 });
             } else {
                 sa.show_rows(ui, row_h, lines.len(), |ui, range| {
                     for (k, x) in &lines[range] {
-                        log_row(ui, egui::Label::new(log_job(shown_as(x, source), log_size, level_color(x.level), &mark)).extend(), at == Some((0, *k as u32)));
+                        let o = draw(ui, *k, x, false);
+                        did.push((k + dropped, o));
                     }
                 });
+            }
+            for (n, o) in did {
+                if let Some(l) = self.log.as_mut() {
+                    if o.flip_mark {
+                        l.marks.flip(n);
+                    }
+                    if o.flip_open {
+                        l.marks.flip_open(n);
+                    }
+                }
+                if let Some(v) = o.value {
+                    self.log_prefs.filter = v;
+                    self.log_find.at = None;
+                }
             }
         });
     }
@@ -8137,6 +8203,9 @@ impl KubedogApp {
                     self.search = t;
                 }
             }
+            // Test aid: KUBEDOG_SHOT_LOGFIELDS=1 shows log lines as fields; KUBEDOG_SHOT_LOGMARKS=3,7 marks those lines
+            // (counted from 0, in every log shown) and KUBEDOG_SHOT_LOGOPEN=4 opens that one to all its fields.
+            self.shot_log_marks();
             // Test aid: a text in the logs' filter box, and its "Highlight only" switch.
             if let Ok(t) = std::env::var("KUBEDOG_SHOT_LOGFILTER") {
                 self.log_prefs.filter = t;

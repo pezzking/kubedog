@@ -101,6 +101,22 @@ The short version is in the [README](../README.md). This is the whole list.
   - The Filter box at the top remembers the last ten filters you used (a filter counts when you leave the box
     with it, or press Enter). A click in the box lists them: a click takes one, its small x forgets it. They
     stay on this computer and aren't in the settings file.
+  - **Chips in the Filter box:** on the lists of objects, `key:value` words become chips in front of the box, each
+    with an x: `namespace:shop` (or `ns:`), `name:web`, `status:crash`, `node:node-1`, `label:app=web` (or
+    `label:app`), `cluster:shop`, and any column of the list by its name with dashes (`restarts:>3`, `age:>1d`,
+    `age:<1h`, `last-restart:<10m`, `pod-ip:10.0`, `ready:0/1`; on Events `kind:Pod`). A namespace and a node are
+    named in whole, the others are found anywhere in the column; `*` stands for any letters (`ns:shop*`);
+    `>`, `<`, `>=`, `<=` and `=` compare numbers and times (`s`, `m`, `h`, `d`, `w`); a `-` in front leaves those
+    rows out (`-namespace:kube-system`). The same key twice means either, different keys mean both. Plain words
+    filter as before, and words such as `nginx:1.25` or `10.0.0.1:80` stay plain words (only a known key makes a chip).
+  - A word becomes a chip when a space follows it, on Enter or when you leave the box; Backspace in an empty box
+    takes the last chip back into it to change it. While typing, the keys that start so are offered under the box,
+    and after `key:` the values the list has (namespaces, nodes, statuses, labels, with how many rows have each;
+    examples for numbers and times). A click takes one.
+  - Chips are part of the filter's text: they're kept and linked across pages as the filter is, and remembered among
+    the last ten filters. Pages that aren't lists of objects show them faint, filter only on the plain words, and
+    say so in the chip's tip. When there's no room for them all in the top bar, a "+3" stands for the rest (its
+    tip names them, a click puts them back in the box).
   - Buttons answer the mouse: lighter under it, and lit for a moment after a click. Copy in a pod's logs also says how many lines it copied.
   - Columns you can show, hide and reorder: the sliders icon at the top right opens a list where you
     drag rows to order them and tick them to show them (or drag the table's headers). Extra columns
@@ -141,6 +157,17 @@ The short version is in the [README](../README.md). This is the whole list.
     before and the next one, round at the ends; the line gone to gets a ground of its own and the count says
     "3 of 12 with it". From the end of a log, ↑ goes to the last one. Side by side, the lines of all pods are gone
     through in time order: the pod with the line scrolls to it and, with Scroll together, the others to that moment.
+  - **Fields** (next to Wrap) shows JSON lines, and `key=value` (logfmt) lines with a level, time or message, as
+    their level, their time (without the day) and their message, then the other fields as small `key=value` chips
+    (nested ones as `trace.id`). Up to six are shown, then "+4 more"; a click on the line shows all of them, one
+    under the other, and a click again closes it. A click on a field's value puts it in the filter box, to see only
+    the lines with it. Other lines are shown as they are. It works on a pod's logs, side by side and merged; it
+    isn't saved, and Copy still copies the lines as kubectl gave them.
+  - **Marked lines:** a click in the narrow gutter in front of a line marks it (a bar in the accent colour), again
+    unmarks it. "Marked 2" next to Clear lists them (time, level and message, or the line's start; side by side,
+    with the pod's short name) and a click goes to one; "Unmark all" is at the end of the list. A marked line
+    hidden by the filter or the levels is greyed in the list. Marks live only in memory, with that log: reading the
+    log again, Clear, or leaving it forgets them, and they're never saved (logs can hold secrets).
 - **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
   "Logs of all 3" in the right-click menu). With more than 4 ticked it says "at most 4 pods" and opens nothing.
   - The Logs and Shell buttons in a ticked pod's Controls do the same: with 2 to 4 pods ticked, a click on one of

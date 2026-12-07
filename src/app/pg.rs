@@ -630,7 +630,7 @@ impl KubedogApp {
             self.pg_page(ui, &id);
             return;
         }
-        let search = self.search.to_lowercase();
+        let search = self.search_words();
         let mut all: Vec<(PgId, Value)> = vec![];
         let mut loading = false;
         let mut errors: Vec<(String, String)> = vec![];

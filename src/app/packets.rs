@@ -1181,7 +1181,7 @@ impl KubedogApp {
     }
 
     fn packets_read(&mut self, ui: &mut Ui) {
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let st = &mut self.netlab.packets;
         let Some(o) = &st.open else { return };
         let c = &o.cap;

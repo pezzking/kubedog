@@ -192,7 +192,7 @@ impl KubedogApp {
             }
             return None;
         }
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         for c in ctxs {
             let list = match self.answer(&format!("oscat|{c}")) {
                 Some(Ok(Value::Array(l))) => l,
@@ -424,7 +424,7 @@ impl KubedogApp {
             said(ui, "Reading…", TEXT_SUBTLE());
             return;
         };
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let head = |t: &str, n: usize| if name { format!("{t} of {} ({n})", ctx_label(c)) } else { format!("{t} ({n})") };
         let hit = |i: &ops::Item| q.is_empty() || i.cells.iter().any(|x| x.to_lowercase().contains(&q));
         let rows = |k: &str| v[k].as_array().cloned().unwrap_or_default();

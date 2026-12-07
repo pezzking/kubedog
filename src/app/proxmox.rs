@@ -666,8 +666,8 @@ impl KubedogApp {
             match tab {
                 0 => self.pve_overview(ui, &data, &world, &l),
                 1 => open = self.pve_machines(ui, &b, &world, &l),
-                2 => pve_stores(ui, &world, &self.search.to_lowercase()),
-                3 => pve_tasks(ui, &data, &self.search.to_lowercase()),
+                2 => pve_stores(ui, &world, &self.search_words()),
+                3 => pve_tasks(ui, &data, &self.search_words()),
                 _ => go = self.pve_kubernetes(ui, &world, &l),
             }
             let gone: Vec<String> = data["gone"].as_object().into_iter().flatten().map(|(k, e)| format!("{}: {}", match k.as_str() { "status" => "the cluster's state", "tasks" => "tasks", "ha" => "high availability", "nobackup" => "what's in no backup", x => x }, e.as_str().unwrap_or(""))).collect();
@@ -803,7 +803,7 @@ impl KubedogApp {
     }
 
     fn pve_machines(&mut self, ui: &mut Ui, b: &str, w: &World, l: &HashMap<i64, Vec<(KNode, bool)>>) -> Option<Sel> {
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.proxmox.bad_only, "Only what isn't running");
         });

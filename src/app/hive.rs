@@ -586,7 +586,7 @@ impl KubedogApp {
             }
             let (area, resp) = ui.allocate_exact_size(egui::vec2(avail, y + row_h + 6.0), Sense::click());
             let pointer = resp.hover_pos();
-            let search = self.search.to_lowercase();
+            let search = self.search_words();
             let time = ui.input(|i| i.time) as f32;
             let p = ui.painter().clone();
             let mut hit: Option<&Cell6> = None;

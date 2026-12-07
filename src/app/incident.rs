@@ -441,7 +441,7 @@ impl KubedogApp {
         self.incident.range = range;
         said(ui, &format!("Watching for {}: details of changes are kept while Kubedog is open. Rollouts, warnings, restarts and who wrote what also reach back before that.", kube::human_duration((now - self.incident.since).max(0))), TEXT_PLACEHOLDER());
         ui.add_space(6.0);
-        let q = self.search.to_lowercase();
+        let q = self.search_words();
         let hide = self.incident.hide;
         let all: Vec<Moment> = self.moments(range).into_iter().filter(|m| !hide[m.lane] && (q.is_empty() || m.title.to_lowercase().contains(&q) || m.detail.to_lowercase().contains(&q))).collect();
         // The picture: a lane each, dots over time.
