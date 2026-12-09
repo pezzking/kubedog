@@ -5410,13 +5410,13 @@ impl KubedogApp {
                             cell_line(ui, line);
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let here = || Selected { ctx: ctx.clone(), kind, ns: r.ns.clone(), name: r.name.clone() };
-                            // On a ticked pod, with 2 to 4 ticked, these two open all of them side by side.
+                            // On a ticked pod, with 2 or more ticked, these two open them side by side (the last four ticked).
                             let all = self.row_takes_all(ctx, kind, &r.ns, &r.name);
                             framed(|| {
-                                if has_logs && logs_icon_button(ui).on_hover_text(match all { Some(n) => format!("Logs of the {n} ticked pods, side by side"), None => "Open logs (L)".into() }).clicked() {
+                                if has_logs && logs_icon_button(ui).on_hover_text(match all { Some(n) => format!("Logs of the {} ticked pods, side by side", if n < self.picks.set.len() { format!("last {n}") } else { n.to_string() }), None => "Open logs (L)".into() }).clicked() {
                                     logs_click = Some(here());
                                 }
-                                if has_shell && shell_icon_button(ui).on_hover_text(match all { Some(n) => format!("Shells in the {n} ticked pods, side by side"), None => "Open a shell in this pod".into() }).clicked() {
+                                if has_shell && shell_icon_button(ui).on_hover_text(match all { Some(n) => format!("Shells in the {} ticked pods, side by side", if n < self.picks.set.len() { format!("last {n}") } else { n.to_string() }), None => "Open a shell in this pod".into() }).clicked() {
                                     shell_click = Some(here());
                                 }
                                 if has_ai && aichat::explain_icon(ui).on_hover_text("Explain with AI").clicked() {
@@ -5641,7 +5641,7 @@ impl KubedogApp {
             }
             p.vline(edge, nh.top()..=bottom.min(area.bottom()), Stroke::new(1.0, BORDER_DEFAULT()));
         }
-        // A ticked pod's button, with 2 to 4 ticked: all of them side by side, instead of that one pod.
+        // A ticked pod's button, with 2 or more ticked: the last four ticked side by side, instead of that one pod.
         let all = |app: &Self, s: &Selected| app.row_takes_all(&s.ctx, s.kind, &s.ns, &s.name).is_some();
         if shell_click.as_ref().is_some_and(|s| all(self, s)) {
             shell_click = None;

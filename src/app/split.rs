@@ -124,19 +124,18 @@ impl Split {
 
 // ---------- deciding ----------
 
-/// Whether this many ticked pods can go on one page.
+/// Whether this many pods can go on one page (at most four are taken: the last ones ticked).
 pub(super) fn count_ok(n: usize) -> Result<(), String> {
     match n {
         0 | 1 => Err("Tick 2 to 4 pods to see them side by side.".into()),
-        n if n > MOST => Err(format!("At most {MOST} pods side by side: {n} are ticked. Untick {} and try again.", n - MOST)),
         _ => Ok(()),
     }
 }
 
-/// A click on a row's Logs or Shell button: does it open all ticked pods side by side? Only when that row is one of
-/// the ticked ones and 2 to 4 are ticked; with more, or on a row that isn't ticked, the button opens its own pod.
+/// A click on a row's Logs or Shell button: does it open the ticked pods side by side, and how many? Only when that
+/// row is one of the ticked ones and 2 or more are ticked (then the last four ticked); else it opens its own pod.
 pub(super) fn takes_all(pods: bool, row_ticked: bool, ticked: usize) -> Option<usize> {
-    (pods && row_ticked && (2..=MOST).contains(&ticked)).then_some(ticked)
+    (pods && row_ticked && ticked >= 2).then_some(ticked.min(MOST))
 }
 
 /// Where each part goes, as (left, top, right, bottom) in parts of the room (0 to 1). Stacked: one below the
@@ -388,10 +387,11 @@ pub(super) fn part_color(i: usize) -> Color32 {
 // ---------- the page ----------
 
 impl KubedogApp {
-    /// What's ticked in the pod list, in the order of the list (ticked ones the filter hides last).
+    /// The last four ticked in the pod list, in the order of the list (ticked ones the filter hides last).
     fn ticked_pods(&self) -> Vec<SplitPod> {
-        let mut keys: Vec<picks::Key3> = self.picks.shown.iter().filter(|k| self.picks.on(k)).cloned().collect();
-        keys.extend(self.picks.set.keys().filter(|k| !keys.contains(k)).cloned().collect::<Vec<_>>());
+        let last = self.picks.latest(MOST);
+        let mut keys: Vec<picks::Key3> = self.picks.shown.iter().filter(|k| last.contains(k)).cloned().collect();
+        keys.extend(last.iter().filter(|k| !keys.contains(k)).cloned().collect::<Vec<_>>());
         keys.into_iter()
             .map(|k| {
                 let sel = Selected { ctx: k.0, kind: Kind::Pods, ns: k.1, name: k.2 };
@@ -413,11 +413,15 @@ impl KubedogApp {
         takes_all(true, self.picks.on(&(ctx.to_string(), ns.to_string(), name.to_string())), self.picks.set.len())
     }
 
-    /// "Logs" or "Shells" for what's ticked. More than four: nothing opens, and it says so.
+    /// "Logs" or "Shells" for what's ticked; more than four: the last four ticked. The ticks go as it opens, so
+    /// none are left when the page is left.
     pub(super) fn open_split(&mut self, kind: SplitKind) {
         let pods = self.ticked_pods();
         if let Err(e) = count_ok(pods.len()) {
             return self.toast(e, true);
+        }
+        if self.screenshot.is_none() {
+            self.picks.clear();
         }
         match kind {
             SplitKind::Logs => {
@@ -1307,14 +1311,16 @@ mod tests {
 
     #[test]
     fn a_rows_button_and_the_ticked_pods() {
-        // Its own pod: nothing ticked, one ticked, more than four, a row that isn't ticked, another kind.
-        for (pods, row, n) in [(true, false, 0), (true, true, 1), (true, true, 5), (true, true, 9), (true, false, 3), (false, true, 3)] {
+        // Its own pod: nothing ticked, one ticked, a row that isn't ticked, another kind.
+        for (pods, row, n) in [(true, false, 0), (true, true, 1), (true, false, 3), (true, false, 7), (false, true, 3)] {
             assert_eq!(takes_all(pods, row, n), None, "{pods} {row} {n}");
         }
-        // All the ticked ones: the row is ticked and 2 to 4 are.
+        // The ticked ones: the row is ticked and 2 or more are; at most the last four.
         for n in 2..=MOST {
             assert_eq!(takes_all(true, true, n), Some(n));
         }
+        assert_eq!(takes_all(true, true, 5), Some(MOST));
+        assert_eq!(takes_all(true, true, 9), Some(MOST));
     }
 
     fn line(at: Option<&str>, body: &str) -> SLine {
@@ -1328,9 +1334,8 @@ mod tests {
     fn how_many_fit() {
         assert!(count_ok(1).is_err());
         assert!(count_ok(2).is_ok() && count_ok(3).is_ok() && count_ok(4).is_ok());
-        let e = count_ok(5).unwrap_err();
-        assert!(e.contains("At most 4") && e.contains("5 are ticked") && e.contains("Untick 1"), "{e}");
-        assert!(count_ok(9).unwrap_err().contains("Untick 5"));
+        // More than four: no complaint, the last four ticked are taken.
+        assert!(count_ok(5).is_ok() && count_ok(9).is_ok());
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Is there a newer Kubedog? Asked every four hours from GitHub's public list of releases; nothing is installed by itself.
+//! Is there a newer Kubedog? Asked at every start and every four hours from GitHub's public list of releases; nothing is
+//! installed by itself.
 use super::*;
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +28,10 @@ pub(super) struct Update {
     asking: bool,
     /// The request that runs was asked for with a click.
     by_hand: bool,
+    /// The look at start was made (or not needed): after it, only every four hours.
+    started: bool,
+    /// The request that runs is the look at start, made before its time: no answer doesn't count towards stopping.
+    early: bool,
     /// Air-gapped by how Kubedog was installed or started; looked at once, at the first use.
     forced: Option<bool>,
     /// What the last try by hand said, for Settings.
@@ -277,7 +282,7 @@ impl KubedogApp {
         paused_note(paused_count(&self.prefs.channels))
     }
 
-    /// Every frame: takes an answer that came, and asks when a day has passed. Never in a screenshot.
+    /// Every frame: takes an answer that came, and asks at start and when its time has come. Never in a screenshot.
     pub(super) fn update_tick(&mut self) {
         if self.screenshot.is_some() {
             return;
@@ -286,6 +291,7 @@ impl KubedogApp {
             let Some(got) = self.update.got.lock().ok().and_then(|mut g| g.take()) else { return };
             self.update.asking = false;
             let by_hand = std::mem::take(&mut self.update.by_hand);
+            let early = std::mem::take(&mut self.update.early);
             self.update.said = None;
             match got {
                 Ok((v, notes)) => {
@@ -324,6 +330,7 @@ impl KubedogApp {
                     }
                 }
                 Err((e, false)) if by_hand => self.update.said = Some((e, true)),
+                Err(_) if early => {}
                 Err(_) => {
                     let (fails, stop) = after_try(false, self.prefs.update_fails);
                     self.prefs.update_fails = fails;
@@ -337,8 +344,15 @@ impl KubedogApp {
             }
             return;
         }
-        if self.prefs.update_check && due(now(), self.prefs.update_last, self.prefs.update_tried) && !self.airgapped() {
+        if !self.prefs.update_check || self.airgapped() {
+            self.update.started = true;
+            return;
+        }
+        let first = !std::mem::replace(&mut self.update.started, true) && !self.demo;
+        let is_due = due(now(), self.prefs.update_last, self.prefs.update_tried);
+        if is_due || first {
             self.update_ask(false);
+            self.update.early = !is_due;
         }
     }
 
@@ -677,7 +691,7 @@ impl KubedogApp {
                 self.update.said = None;
                 self.save();
             }
-            settings::hint(ui, "Kubedog asks github.com which version is the newest. Nothing about you, this computer or your clusters is sent, and nothing is installed by itself. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
+            settings::hint(ui, "At every start and every four hours Kubedog asks github.com which version is the newest. Nothing about you, this computer or your clusters is sent, and nothing is installed by itself. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
             ui.add_space(8.0);
             match self.update_there() {
                 Some(v) => {

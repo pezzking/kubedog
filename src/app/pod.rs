@@ -352,6 +352,8 @@ impl KubedogApp {
             self.pg_pod_panel(ui, sel, o);
             self.pod_health(ui, o, now, &mut open, sel);
             ui.add_space(12.0);
+            pod_images(ui, o);
+            ui.add_space(12.0);
             go = self.pod_xray(ui, sel, o);
             ui.add_space(12.0);
             self.pod_cards(ui, sel, o, now);
@@ -618,6 +620,72 @@ fn parse_top(t: &str) -> HashMap<String, (f64, f64)> {
         .collect()
 }
 
+/// An image reference in its parts: (where it's from, with the last "/"; its name; its tag; its digest).
+/// No tag and no digest: the tag is "latest", as the runtime takes it.
+pub(super) fn image_parts(img: &str) -> (String, String, String, String) {
+    let (rest, digest) = match img.split_once('@') {
+        Some((r, d)) => (r, d.to_string()),
+        None => (img, String::new()),
+    };
+    let slash = rest.rfind('/').map(|i| i + 1).unwrap_or(0);
+    let (from, last) = rest.split_at(slash);
+    let (name, tag) = match last.split_once(':') {
+        Some((n, t)) => (n, t.to_string()),
+        None if digest.is_empty() => (last, "latest".to_string()),
+        None => (last, String::new()),
+    };
+    (from.to_string(), name.to_string(), tag, digest)
+}
+
+/// What each container runs, near the top of the overview: the image's name large, its tag as a pill, the
+/// digest it was started from small. A click copies the whole reference.
+fn pod_images(ui: &mut Ui, o: &Value) {
+    let cs = containers(o);
+    if cs.is_empty() {
+        return;
+    }
+    let many = cs.len() > 1;
+    Frame::new().fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_SUBTLE())).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.label(RichText::new(if many { "Images" } else { "Image" }).size(z(12.0)).color(TEXT_SUBTLE()));
+        for c in cs {
+            let name = c["name"].as_str().unwrap_or("");
+            let img = c["image"].as_str().unwrap_or("");
+            let (from, short, tag, digest) = image_parts(img);
+            // The digest the container was started from, when the reference has none.
+            let ran = status_of(o, "containerStatuses", name).and_then(|s| s["imageID"].as_str()).and_then(|d| d.split_once('@')).map(|x| x.1.to_string()).unwrap_or_default();
+            let digest = if digest.is_empty() { ran } else { digest };
+            let no_tag = !img.contains(':') || img.rfind(':') < img.rfind('/');
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if many {
+                    ui.label(RichText::new(format!("{name}   ")).size(z(13.0)).color(TEXT_MUTED()));
+                }
+                let r = ui.add(egui::Label::new(RichText::new(&from).size(z(15.0)).color(TEXT_MUTED())).sense(Sense::click()))
+                    | ui.add(egui::Label::new(RichText::new(&short).size(z(17.0)).strong().color(TEXT_DEFAULT())).sense(Sense::click()));
+                ui.add_space(u(10.0));
+                if !tag.is_empty() {
+                    let col = if no_tag && img.find('@').is_none() { WARNING() } else { INFO() };
+                    Frame::new().fill(col.gamma_multiply(0.13)).stroke(Stroke::new(1.0, col.gamma_multiply(0.5))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(10, 2)).show(ui, |ui| {
+                        ui.label(RichText::new(&tag).size(z(15.0)).strong().color(col));
+                    })
+                    .response
+                    .on_hover_text(if no_tag && img.find('@').is_none() { "No tag is set: the runtime takes \"latest\", which can change under it" } else { "Tag" });
+                    ui.add_space(u(10.0));
+                }
+                if !digest.is_empty() {
+                    let d = digest.split_once(':').map(|x| x.1).unwrap_or(&digest);
+                    ui.label(RichText::new(d.get(..12).unwrap_or(d)).size(z(12.0)).monospace().color(TEXT_SUBTLE())).on_hover_text(format!("Digest: {digest}"));
+                }
+                if r.on_hover_text(format!("{img}\nClick to copy")).clicked() {
+                    ui.ctx().copy_text(img.to_string());
+                }
+            });
+        }
+    });
+}
+
 pub(super) fn when(t: i64) -> String {
     let (h, m) = ((t.rem_euclid(86_400)) / 3600, (t.rem_euclid(3600)) / 60);
     format!("{} {h:02}:{m:02} UTC", netmap::iso_date(t))
@@ -816,6 +884,19 @@ pub(super) mod tests {
     }
 
     const UP: [(&str, &str, &str); 4] = [("PodScheduled", "True", "2026-01-01T10:00:01Z"), ("PodReadyToStartContainers", "True", "2026-01-01T10:00:04Z"), ("Initialized", "True", "2026-01-01T10:00:10Z"), ("Ready", "True", "2026-01-01T10:00:40Z")];
+
+    #[test]
+    fn image_in_parts() {
+        let p = |i: &str| {
+            let (a, b, c, d) = image_parts(i);
+            format!("{a}|{b}|{c}|{d}")
+        };
+        assert_eq!(p("registry.example.com/shop/web:1.4.2"), "registry.example.com/shop/|web|1.4.2|");
+        assert_eq!(p("registry.example.com:5000/web"), "registry.example.com:5000/|web|latest|");
+        assert_eq!(p("nginx"), "|nginx|latest|");
+        assert_eq!(p("shop/web:2@sha256:abc"), "shop/|web|2|sha256:abc");
+        assert_eq!(p("shop/web@sha256:abc"), "shop/|web||sha256:abc");
+    }
 
     #[test]
     fn well_and_unwell() {

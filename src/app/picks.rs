@@ -24,6 +24,8 @@ pub(super) struct Picks {
     pub set: BTreeMap<Key3, String>,
     /// The last one that was ticked: shift goes from there.
     anchor: Option<Key3>,
+    /// In the order they were ticked, the last one last (may hold some that aren't ticked any more).
+    order: Vec<Key3>,
     /// What's in the list now, in its order, with how many of the ticked ones aren't.
     pub shown: Vec<Key3>,
 }
@@ -84,6 +86,19 @@ impl Picks {
     pub fn clear(&mut self) {
         self.set.clear();
         self.anchor = None;
+        self.order.clear();
+    }
+    /// Ticks one, as the last one ticked.
+    pub fn put(&mut self, k: Key3, uid: String) {
+        self.order.retain(|x| *x != k);
+        self.order.push(k.clone());
+        self.set.insert(k, uid);
+    }
+    /// The last `n` ticked, the last one ticked last.
+    pub fn latest(&self, n: usize) -> Vec<Key3> {
+        let mut keys: Vec<Key3> = self.set.keys().filter(|k| !self.order.contains(k)).cloned().collect();
+        keys.extend(self.order.iter().filter(|k| self.set.contains_key(*k)).cloned());
+        keys.split_off(keys.len().saturating_sub(n))
     }
     pub fn on(&self, k: &Key3) -> bool {
         self.set.contains_key(k)
@@ -101,14 +116,14 @@ impl Picks {
             (Some(a), Some(b)) => {
                 for x in self.shown[a.min(b)..=a.max(b)].to_vec() {
                     if let Some(u) = uid(&x) {
-                        self.set.insert(x, u);
+                        self.put(x, u);
                     }
                 }
             }
             _ => {
                 if self.set.remove(k).is_none() {
                     if let Some(u) = uid(k) {
-                        self.set.insert(k.clone(), u);
+                        self.put(k.clone(), u);
                     }
                 }
             }
@@ -125,7 +140,7 @@ impl Picks {
         }
         for k in self.shown.clone() {
             if let Some(u) = uid(&k) {
-                self.set.insert(k, u);
+                self.put(k, u);
             }
         }
     }
@@ -486,7 +501,7 @@ impl KubedogApp {
                 let hit: Vec<Key3> = self.picks.shown.iter().filter(|k| w.split(',').any(|x| x == k.2) || (w == "failed" && self.pick_object(what, k).map(over).unwrap_or(false))).cloned().collect();
                 for k in hit {
                     if let Some(u) = ids.get(&k) {
-                        self.picks.set.insert(k, u.clone());
+                        self.picks.put(k, u.clone());
                     }
                 }
             }
@@ -598,7 +613,7 @@ impl KubedogApp {
                 }
                 // Logs and shells of 2 to 4 pods on one page.
                 if what == What::Kind(Kind::Pods) && n > 1 {
-                    let far = if n > split::MOST { format!("At most {} pods side by side", split::MOST) } else { String::new() };
+                    let far = if n > split::MOST { format!("The last {} pods ticked, side by side", split::MOST) } else { String::new() };
                     if ui.add(egui::Button::new(RichText::new("Logs").size(z(13.0)))).on_hover_text(if far.is_empty() { format!("The logs of these {n} pods side by side") } else { far.clone() }).clicked() {
                         split = Some(split::SplitKind::Logs);
                     }
@@ -660,7 +675,7 @@ impl KubedogApp {
             .collect();
         for k in more {
             if let Some(u) = ids.get(&k) {
-                self.picks.set.insert(k, u.clone());
+                self.picks.put(k, u.clone());
             }
         }
     }
@@ -801,6 +816,26 @@ mod tests {
     }
     fn set(p: &Picks) -> String {
         p.set.keys().map(|k| k.2.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_last_ones_ticked() {
+        let id = |k: &Key3| Some(format!("id-{}", k.2));
+        let names = |l: Vec<Key3>| l.iter().map(|k| k.2.as_str()).collect::<Vec<_>>().join(" ");
+        let mut p = Picks { shown: ["a", "b", "c", "d", "e", "f"].iter().map(|n| key(n)).collect(), ..Default::default() };
+        for n in ["e", "a", "f", "b", "c"] {
+            p.click(&key(n), false, &id);
+        }
+        assert_eq!(names(p.latest(4)), "a f b c");
+        // Unticked and ticked again: last again.
+        p.click(&key("a"), false, &id);
+        p.click(&key("a"), false, &id);
+        assert_eq!(names(p.latest(4)), "f b c a");
+        p.click(&key("b"), false, &id);
+        assert_eq!(names(p.latest(4)), "e f c a");
+        assert_eq!(names(p.latest(9)), "e f c a");
+        p.clear();
+        assert!(p.latest(4).is_empty());
     }
 
     #[test]

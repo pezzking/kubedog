@@ -132,7 +132,9 @@ The short version is in the [README](../README.md). This is the whole list.
   - Column widths that use the room a big window gives.
   - The Context and Namespace columns are as wide as the longest name in them, so short names leave the room to the rest.
 - **Object pages:** Overview, YAML, Events (only for kinds that have events) and Logs.
-  - **Pods:** whether it's well and why not, its conditions, a live X-ray (ingresses and routes, the
+  - **Pods:** whether it's well and why not, its conditions, right below that the image of each container in
+    large letters with its tag as a pill and the digest it started from (a click copies the image; no tag is
+    marked, as the runtime then takes "latest"), a live X-ray (ingresses and routes, the
     services behind them, its containers as tanks of memory, what they hold; all of it clickable), a card per container (CPU, memory, what's asked for
     and allowed, image, logs, shell, files) and how it came up. Tabs: Containers; Environment (secret
     values blurred, read when clicked); Network; Scheduling (tolerations and wishes in words, and which
@@ -177,10 +179,11 @@ The short version is in the [README](../README.md). This is the whole list.
     hidden by the filter or the levels is greyed in the list. Marks live only in memory, with that log: reading the
     log again, Clear, or leaving it forgets them, and they're never saved (logs can hold secrets).
 - **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
-  "Logs of all 3" in the right-click menu). With more than 4 ticked it says "at most 4 pods" and opens nothing.
-  - The Logs and Shell buttons in a ticked pod's Controls do the same: with 2 to 4 pods ticked, a click on one of
-    them opens all the ticked pods side by side (the button's tip says so). With more than 4 ticked, or on a pod
-    that isn't ticked, the button opens only its own pod.
+  "Logs of all 3" in the right-click menu). With more than 4 ticked, the last 4 ticked open. The ticks go as the
+    page opens, so nothing is ticked any more when you come back to the list.
+  - The Logs and Shell buttons in a ticked pod's Controls do the same: with 2 or more pods ticked, a click on one
+    of them opens the ticked pods side by side (the last 4 ticked; the button's tip says so). On a pod that isn't
+    ticked, the button opens only its own pod.
   - The page is divided: 2 side by side; 3 as two on top and one below; 4 as quarters. In a small window the parts
     are one below the other and the page scrolls. A click on a part's title makes it full size, again brings the
     division back.
@@ -202,7 +205,7 @@ The short version is in the [README](../README.md). This is the whole list.
   - Pods of several clusters can be ticked together; each keeps its cluster. The logs stop when you leave the page
     (Back or Esc), and when a cluster of theirs is closed.
 - **Shells in 2 to 4 pods side by side:** "Shells…" for what's ticked opens a built-in terminal per pod, divided the
-  same way. They open right away, like a shell in one pod (no lock, no question). At most 4, and only running pods:
+  same way. They open right away, like a shell in one pod (no lock, no question). The last 4 ticked, and only running pods:
   one that isn't is named and nothing opens.
   - Every shell has its own input. Typing goes only to the shell you clicked, which has a coloured frame and says
     "typing here"; a click outside the shells stops typing. There is no typing in all of them at once, on purpose.
@@ -484,7 +487,7 @@ The short version is in the [README](../README.md). This is the whole list.
   everything again. Kubedog never sees a password. It needs `oc` on the computer (the card says so when it's missing);
   with the whole app in WSL, the card gives the line to run in the Linux instead. Other kinds of login only get the
   notice. The card can be put away with "Not now".
-- **A newer version is told, not installed** (Settings > About): every four hours Kubedog asks github.com which version is
+- **A newer version is told, not installed** (Settings > About): at every start and every four hours Kubedog asks github.com which version is
   the newest; nothing about you or your clusters is sent. When yours is older, the top bar says so, and Settings > About
   gives the Homebrew line to run or opens the download page. Where Homebrew installed Kubedog, an **Update with
   Homebrew** button does it for you after a click: Homebrew reads its lists, updates Kubedog and nothing else, what it

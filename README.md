@@ -17,7 +17,7 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
   what will happen and which cluster it acts on. A cluster can be protected (its lock, or Settings > Clusters): then
   it refuses changes until you allow them.
 - **Several clusters side by side**, each with its own colour in every list, in one table with a count per cluster.
-- **Up to four pods side by side:** tick 2 to 4 pods for their logs on one page (one set of controls, scrolling
+- **Up to four pods side by side:** tick 2 or more pods (the last 4 ticked are taken) for their logs on one page (one set of controls, scrolling
   together by time, or merged into one list), or a shell in each. Every shell has its own input: what you type goes
   only to the one you clicked.
 - **Superpowers:** pages that answer a question (what changed, is the network well, can this be upgraded), and pages
@@ -31,7 +31,7 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
   becomes a chip, with namespaces, nodes, statuses and labels offered as you type.
 - **Lists that keep up by themselves:** a page's lists are read once and then follow the cluster's changes, and
   rows show while a big list is still arriving.
-- **Works without internet.** Nothing is downloaded after installing and there are no statistics. Every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask (and keeps the Ai Agent to Slack, Mattermost and Email).
+- **Works without internet.** Nothing is downloaded after installing and there are no statistics. At every start and every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask (and keeps the Ai Agent to Slack, Mattermost and Email).
 - **Works with a limited account.** Kubedog asks a cluster once whether you may read all namespaces. If not, it
   reads only the namespaces you list for that cluster (or the one of its context) and never asks for all of them.
 - **AI help only if you want it.** It's off until you switch it on, and you decide what may be sent and where. It may
@@ -164,7 +164,7 @@ a proxy, whether each open cluster answers and its login still holds) and says w
 ## Without internet (air-gapped)
 
 Nothing is downloaded while installing or afterwards, and Kubedog keeps no statistics. One thing is asked from the
-internet without a click: every four hours, github.com is asked which Kubedog version is the newest, so it can tell you
+internet without a click: at every start and every four hours, github.com is asked which Kubedog version is the newest, so it can tell you
 when yours is old. Nothing about you, your computer or your clusters is sent, and nothing is installed by itself.
 Its AI help is off until you switch it on, and can be pointed at a model inside your own network.
 
