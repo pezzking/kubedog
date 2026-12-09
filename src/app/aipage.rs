@@ -150,6 +150,7 @@ impl KubedogApp {
             View::Hive => "Pod Hive".into(),
             View::Observatory => "Nodes from Grafana".into(),
             View::Proxmox => "Proxmox".into(),
+            View::Aqua => "Aqua Security".into(),
             View::NetLab => "Network Lab".into(),
             View::Shells => "Shell".into(),
             View::Op(i) => powers::OPS.get(i as usize).map(|o| o.label.to_string()).unwrap_or_default(),
@@ -194,6 +195,7 @@ impl KubedogApp {
             View::Hive => "these pods".into(),
             View::Observatory => "these nodes".into(),
             View::Proxmox => "these nodes".into(),
+            View::Aqua => "these images".into(),
             View::NetLab => "this network".into(),
             View::Shells => if self.active.len() > 1 { "these clusters".into() } else { "this cluster".into() },
             View::Op(i) => powers::OPS.get(i as usize).map(|o| o.label.to_string()).unwrap_or_default(),
@@ -324,6 +326,8 @@ impl KubedogApp {
                 self.pods_near(&mut f, self.vllm_sel.clone());
             }
             View::Hive => self.hungry_facts(&mut f),
+            // What Aqua says stays out, as Grafana's figures do: only the pods, as Kubedog reads them.
+            View::Aqua => self.list_facts(&mut f, Kind::Pods, 60),
             View::Observatory | View::Proxmox => {
                 // (The figures from Grafana and Proxmox stay out: they may be about more than these clusters.)
                 self.list_facts(&mut f, Kind::Nodes, 60);

@@ -78,6 +78,7 @@ Found by themselves when a cluster has them:
 - **Releases** (always there): per workload its image, when it rolled out, what manages it and its Git commit
 - **Autoscaling** (always there): per workload what its HPA or KEDA says in words (at its maximum, can't read its metric, scaled to zero), and how far each node pool can still grow (cluster autoscaler, Karpenter)
 - **Proxmox** (optional): the hosts and virtual machines under the cluster
+- **Aqua Security** (optional, per cluster): per namespace the images its containers run, and what your own Aqua console found in each: critical, high, medium and low vulnerabilities, when it was scanned, or that it wasn't; a click lists them. Reads only
 
 The pictures show a made-up cluster.
 
@@ -204,7 +205,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 
 One file, `prefs.json`, in `~/Library/Application Support/Kubedog` (macOS), `~/.config/kubedog` (Linux) or
 `%APPDATA%\Kubedog` (Windows). Kubeconfigs added by pasting go into a `kubeconfigs` folder next to it, readable only
-by you. Logins (Grafana, Proxmox, Elasticsearch, AI keys) are kept in memory or the system's keychain, never in
+by you. Logins (Grafana, Aqua, Proxmox, Elasticsearch, AI keys) are kept in memory or the system's keychain, never in
 that file. Your own kubeconfig files are only changed when you delete a context from the start page, after a
 confirmation.
 

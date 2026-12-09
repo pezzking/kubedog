@@ -23,6 +23,7 @@ mod silo;
 mod vllm;
 mod hive;
 mod grafana;
+mod aqua;
 mod pod;
 mod podfiles;
 mod podplace;
@@ -176,6 +177,8 @@ enum View {
     Observatory,
     /// Proxmox VE: hosts and machines.
     Proxmox,
+    /// Aqua Security: the images that run per namespace, and their vulnerabilities.
+    Aqua,
     /// Testing the network.
     NetLab,
     /// Full-size shells.
@@ -634,6 +637,7 @@ pub struct KubedogApp {
     hive: hive::Hive,
     pod: pod::PodPage,
     grafana: grafana::Grafana,
+    aqua: aqua::Aqua,
     /// What services inside the clusters answered (Elasticsearch, Pulsar).
     served: HashMap<String, login::Served>,
     /// Whether there's a Pulsar, for a state of the pod lists.
@@ -809,6 +813,7 @@ impl KubedogApp {
             hive: hive::Hive::default(),
             pod: pod::PodPage::default(),
             grafana: grafana::Grafana::default(),
+            aqua: aqua::Aqua::default(),
             served: HashMap::new(),
             pulsar_seen: std::cell::Cell::new((0, false)),
             silo_seen: std::cell::Cell::new((0, false)),
@@ -1376,6 +1381,7 @@ impl KubedogApp {
             View::Hive => vec![Kind::Pods, Kind::Events, Kind::ResourceQuotas],
             View::Observatory => vec![Kind::Pods],
             View::Proxmox => vec![Kind::Pods, Kind::Nodes],
+            View::Aqua => if self.power_off("aqua") { vec![] } else { vec![Kind::Pods] },
             View::NetLab => self.netlab_kinds(),
             View::Shells => vec![Kind::Deployments],
             View::Op(i) => powers::OPS.get(i as usize).map(|o| o.kinds.to_vec()).unwrap_or_default(),
@@ -1425,6 +1431,7 @@ impl KubedogApp {
         self.refresh_scaling(force);
         self.refresh_grafana(force);
         self.refresh_proxmox(force);
+        self.refresh_aqua(force);
         self.refresh_netlab(force);
         self.refresh_netpol(force);
         self.refresh_pod(force);
@@ -1627,12 +1634,18 @@ impl KubedogApp {
                         }
                     }
                 }
-                Msg::Grafana { ctx, binding, what } => {
-                    if let Ok(what) = what.downcast::<grafana::Answer>() {
+                Msg::Grafana { ctx, binding, what } => match what.downcast::<grafana::Answer>() {
+                    Ok(what) => {
                         self.on_grafana(&ctx, &binding, *what);
                         self.refresh_grafana(false);
                     }
-                }
+                    Err(what) => {
+                        if let Ok(what) = what.downcast::<aqua::Answer>() {
+                            self.on_aqua(&ctx, &binding, *what);
+                            self.refresh_aqua(false);
+                        }
+                    }
+                },
                 Msg::Text { key, result } if self.on_cluster_text(&key, &result) => {}
                 Msg::Text { key, result } if self.on_custom_text(&key, &result) => {}
                 Msg::Text { key, result } if self.on_pg_text(&key, &result) => {}
@@ -2871,6 +2884,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::Hive,
         View::Observatory,
         View::Proxmox,
+        View::Aqua,
         View::NetLab,
         View::Shells,
         View::Incident,
@@ -3055,6 +3069,8 @@ pub(crate) struct Prefs {
     /// Certificate authorities (PEM) kept once for all of Kubedog; a server uses them when its settings say so.
     authorities: String,
     proxmox: Vec<proxmox::Conf>,
+    /// An Aqua console per cluster (never its password).
+    aqua: HashMap<String, aqua::Conf>,
     netlab: nethelp::Prefs,
     /// The font ("ubuntu", "inter"...) and the text size (16 is normal).
     font: String,
@@ -3196,6 +3212,7 @@ impl Default for Prefs {
             grafana: HashMap::new(),
             authorities: String::new(),
             proxmox: vec![],
+            aqua: HashMap::new(),
             netlab: nethelp::Prefs::default(),
             font: "ubuntu".into(),
             text_size: crate::theme::NORMAL_TEXT,
@@ -3340,6 +3357,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         netlab: nethelp::Prefs::from_json(&v["netlab"]),
         proxmox: v["proxmox"].as_array().map(|l| l.iter().map(proxmox::Conf::from_json).collect()).unwrap_or_default(),
         grafana: v["grafana"].as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), grafana::Conf::from_json(c))).collect()).unwrap_or_default(),
+        aqua: v["aqua"].as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), aqua::Conf::from_json(c))).collect()).unwrap_or_default(),
         authorities: v["authorities"].as_str().unwrap_or("").to_string(),
         font: v["font"].as_str().filter(|f| crate::theme::FONTS.iter().any(|x| x.0 == *f)).unwrap_or("ubuntu").to_string(),
         text_size: v["text_size"].as_u64().map(|n| n as u8).filter(|n| crate::theme::TEXT_SIZES.contains(n)).unwrap_or(crate::theme::NORMAL_TEXT),
@@ -3456,6 +3474,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "accent": p.accent,
         "logins": p.logins,
         "grafana": p.grafana.iter().map(|(k, c)| (k.clone(), c.json())).collect::<serde_json::Map<String, Value>>(),
+        "aqua": p.aqua.iter().map(|(k, c)| (k.clone(), c.json())).collect::<serde_json::Map<String, Value>>(),
         "authorities": p.authorities,
         "font": p.font,
         "text_size": p.text_size,
@@ -4560,6 +4579,7 @@ impl KubedogApp {
             View::Vllm => self.vllm_sel.as_ref().map(|s| format!("{s:?}")),
             View::Observatory => self.grafana.sel.as_ref().map(|s| format!("{s:?}")),
             View::Proxmox => self.proxmox.sel.as_ref().map(|s| format!("{s:?}")),
+            View::Aqua => self.aqua.sel.as_ref().map(|s| format!("{s:?}")),
             View::NetLab => self.netlab_sub(),
             View::Op(i) => self.powers.sel.as_ref().map(|s| format!("{s:?}")).or_else(|| self.catalog.pick.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("openshift") && self.powers.os_tab == 5).map(|p| format!("{p:?}"))),
             View::Incident => self.incident.sel.as_ref().map(|s| format!("{s:?}")),
@@ -4581,6 +4601,7 @@ impl KubedogApp {
             View::Vllm => self.vllm_sel = None,
             View::Observatory => self.grafana.sel = None,
             View::Proxmox => self.proxmox.sel = None,
+            View::Aqua => self.aqua.sel = None,
             View::NetLab => self.netlab_close(),
             View::Op(_) => {
                 if self.powers.sel.take().is_none() {
@@ -8062,6 +8083,7 @@ impl KubedogApp {
                         p if p.starts_with("op:") => powers::op_index(&p[3..]).map(View::Op).unwrap_or(View::Helm),
                         "observatory" => View::Observatory,
                         "proxmox" => View::Proxmox,
+                        "aqua" | "aquaimage" => View::Aqua,
                         "netlab" => View::NetLab,
                         "shell" => View::Shells,
                         "node" => View::Resource(Kind::Nodes),
@@ -8645,6 +8667,7 @@ impl eframe::App for KubedogApp {
                             View::Hive => self.hive_view(ui),
                             View::Observatory => self.observatory_view(ui),
                             View::Proxmox => self.proxmox_view(ui),
+                            View::Aqua => self.aqua_view(ui),
                             View::NetLab => self.netlab_view(ui),
                             View::Shells => self.shells_view(ui),
                             View::Op(i) => self.op_view(ui, i),

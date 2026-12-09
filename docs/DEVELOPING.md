@@ -65,7 +65,7 @@ platform-specific.
 | `src/app/clusters.rs` | Start page, kubeconfig files, cluster names, namespaces per cluster |
 | `src/app/relogin.rs` | A cluster whose login has ended: the card that says so, and `oc login --web` for OpenShift |
 | `src/app/update.rs` | Asking GitHub every four hours for the newest version, saying how to update, and Air-gapped (never asking; the notice when switching on by itself pauses channels) |
-| `src/app/settings.rs` | The Settings page (General, Clusters with the kubeconfig files, Grafana, Terminal, Logs, Shortcuts, About) |
+| `src/app/settings.rs` | The Settings page (General, Clusters with the kubeconfig files, Grafana and Aqua under Special monitoring, Terminal, Logs, Shortcuts, About) |
 | `src/app/dash.rs` | Cluster and Workloads overview dashboards |
 | `src/app/nodeview.rs` | A node's page: gauges, history, allocation, busiest pods |
 | `src/app/columns.rs` | Which columns a list shows and their order, the drag-and-drop column menu, the top-right icons |
@@ -78,6 +78,7 @@ platform-specific.
 | `src/app/pg.rs` | Postgres clusters run by CloudNativePG |
 | `src/app/hive.rs` | The Pod Hive, nodes seen from pods, sizing advice, the account's rights |
 | `src/app/grafana.rs` | The Grafana option: its settings, certificates, queries and pages |
+| `src/app/aqua.rs` | The Aqua Security option: its settings (certificates as for Grafana), the login and token, image names matched to Aqua's registries, the page per namespace and an image's vulnerabilities |
 | `src/app/login.rs` | Reading from services with the login in their secret (port forward + curl), the Superpowers sidebar section |
 | `src/app/elastic.rs`, `src/app/pulsar.rs` | The Elasticsearch and Pulsar pages |
 | `src/app/vllm.rs` | vLLM model servers: found by image or command, checks from the pods, health and metrics after "Look inside", fixed rules for its log |
@@ -172,6 +173,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=vllm`, or `vllmmodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_VLLM=answers.json` (made-up answers; a picture never opens a port forward or reads a log for it)
 - `KUBEDOG_SHOT_PAGE=security`, with `KUBEDOG_SHOT_FIX=1` to open every "How to fix"
 - `KUBEDOG_SHOT_PAGE=observatory` with `KUBEDOG_SHOT_GRAFANA=answers.json` (made-up answers, nothing is asked)
+- `KUBEDOG_SHOT_PAGE=aqua` with `KUBEDOG_SHOT_AQUA=answers.json` (made-up answers: `registries`, `images` by image reference, `vulns` by image reference; nothing is asked) and an Aqua console in `KUBEDOG_SHOT_PREFS` (`{"aqua":{"<context>":{"url":"https://aqua.example.com","user":"viewer"}}}`); `aquaimage` with `KUBEDOG_SHOT_OBJ=<image>` opens that image's vulnerabilities; `KUBEDOG_SHOT_SETTINGS=special` with `KUBEDOG_SHOT_AQUA_FORM=1` opens its form in Settings
 - `KUBEDOG_SHOT_PAGE=proxmox` with `KUBEDOG_SHOT_PROXMOX=answers.json` (made-up answers, nothing is asked)
 - `KUBEDOG_SHOT_PICK=name,name` or `failed` ticks rows; `KUBEDOG_SHOT_UNLOCK=1` shows confirmations (nothing is ever run)
 - Clusters start with changes allowed in pictures too (as Settings says; nothing is ever run); `KUBEDOG_SHOT_LOCK=1`

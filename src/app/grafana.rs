@@ -1423,7 +1423,7 @@ impl KubedogApp {
     // ---------- settings ----------
 
     pub(super) fn settings_monitoring(&mut self, ui: &mut Ui) {
-        settings::title(ui, "Special monitoring", "Optional. Other systems that know more about your clusters than your own account may see. For now that's Grafana.");
+        settings::title(ui, "Special monitoring", "Optional. Other systems that know more about your clusters than your own account may see: Grafana, and Aqua Security.");
         card(ui, |ui| {
             pg::panel(ui, "Shared certificate authorities", "kept once, for every server that says it uses them");
             let mut e = Conf { ca: self.prefs.authorities.clone(), ..Default::default() };
@@ -1475,6 +1475,7 @@ impl KubedogApp {
             self.grafana_settings_card(ui, &c);
             ui.add_space(10.0);
         }
+        self.settings_aqua(ui);
     }
 
     fn grafana_settings_card(&mut self, ui: &mut Ui, ctx: &str) {
@@ -1636,7 +1637,7 @@ impl KubedogApp {
         // The list kept for all of Kubedog, or one server's own.
         let all = ctx == SHARED_KEY;
         if all {
-            ui.add(egui::Label::new(RichText::new("When several servers (the Grafana of each cluster, Proxmox) are signed by the same authority of your own, add it here once. A server uses it when \"Also trust the shared certificate authorities\" is ticked in its settings, and an Ai Agent channel to a server of your own when \"The shared authorities\" is picked in its form; nothing else in Kubedog does. A .pem, .crt or .cer file, chains too; never a private key.").size(z(12.0)).color(TEXT_MUTED())).wrap());
+            ui.add(egui::Label::new(RichText::new("When several servers (the Grafana or Aqua console of each cluster, Proxmox) are signed by the same authority of your own, add it here once. A server uses it when \"Also trust the shared certificate authorities\" is ticked in its settings, and an Ai Agent channel to a server of your own when \"The shared authorities\" is picked in its form; nothing else in Kubedog does. A .pem, .crt or .cer file, chains too; never a private key.").size(z(12.0)).color(TEXT_MUTED())).wrap());
         } else {
             ui.label(RichText::new("Certificate authority").size(z(13.5)).color(TEXT_DEFAULT()));
             ui.add(egui::Label::new(RichText::new("Needed when the certificate is signed by your own authority. It's only used for this server. A .pem, .crt or .cer file, chains too; never a private key.").size(z(11.5)).color(TEXT_PLACEHOLDER())).wrap());
@@ -1687,7 +1688,7 @@ impl KubedogApp {
             }
         }
         // A dropped file goes to one form: the open server's, or the shared list when none is open.
-        if !(all && self.grafana.open.is_some()) {
+        if !(all && (self.grafana.open.is_some() || self.aqua.open.is_some())) {
             for f in ui.input(|i| i.raw.dropped_files.clone()) {
                 bytes = Some(read_small(f.path()));
             }

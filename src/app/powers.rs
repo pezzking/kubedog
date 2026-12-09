@@ -56,6 +56,7 @@ pub(super) const OWN: &[(&str, &str, &str, View)] = &[
     ("autoscaling", "Autoscaling", "always there", View::Autoscaling),
     ("grafana", "Nodes (Grafana)", "a Grafana in Settings > Special monitoring", View::Observatory),
     ("proxmox", "Proxmox", "one that is set up here, or a cluster that runs on it", View::Proxmox),
+    ("aqua", "Aqua Security", "an Aqua console in Settings > Special monitoring", View::Aqua),
     ("postgres", "Postgres Clusters", "CloudNativePG clusters", View::Postgres),
     ("elastic", "Elasticsearch", "Elasticsearch run by ECK", View::Elastic),
     ("pulsar", "Pulsar", "pods that run Pulsar", View::Pulsar),
@@ -131,6 +132,7 @@ impl KubedogApp {
             "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" | "releases" | "autoscaling" => true,
             "grafana" => self.has_grafana(),
             "proxmox" => self.has_proxmox(),
+            "aqua" => self.has_aqua(),
             "postgres" => self.has_pg(),
             "elastic" => self.has_elastic(),
             "pulsar" => self.has_pulsar(),
@@ -396,8 +398,8 @@ impl KubedogApp {
                 } else {
                     if op_index(id).is_some() && !self.active.iter().all(|c| self.powers.seen.keys().any(|k| k.0 == *c)) { "looking…".into() } else { format!("not found ({finds})") }
                 };
-                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), &words, 12.0, if found { SUCCESS() } else { TEXT_PLACEHOLDER() }, (r.width() - u(250.0) - u(if matches!(*id, "proxmox" | "grafana" | "netlab") { 330.0 } else { 230.0 })).max(10.0));
-                if matches!(*id, "proxmox" | "grafana" | "netlab") {
+                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), &words, 12.0, if found { SUCCESS() } else { TEXT_PLACEHOLDER() }, (r.width() - u(250.0) - u(if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab") { 330.0 } else { 230.0 })).max(10.0));
+                if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab") {
                     let open = match *id { "proxmox" => self.proxmox.setup, "netlab" => self.netlab.setup, _ => false };
                     let b = egui::Rect::from_min_size(egui::pos2(r.right() - u(304.0), r.center().y - u(13.0)), egui::vec2(u(88.0), u(26.0)));
                     let resp = ui.interact(b, ui.id().with(("power-set", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);

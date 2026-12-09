@@ -550,7 +550,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar, Silo, vLLM. Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
+  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Aqua Security. Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
   Pod Hive, Releases and Autoscaling are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
@@ -567,8 +567,24 @@ The short version is in the [README](../README.md). This is the whole list.
   for once per run and kept in memory only, or, with a tick, kept in the system's keychain once Grafana accepts it,
   so it isn't asked again. It is never in the settings, and a settings file doesn't carry it or say that it's kept.
   Readiness > Efficiency also asks it for the past day of each container's CPU and memory (see there).
+- **Aqua Security (optional, per cluster):** a page per namespace (or several, or all) with the containers that run,
+  each image with its tag, and what a self-hosted Aqua console says about it: critical, high, medium and low
+  vulnerabilities, when it was scanned, that its scan isn't finished, or "not scanned by Aqua" when Aqua doesn't have
+  it. With several namespaces a table per namespace comes first; a click on one shows only its images. A click on an
+  image lists its vulnerabilities, the worst first: id, severity, package, installed version and the version that fixes
+  it (a CVE's link opens in the browser only when clicked). Which containers run comes from Kubedog's own pod lists,
+  never from Aqua, so accounts limited to a few namespaces see only their own. Aqua is asked about an image by its
+  registry (matched to Aqua's registries by their address and prefixes; an image whose registry Aqua doesn't have isn't
+  asked about), name and tag, at most every 15 minutes. Set it up in Settings > Special monitoring: the console's
+  address, a user name, your own certificate authority, the shared ones, and "keep it in the keychain", as for Grafana.
+  The login is one POST that gives a token; after that only GET requests, so nothing starts a scan and nothing in Aqua
+  changes. The password and the token stay in memory (the password in the keychain when ticked), only go to the
+  address they were typed for, and are forgotten when it changes; a refused login isn't tried again by itself. Direct
+  to the address (no proxy), certificates always checked, no redirects; plain http only to this computer. It works
+  air-gapped. What Aqua says is never given to AI. The Aqua settings stay on this computer: a settings file doesn't
+  carry them. Auto shows the page once a cluster has a console set up; Off reads nothing.
 - **Shared certificate authorities** (Settings > Special monitoring): an authority of your own that signs several
-  servers is added once and kept for all of Kubedog. Each Grafana and each Proxmox uses it when "Also trust the
+  servers is added once and kept for all of Kubedog. Each Grafana, Aqua console and Proxmox uses it when "Also trust the
   shared certificate authorities" is ticked in its settings, and an Ai Agent channel to a server of your own when its
   form picks them; nothing else does. When adding a certificate for one
   server, "Trust for all of Kubedog (shared)" puts it there straight away. They travel in a settings file (they are
