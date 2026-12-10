@@ -751,6 +751,10 @@ The short version is in the [README](../README.md). This is the whole list.
     until they're allowed for the session.
   - Every change asks for confirmation first.
 - **Shells:** a built-in terminal docked at the bottom (⌘J), or your terminal app.
+  - Every shell opened there is a tab. A right-click on a tab: **Close**, **Close all others**, **Close all**, and
+    **Side by side (up to 4)**: the shown one and the ones before it next to each other, each with its name; typing
+    goes to the one clicked, which is framed. **One at a time** (in the menu and at the right of the tabs) goes
+    back. Tabs that don't fit scroll sideways. Closing ends the shell, as the × does.
 - **Clusters on AWS (EKS) and Google Cloud (GKE), without their programs** (Settings > Clusters, and the start
   page): sign in, see your clusters by name, tick the ones you want. No `aws`, `gcloud` or helper program is needed.
   - **AWS:** a profile of `~/.aws` (keys, or "act as this role" through another profile; read only, and read again

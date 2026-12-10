@@ -181,11 +181,33 @@ pub(crate) struct Dock {
     last_size: Option<(u16, u16)>,
     /// The text size of the dock at the bottom; its A− and A+ change it, the app keeps it.
     pub(crate) text_size: f32,
+    /// Up to four sessions side by side instead of one at a time.
+    pub(crate) side: bool,
+}
+
+/// At most this many sessions side by side.
+pub(crate) const SIDE_MOST: usize = 4;
+
+/// Which sessions show side by side: at most four, the one shown among them (the three before it, or as many as
+/// there are after the first ones).
+pub(crate) fn side_shown(len: usize, active: usize) -> std::ops::Range<usize> {
+    let n = len.min(SIDE_MOST);
+    let start = active.saturating_sub(n - 1).min(len - n);
+    start..start + n
+}
+
+/// What a right-click on a tab asks for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum TabDo {
+    Close(usize),
+    CloseOthers(usize),
+    CloseAll,
+    Side(bool),
 }
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { sessions: vec![], active: 0, open: false, focused: false, height: 260.0, last_size: None, text_size: 13.0 }
+        Dock { sessions: vec![], active: 0, open: false, focused: false, height: 260.0, last_size: None, text_size: 13.0, side: false }
     }
 }
 
@@ -205,6 +227,7 @@ impl Dock {
             s.kill();
         }
         self.sessions.clear();
+        self.active = 0;
     }
 
     /// Start `program args` in a new tab. `input` is typed into it once it starts.
@@ -329,6 +352,17 @@ impl Dock {
         }
     }
 
+    /// Closes every session but this one.
+    pub(crate) fn close_others(&mut self, keep: usize) {
+        if keep >= self.sessions.len() {
+            return;
+        }
+        let kept = self.sessions.remove(keep);
+        self.close_all();
+        self.sessions.push(kept);
+        self.active = 0;
+    }
+
     pub(crate) fn close_tab(&mut self, i: usize) {
         if i >= self.sessions.len() {
             return;
@@ -368,38 +402,120 @@ impl Dock {
     pub(crate) fn ui(&mut self, ui: &mut Ui) {
         // Tabs.
         let mut close: Option<usize> = None;
+        let mut todo: Option<TabDo> = None;
+        let many = self.sessions.len();
+        let side_on = self.side && many > 1;
+        let shown = if side_on { side_shown(many, self.active) } else { self.active..self.active + 1 };
         ui.horizontal(|ui| {
             ui.label(RichText::new("Terminal").size(z(12.5)).color(TEXT_SUBTLE()));
-            for (i, s) in self.sessions.iter().enumerate() {
-                let on = i == self.active;
-                let dead = !s.alive.load(Ordering::SeqCst);
-                let label = format!("{}{}", if dead { "◌ " } else { "" }, super::truncate(&s.title, 32));
-                let r = ui.add(
-                    egui::Button::new(RichText::new(label).size(z(12.5)).color(if on { TEXT_DEFAULT() } else { TEXT_SUBTLE() }))
-                        .fill(if on { BG_MUTED() } else { Color32::TRANSPARENT })
-                        .stroke(Stroke::NONE),
-                );
-                if r.clicked() {
-                    self.active = i;
-                    self.focused = true;
-                }
-                if ui.add(egui::Button::new(RichText::new("×").size(z(14.0)).color(TEXT_PLACEHOLDER())).frame(false)).on_hover_text("Close this session").clicked() {
-                    close = Some(i);
-                }
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(egui::Button::new(RichText::new("⌄").size(z(14.0)).color(TEXT_SUBTLE())).frame(false)).on_hover_text("Hide the terminal (sessions keep running)").clicked() {
                     self.open = false;
                     self.focused = false;
                 }
                 super::text_size_buttons(ui, &mut self.text_size, super::TERM_SIZES, true);
+                if many > 1 {
+                    let (t, tip) = if self.side { ("One at a time", "Show one session, the others as tabs") } else { ("Side by side", "Up to 4 sessions next to each other; a click on one types there") };
+                    if ui.add(egui::Button::new(RichText::new(t).size(z(12.0)).color(TEXT_SUBTLE())).frame(false)).on_hover_text(tip).clicked() {
+                        todo = Some(TabDo::Side(!self.side));
+                    }
+                }
                 ui.label(RichText::new(if self.focused { "typing goes to the shell · click outside to leave" } else { "click to type" }).size(z(11.5)).color(TEXT_PLACEHOLDER()));
+                // The tabs take what's left, and scroll sideways when they don't fit.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::ScrollArea::horizontal().id_salt("dock-tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (i, s) in self.sessions.iter().enumerate() {
+                                let on = i == self.active;
+                                let dead = !s.alive.load(Ordering::SeqCst);
+                                let label = format!("{}{}", if dead { "◌ " } else { "" }, super::truncate(&s.title, 32));
+                                let r = ui.add(
+                                    egui::Button::new(RichText::new(label).size(z(12.5)).color(if on { TEXT_DEFAULT() } else if side_on && shown.contains(&i) { TEXT_MUTED() } else { TEXT_SUBTLE() }))
+                                        .fill(if on { BG_MUTED() } else { Color32::TRANSPARENT })
+                                        .stroke(Stroke::NONE),
+                                );
+                                if r.clicked() {
+                                    self.active = i;
+                                    self.focused = true;
+                                }
+                                let r = r.on_hover_text("Right-click for more");
+                                r.context_menu(|ui| {
+                                    if ui.button("Close").clicked() {
+                                        todo = Some(TabDo::Close(i));
+                                    }
+                                    if ui.add_enabled(many > 1, egui::Button::new("Close all others")).clicked() {
+                                        todo = Some(TabDo::CloseOthers(i));
+                                    }
+                                    if ui.button("Close all").clicked() {
+                                        todo = Some(TabDo::CloseAll);
+                                    }
+                                    ui.separator();
+                                    if self.side {
+                                        if ui.button("One at a time").clicked() {
+                                            todo = Some(TabDo::Side(false));
+                                        }
+                                    } else if ui.add_enabled(many > 1, egui::Button::new(format!("Side by side (up to {SIDE_MOST})"))).clicked() {
+                                        todo = Some(TabDo::Side(true));
+                                    }
+                                });
+                                if ui.add(egui::Button::new(RichText::new("×").size(z(14.0)).color(TEXT_PLACEHOLDER())).frame(false)).on_hover_text("Close this session").clicked() {
+                                    close = Some(i);
+                                }
+                            }
+                        });
+                    });
+                });
             });
         });
-        if let Some(i) = close {
-            self.close_tab(i);
+        match todo.or(close.map(TabDo::Close)) {
+            Some(TabDo::Close(i)) => self.close_tab(i),
+            Some(TabDo::CloseOthers(i)) => self.close_others(i),
+            Some(TabDo::CloseAll) => {
+                self.close_all();
+                self.open = false;
+                self.focused = false;
+            }
+            Some(TabDo::Side(on)) => self.side = on,
+            None => {}
         }
-        self.screen(ui, self.text_size);
+        if self.sessions.is_empty() {
+            return;
+        }
+        if self.side && self.sessions.len() > 1 {
+            self.side_by_side(ui);
+        } else {
+            self.screen(ui, self.text_size);
+        }
+    }
+
+    /// Up to four sessions next to each other, each with its title; typing goes to the one clicked.
+    fn side_by_side(&mut self, ui: &mut Ui) {
+        let shown = side_shown(self.sessions.len(), self.active);
+        let (orig, was) = (self.active, self.focused);
+        let area = ui.available_rect_before_wrap();
+        let gap = u(6.0);
+        let n = shown.len() as f32;
+        let w = ((area.width() - gap * (n - 1.0)) / n).max(40.0);
+        let mut to: Option<usize> = None;
+        let mut typing = false;
+        for (k, i) in shown.enumerate() {
+            let r = egui::Rect::from_min_size(egui::pos2(area.left() + k as f32 * (w + gap), area.top()), egui::vec2(w, area.height()));
+            self.active = i;
+            self.focused = was && i == orig;
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt(("side-term", i)));
+            let (title, dead) = (self.sessions[i].title.clone(), !self.sessions[i].alive.load(Ordering::SeqCst));
+            child.add(egui::Label::new(RichText::new(format!("{}{title}", if dead { "◌ " } else { "" })).size(z(11.5)).color(if i == orig { TEXT_DEFAULT() } else { TEXT_SUBTLE() })).truncate());
+            self.screen(&mut child, self.text_size);
+            if self.focused {
+                typing = true;
+                if i != orig || to.is_none() {
+                    to = Some(i);
+                }
+            }
+        }
+        ui.allocate_rect(area, Sense::hover());
+        self.active = to.unwrap_or(orig);
+        self.focused = typing;
     }
 
     /// The active session's screen, filling what's there.
@@ -746,6 +862,28 @@ mod tests {
         assert_eq!(pasted("a\nb", false), b"a\rb");
         // Nothing pasted can end the marking and be run.
         assert_eq!(pasted("x\x1b[201~y\r\n", true), b"\x1b[200~xy\r\x1b[201~");
+    }
+
+    #[test]
+    fn side_by_side_and_closing() {
+        // Which ones show next to each other: at most four, the one shown among them.
+        assert_eq!(side_shown(2, 1), 0..2);
+        assert_eq!(side_shown(4, 0), 0..4);
+        assert_eq!(side_shown(6, 0), 0..4);
+        assert_eq!(side_shown(6, 2), 0..4);
+        assert_eq!(side_shown(6, 5), 2..6);
+        assert_eq!(side_shown(7, 4), 1..5);
+        let mut d = Dock::default();
+        for t in ["a", "b", "c", "d"] {
+            d.picture(t, "c", "x");
+        }
+        d.close_others(2);
+        assert_eq!(d.tabs().0.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["c"]);
+        assert_eq!(d.tabs().1, 0);
+        d.close_others(5);
+        assert_eq!(d.tabs().0.len(), 1);
+        d.close_all();
+        assert!(!d.has_sessions());
     }
 
     #[test]

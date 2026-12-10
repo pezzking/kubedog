@@ -8059,6 +8059,16 @@ impl KubedogApp {
         if let Some(z) = std::env::var("KUBEDOG_SHOT_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()) {
             ctx.set_zoom_factor(z);
         }
+        // KUBEDOG_SHOT_TERMS=n: n made-up sessions in the terminal at the bottom; KUBEDOG_SHOT_TERMSIDE=1 side by side.
+        if let Some(n) = std::env::var("KUBEDOG_SHOT_TERMS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|_| !self.term.has_sessions()) {
+            for i in 0..n {
+                let name = format!("web-{}", i + 1);
+                let prompt = format!("\x1b[1;32m{name}\x1b[0m:\x1b[36m/app\x1b[0m$ ");
+                self.term.picture(&format!("shop/{name}"), "", &format!("{prompt}hostname\n{name}\n{prompt}ls\nconfig  data  logs  server\n{prompt}"));
+            }
+            self.term.side = std::env::var("KUBEDOG_SHOT_TERMSIDE").is_ok();
+            self.term.focused = false;
+        }
         // KUBEDOG_SHOT_DEMO=1: the sample cluster, without a kubectl or a cluster.
         if std::env::var("KUBEDOG_SHOT_DEMO").is_ok() && !self.demo && !self.contexts_loading {
             self.enter_demo();
