@@ -111,6 +111,7 @@ platform-specific.
 | `src/app/scope.rs` | Which namespaces a cluster is read in: asks once whether the account may read all; every read across namespaces goes through `reach()` |
 | `src/app/secrets.rs` | Secrets without their values: the list asks for names, types and key names; one secret is read when its page opens |
 | `src/app/rowmenu.rs` | The right-click menu on list rows |
+| `src/app/why.rs` | The panel below a red state in a list: the verdict, the likeliest causes and the last lines of the run that crashed |
 | `src/app/side.rs` | The order of the sidebar, and Settings > Sidebar |
 | `src/app/netlab.rs`, `nettest.rs`, `netpath.rs` | Network Lab: the page with the overview, tests from this computer, the path as it should be |
 | `src/app/nettry.rs` | Network Lab: tests from inside a pod, the matrix, the list of what was run |
@@ -164,6 +165,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=pods|deployments|nodes|node|detail|logs|yaml|settings|...`
 - `KUBEDOG_SHOT_CTXS`, `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ`, `KUBEDOG_SHOT_THEME`, `KUBEDOG_SHOT_ACCENT`, `KUBEDOG_SHOT_SYSTEM=light|dark`, `KUBEDOG_SHOT_SIZE=WxH`
 - `KUBEDOG_SHOT_PREFS=<json>` (sample settings, kept in memory only)
+- `KUBEDOG_SHOT_DEMO=1` (the sample cluster: with `KUBEDOG_KUBECTL=/nonexistent` nothing of your own is read)
 - `KUBEDOG_SHOT_MOUSE="click 900,20; drag 910,300 910,120; hold 1,1 2,2; wheel 800,500 900"` (a scripted mouse, in points; a wheel step scrolls, more than 0 goes up)
 - `KUBEDOG_SHOT_PAGE=crd|crdobj` with `KUBEDOG_SHOT_CRD=plural.group`; `KUBEDOG_SHOT_SEARCH=text`;
   `KUBEDOG_SHOT_NS=a,b`; `KUBEDOG_SHOT_NSMENU=1`; `KUBEDOG_SHOT_FOLD=api.group,...`;

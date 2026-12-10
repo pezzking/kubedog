@@ -84,6 +84,7 @@ mod favs;
 mod filters;
 mod secrets;
 mod scope;
+mod why;
 mod netpath;
 mod nsfind;
 mod logfind;
@@ -671,6 +672,8 @@ pub struct KubedogApp {
 
     log: Option<LogState>,
     log_prefs: LogPrefs,
+    /// The panel beside a red state in a list (why.rs).
+    why: Option<why::Why>,
     log_find: logfind::LogFind,
     /// A marked log line to go to: (which pod of the ones side by side, its number since the log began).
     log_go: Option<(u8, usize)>,
@@ -836,6 +839,7 @@ impl KubedogApp {
             split: None,
             log_find: Default::default(),
             log_go: None,
+            why: None,
             log_prefs: LogPrefs {
                 container: String::new(),
                 follow: true,
@@ -1448,7 +1452,13 @@ impl KubedogApp {
                 }
             }
         }
-        let kinds = self.view_kinds();
+        let mut kinds = self.view_kinds();
+        // The panel beside a red state reads what's behind it too.
+        for k in self.why_kinds() {
+            if !kinds.contains(&k) {
+                kinds.push(k);
+            }
+        }
         let metrics = self.wants_metrics();
         let metrics_every = Duration::from_secs(self.prefs.metrics_secs.max(1));
         self.refresh_storage(force);
@@ -1652,6 +1662,7 @@ impl KubedogApp {
                 Msg::Text { key, result } if self.on_served(&key, &result) => {}
                 Msg::Text { key, result } if self.on_rights(&key, &result) => {}
                 Msg::Text { key, result } if self.on_pod(&key, &result) => {}
+                Msg::Text { key, result } if self.on_why(&key, &result) => {}
                 Msg::Text { key, result } if self.on_powers(&key, &result) => {
                     if let Some(c) = key.strip_prefix("powers|") {
                         self.kept_known_save(&c.to_string());
@@ -4517,6 +4528,7 @@ impl KubedogApp {
     }
 
     fn apply_nav(&mut self, nav: Nav) {
+        self.why = None;
         if self.view != nav.view {
             self.custom_sel = None;
             if matches!(nav.view, View::Op(_)) && matches!(self.view, View::Op(_)) {
@@ -5240,6 +5252,8 @@ impl KubedogApp {
         let mut logs_click: Option<Selected> = None;
         let mut shell_click: Option<Selected> = None;
         let mut explain_click: Option<Selected> = None;
+        // A red state was clicked: why, in a panel below it.
+        let mut why_click: Option<(Selected, egui::Pos2)> = None;
         let mut act_click: Option<(Selected, picks::Verb)> = None;
         let mut node_click: Option<(String, String)> = None;
         let mut ingress_ask: Vec<nettest::Target> = vec![];
@@ -5543,7 +5557,17 @@ impl KubedogApp {
                                 // Nothing meant to run (0/0, a finished pod) is dimmed.
                                 let dim = c.text == "-" || (col == "Ready" && c.tone == Tone::Muted);
                                 let color = if dim { TEXT_SUBTLE() } else { tone_color(c.tone) };
+                                // A red state says why on a click (not on rows of an earlier run: what they name may be gone).
+                                let why_here = !old && why::opens(kind, col, c.tone);
                                 let l = ui.add(egui::Label::new(RichText::new(&c.text).color(color).size(z(14.0))).truncate().selectable(false));
+                                // The row takes the click too: with ⌘ or ⇧ it ticks the row as anywhere else.
+                                // By where the mouse is: the row lies over the cell and takes its hover.
+                                if why_here && ui.rect_contains_pointer(l.rect) {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    if ui.input(|i| i.pointer.primary_clicked() && !(i.modifiers.command || i.modifiers.shift)) {
+                                        why_click = Some((Selected { ctx: ctx.clone(), kind, ns: r.ns.clone(), name: r.name.clone() }, l.rect.left_bottom() + egui::vec2(0.0, 4.0)));
+                                    }
+                                }
                                 // An age still in seconds is what's happening right now: bold. The fonts have no bold
                                 // of their own, so the same text is drawn once more, a hair to the right.
                                 if c.tone == Tone::Fresh && !dim {
@@ -5554,8 +5578,12 @@ impl KubedogApp {
                                     let o = self.lists.get(&Self::list_key(ctx, kind)).and_then(|x| x.items.iter().find(|o| o["metadata"]["name"].as_str() == Some(&r.name) && o["metadata"]["namespace"].as_str() == Some(&r.ns)));
                                     let why = o.and_then(|o| if col == "Status" { resources::pod_over(o) } else { resources::last_restart(o) }).map(|w| w.1).filter(|w| !w.is_empty());
                                     if let Some(w) = why {
-                                        l.on_hover_text(truncate(&w, 600));
+                                        l.on_hover_text(if why_here { format!("{}\n\nClick to see why.", truncate(&w, 600)) } else { truncate(&w, 600) });
+                                    } else if why_here {
+                                        l.on_hover_text("Click to see why");
                                     }
+                                } else if why_here {
+                                    l.on_hover_text("Click to see why");
                                 }
                             }
                         }
@@ -5588,7 +5616,7 @@ impl KubedogApp {
                             hot_now = Some(idx);
                         }
                     }
-                    if (row.response().clicked() || name_hit) && logs_click.is_none() && shell_click.is_none() && explain_click.is_none() && act_click.is_none() && node_click.is_none() && ingress_ask.is_empty() && !link_click {
+                    if (row.response().clicked() || name_hit) && logs_click.is_none() && shell_click.is_none() && explain_click.is_none() && why_click.is_none() && act_click.is_none() && node_click.is_none() && ingress_ask.is_empty() && !link_click {
                         // ⌘ ticks it, ⇧ everything up to it, anywhere on the row; only its name opens it.
                         let m = row.response().ctx.input(|i| i.modifiers);
                         if pickable && (m.command || m.shift) {
@@ -5709,6 +5737,9 @@ impl KubedogApp {
         } else if let Some(s) = explain_click {
             let f = self.object_facts(&s);
             self.ai_explain(f);
+        } else if let Some((s, at)) = why_click {
+            self.open_why(s, at);
+            self.refresh_current(false);
         } else if let Some(s) = logs_click {
             // Open the object on its Logs tab.
             self.tab = Tab::Logs;
@@ -7831,6 +7862,8 @@ impl KubedogApp {
         // (Esc never leaves shells: it's a key a shell needs.)
         if esc && self.dialog.is_none() && (self.selected.is_some() || (self.split_shown() && self.split.as_ref().map(|s| s.kind == split::SplitKind::Logs).unwrap_or(false))) {
             self.back_pressed();
+        } else if esc && self.why.is_some() {
+            self.why = None;
         } else if esc && self.dialog.is_none() && !typing_now {
             self.picks.clear();
         }
@@ -8025,6 +8058,10 @@ impl KubedogApp {
         // KUBEDOG_SHOT_ZOOM=0.6 shows more of a long page (1.5 makes the window small).
         if let Some(z) = std::env::var("KUBEDOG_SHOT_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()) {
             ctx.set_zoom_factor(z);
+        }
+        // KUBEDOG_SHOT_DEMO=1: the sample cluster, without a kubectl or a cluster.
+        if std::env::var("KUBEDOG_SHOT_DEMO").is_ok() && !self.demo && !self.contexts_loading {
+            self.enter_demo();
         }
         if let Some(page) = &page {
             if !self.connected && !self.contexts_loading && self.frames > 3 {
@@ -8647,6 +8684,7 @@ impl eframe::App for KubedogApp {
                             View::Resource(k) => {
                                 let t = Instant::now();
                                 self.resource_view(ui, k);
+                                self.why_panel(ui.ctx());
                                 frame_timing::add(t.elapsed());
                             }
                             View::ClusterOverview => self.cluster_overview(ui),
