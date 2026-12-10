@@ -57,6 +57,13 @@ The short version is in the [README](../README.md). This is the whole list.
     ("86 so far, still reading"), and with one to three namespaces chosen those are asked for on the side and are
     usually there first ("Still reading the other namespaces"). Only the table shows such rows: everything that
     concludes something (the Service Map, the Incident Room, the Ai Agent, Security, counts) waits for the whole list.
+  - **A red state says why on a click:** a pod's Status (CrashLoopBackOff, Error, ImagePullBackOff, Pending…), the
+    Ready of a deployment, stateful set, daemon set or replica set, a job's Status and a cron job's Last Run open a
+    panel below it, and the list stays. It says what Kubedog makes of it (the pod's or workload's verdict and the
+    likeliest causes, with the warnings about it), and for a container that crashed the last lines of the run that
+    crashed (`kubectl logs --previous`, else the run there is), read only on the click and never followed. **Logs of
+    the crashed run** opens the pod's Logs on that container with Previous on; **Open** opens it. Esc, a click beside
+    it, or another page closes it. Nothing is changed.
   - **Lists as they were last time** (Settings > General > Refresh, on to start with since 0.16.0; an older
     settings file is switched on once, and switching it off holds): Kubedog keeps the rows of
     the lists you looked at in its own folder on this computer, inside your own profile (names, states, images,
