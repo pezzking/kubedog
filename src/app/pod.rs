@@ -352,9 +352,9 @@ impl KubedogApp {
             self.pg_pod_panel(ui, sel, o);
             self.pod_health(ui, o, now, &mut open, sel);
             ui.add_space(12.0);
-            pod_images(ui, o);
+            let front = self.pod_front(ui, sel, o);
             ui.add_space(12.0);
-            go = self.pod_xray(ui, sel, o);
+            go = self.pod_xray(ui, sel, o).or(front);
             ui.add_space(12.0);
             self.pod_cards(ui, sel, o, now);
             ui.add_space(12.0);
@@ -637,53 +637,121 @@ pub(super) fn image_parts(img: &str) -> (String, String, String, String) {
     (from.to_string(), name.to_string(), tag, digest)
 }
 
-/// What each container runs, near the top of the overview: the image's name large, its tag as a pill, the
-/// digest it was started from small. A click copies the whole reference.
+/// What each container runs: the image's name large, its tag as a pill, the digest it was started from small. A click
+/// copies the whole reference.
 fn pod_images(ui: &mut Ui, o: &Value) {
     let cs = containers(o);
-    if cs.is_empty() {
-        return;
-    }
     let many = cs.len() > 1;
-    Frame::new().fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_SUBTLE())).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.label(RichText::new(if many { "Images" } else { "Image" }).size(z(12.0)).color(TEXT_SUBTLE()));
-        for c in cs {
-            let name = c["name"].as_str().unwrap_or("");
-            let img = c["image"].as_str().unwrap_or("");
-            let (from, short, tag, digest) = image_parts(img);
-            // The digest the container was started from, when the reference has none.
-            let ran = status_of(o, "containerStatuses", name).and_then(|s| s["imageID"].as_str()).and_then(|d| d.split_once('@')).map(|x| x.1.to_string()).unwrap_or_default();
-            let digest = if digest.is_empty() { ran } else { digest };
-            let no_tag = !img.contains(':') || img.rfind(':') < img.rfind('/');
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                if many {
-                    ui.label(RichText::new(format!("{name}   ")).size(z(13.0)).color(TEXT_MUTED()));
-                }
-                let r = ui.add(egui::Label::new(RichText::new(&from).size(z(15.0)).color(TEXT_MUTED())).sense(Sense::click()))
-                    | ui.add(egui::Label::new(RichText::new(&short).size(z(17.0)).strong().color(TEXT_DEFAULT())).sense(Sense::click()));
+    ui.label(RichText::new(if many { "Images" } else { "Image" }).size(z(12.0)).color(TEXT_SUBTLE()));
+    for c in cs {
+        let name = c["name"].as_str().unwrap_or("");
+        let img = c["image"].as_str().unwrap_or("");
+        let (from, short, tag, digest) = image_parts(img);
+        // The digest the container was started from, when the reference has none.
+        let ran = status_of(o, "containerStatuses", name).and_then(|s| s["imageID"].as_str()).and_then(|d| d.split_once('@')).map(|x| x.1.to_string()).unwrap_or_default();
+        let digest = if digest.is_empty() { ran } else { digest };
+        let no_tag = (!img.contains(':') || img.rfind(':') < img.rfind('/')) && !img.contains('@');
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if many {
+                ui.label(RichText::new(format!("{name}   ")).size(z(13.0)).color(TEXT_MUTED()));
+            }
+            let r = ui.add(egui::Label::new(RichText::new(&from).size(z(15.0)).color(TEXT_MUTED())).sense(Sense::click()))
+                | ui.add(egui::Label::new(RichText::new(&short).size(z(17.0)).strong().color(TEXT_DEFAULT())).sense(Sense::click()));
+            ui.add_space(u(10.0));
+            if !tag.is_empty() {
+                let col = if no_tag { WARNING() } else { INFO() };
+                Frame::new().fill(col.gamma_multiply(0.13)).stroke(Stroke::new(1.0, col.gamma_multiply(0.5))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(10, 2)).show(ui, |ui| {
+                    ui.label(RichText::new(&tag).size(z(15.0)).strong().color(col));
+                })
+                .response
+                .on_hover_text(if no_tag { "No tag is set: the runtime takes \"latest\", which can change under it" } else { "Tag" });
                 ui.add_space(u(10.0));
-                if !tag.is_empty() {
-                    let col = if no_tag && img.find('@').is_none() { WARNING() } else { INFO() };
-                    Frame::new().fill(col.gamma_multiply(0.13)).stroke(Stroke::new(1.0, col.gamma_multiply(0.5))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(10, 2)).show(ui, |ui| {
-                        ui.label(RichText::new(&tag).size(z(15.0)).strong().color(col));
-                    })
-                    .response
-                    .on_hover_text(if no_tag && img.find('@').is_none() { "No tag is set: the runtime takes \"latest\", which can change under it" } else { "Tag" });
-                    ui.add_space(u(10.0));
+            }
+            if !digest.is_empty() {
+                let d = digest.split_once(':').map(|x| x.1).unwrap_or(&digest);
+                ui.label(RichText::new(d.get(..12).unwrap_or(d)).size(z(12.0)).monospace().color(TEXT_SUBTLE())).on_hover_text(format!("Digest: {digest}"));
+            }
+            if r.on_hover_text(format!("{img}\nClick to copy")).clicked() {
+                ui.ctx().copy_text(img.to_string());
+            }
+        });
+    }
+}
+
+impl KubedogApp {
+    /// Near the top of the overview: what the pod runs, and where it's reached from outside the cluster (the ingresses
+    /// and routes to the services that send it traffic).
+    fn pod_front(&self, ui: &mut Ui, sel: &Selected, o: &Value) -> Option<podxray::Go> {
+        let mut go = None;
+        Frame::new().fill(BG_CARD()).stroke(Stroke::new(1.0, BORDER_SUBTLE())).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            if !containers(o).is_empty() {
+                pod_images(ui, o);
+                ui.add_space(4.0);
+            }
+            let ways = self.ways_in(sel, o);
+            let n = ways.as_ref().map(|w| w.len()).unwrap_or(0);
+            ui.label(RichText::new(if n > 1 { "Reached from outside at" } else { "Reached from outside" }).size(z(12.0)).color(TEXT_SUBTLE()));
+            match ways {
+                None => {
+                    let t = if self.refused(&sel.ctx, Kind::Services) { "Not known: your account may not read services." } else { "Reading services…" };
+                    ui.label(RichText::new(t).size(z(13.0)).color(TEXT_PLACEHOLDER()));
                 }
-                if !digest.is_empty() {
-                    let d = digest.split_once(':').map(|x| x.1).unwrap_or(&digest);
-                    ui.label(RichText::new(d.get(..12).unwrap_or(d)).size(z(12.0)).monospace().color(TEXT_SUBTLE())).on_hover_text(format!("Digest: {digest}"));
+                Some(w) if w.is_empty() => {
+                    let t = if self.refused(&sel.ctx, Kind::Ingresses) { "No route leads here; ingresses can't be read with your account." } else { "No ingress or route leads here: only reached inside the cluster." };
+                    ui.label(RichText::new(t).size(z(13.0)).color(TEXT_MUTED()));
                 }
-                if r.on_hover_text(format!("{img}\nClick to copy")).clicked() {
-                    ui.ctx().copy_text(img.to_string());
+                Some(w) => {
+                    for (svc, e) in w.iter().take(8) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let col = if e.taken { PRIMARY_TEXT() } else { WARNING() };
+                            let addr = format!("{}{}", if e.tls { "https://" } else { "http://" }, e.address());
+                            let r = ui.add(egui::Label::new(RichText::new(&addr).size(z(16.0)).color(col)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            ui.add_space(u(12.0));
+                            let mut via = format!("{} {}, service {svc}", e.kind(), e.name);
+                            if !e.taken {
+                                via.push_str(", not taken on yet");
+                            }
+                            ui.label(RichText::new(via).size(z(12.5)).color(if e.taken { TEXT_SUBTLE() } else { WARNING() }));
+                            egui::Popup::menu(&r).show(|ui| {
+                                ui.set_max_width(u(420.0));
+                                if e.plain && ui.button("Open in the browser").clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(e.url()));
+                                    ui.close();
+                                }
+                                if ui.button("Copy the address").clicked() {
+                                    ui.ctx().copy_text(e.url());
+                                    ui.close();
+                                }
+                                let open = match e.way {
+                                    podxray::Way::Ingress => Some(("Open the ingress", podxray::Go::Object(Selected { ctx: sel.ctx.clone(), kind: Kind::Ingresses, ns: sel.ns.clone(), name: e.name.clone() }))),
+                                    podxray::Way::Http => self.crd_index("httproutes.gateway.networking.k8s.io").map(|idx| ("Open the route", podxray::Go::Custom(crds::CustomSel { ctx: sel.ctx.clone(), idx, ns: sel.ns.clone(), name: e.name.clone() }))),
+                                    podxray::Way::Route => None,
+                                };
+                                if let Some((t, g)) = open {
+                                    if ui.button(t).clicked() {
+                                        go = Some(g);
+                                        ui.close();
+                                    }
+                                }
+                                if ui.button(format!("Open the service {svc}")).clicked() {
+                                    go = Some(podxray::Go::Object(Selected { ctx: sel.ctx.clone(), kind: Kind::Services, ns: sel.ns.clone(), name: svc.clone() }));
+                                    ui.close();
+                                }
+                            });
+                        });
+                    }
+                    if n > 8 {
+                        ui.label(RichText::new(format!("and {} more in Network", n - 8)).size(z(12.0)).color(TEXT_PLACEHOLDER()));
+                    }
                 }
-            });
-        }
-    });
+            }
+        });
+        go
+    }
 }
 
 pub(super) fn when(t: i64) -> String {

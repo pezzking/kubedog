@@ -141,7 +141,10 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Object pages:** Overview, YAML, Events (only for kinds that have events) and Logs.
   - **Pods:** whether it's well and why not, its conditions, right below that the image of each container in
     large letters with its tag as a pill and the digest it started from (a click copies the image; no tag is
-    marked, as the runtime then takes "latest"), a live X-ray (ingresses and routes, the
+    marked, as the runtime then takes "latest"), and where it's reached from outside: each address of the ingresses
+    and routes (OpenShift's and the Gateway API's) to the services that send it traffic, with the ingress or route and
+    the service; a click offers Open in the browser, Copy the address, and opening the ingress, route or service
+    (when none: "only reached inside the cluster"), a live X-ray (ingresses and routes, the
     services behind them, its containers as tanks of memory, what they hold; all of it clickable), a card per container (CPU, memory, what's asked for
     and allowed, image, logs, shell, files) and how it came up. Tabs: Containers; Environment (secret
     values blurred, read when clicked); Network; Scheduling (tolerations and wishes in words, and which

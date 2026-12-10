@@ -42,7 +42,7 @@ impl Entry {
     pub fn url(&self) -> String {
         format!("{}://{}{}", if self.tls { "https" } else { "http" }, self.host, self.path)
     }
-    fn kind(&self) -> &'static str {
+    pub(super) fn kind(&self) -> &'static str {
         match self.way {
             Way::Ingress => "ingress",
             Way::Route | Way::Http => "route",
@@ -283,6 +283,20 @@ impl KubedogApp {
         let mut seen = HashSet::new();
         out.retain(|e| seen.insert((e.name.clone(), e.host.clone(), e.path.clone())));
         out
+    }
+
+    /// The ways in from outside to a pod: (service, way in) for every service that sends it traffic. None while
+    /// the services aren't read (or may not be).
+    pub(super) fn ways_in(&self, sel: &Selected, o: &Value) -> Option<Vec<(String, Entry)>> {
+        let labels = &o["metadata"]["labels"];
+        let mut out = vec![];
+        for s in self.refs(&sel.ctx, Kind::Services, &sel.ns)? {
+            if s["spec"]["selector"].as_object().map(|m| !m.is_empty()).unwrap_or(false) && podnet::selector_matches(&s["spec"]["selector"], labels) {
+                let name = s["metadata"]["name"].as_str().unwrap_or("").to_string();
+                out.extend(self.entries_to(&sel.ctx, &sel.ns, &name).into_iter().map(|e| (name.clone(), e)));
+            }
+        }
+        Some(out)
     }
 
     pub(super) fn pod_xray(&self, ui: &mut Ui, sel: &Selected, o: &Value) -> Option<Go> {
