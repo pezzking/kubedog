@@ -138,7 +138,9 @@ The short version is in the [README](../README.md). This is the whole list.
     are available, such as CPU and memory requests and limits, images and labels.
   - Column widths that use the room a big window gives.
   - The Context and Namespace columns are as wide as the longest name in them, so short names leave the room to the rest.
-- **Object pages:** Overview, YAML, Events (only for kinds that have events) and Logs.
+- **Object pages:** Overview, YAML, Events (only for kinds that have events) and Logs. Logs is a tab of its own, right
+  after Overview (for pods and the workloads that have logs: before Containers), also reached with the L key and from
+  the right-click menu; there is no separate Logs button on the right any more.
   - **Pods:** whether it's well and why not, its conditions, right below that the image of each container in
     large letters with its tag as a pill and the digest it started from (a click copies the image; no tag is
     marked, as the runtime then takes "latest"), and where it's reached from outside: each address of the ingresses
@@ -188,6 +190,18 @@ The short version is in the [README](../README.md). This is the whole list.
     with the pod's short name) and a click goes to one; "Unmark all" is at the end of the list. A marked line
     hidden by the filter or the levels is greyed in the list. Marks live only in memory, with that log: reading the
     log again, Clear, or leaving it forgets them, and they're never saved (logs can hold secrets).
+  - **Download** (next to the Since box, also on the pods side by side) saves a log as a file in Downloads
+    (`<pod>[-<container>]-<YYYYMMDD-HHMMSS>.log`, the time in UTC; the home folder when there is no Downloads; never
+    replacing a file, a second one gets -2, -3; readable by you only). The menu has **What's shown** (the lines in the view
+    now: levels that are switched off aren't in it, and the filter hides lines unless Highlight only is on), **Only
+    lines with "text"** (when the filter box has text, also with Highlight only on), and every choice of the Since box
+    but New lines only (100 lines to 1 week, Everything), which **reads the log again from the cluster** with the same
+    container, Previous and timestamps as the view, without the filter, written to the file as it arrives (Everything
+    may be big and isn't held in memory), without freezing the window. It says "Downloading…", then where the file is
+    and how many lines, with Show in Finder (Explorer, or the folder). Lines keep their timestamps when the view has
+    them, and where a line is from when that is shown. Several pods side by side: one file with the pod's name in front
+    of every line (time order when merged). A pod that can't be read is named, and what was read is kept. Nothing
+    of it goes anywhere else, and a picture writes nothing.
 - **Logs of 2 to 4 pods side by side:** tick them in the pod list and choose Logs (in the bar of what's ticked, or
   "Logs of all 3" in the right-click menu). With more than 4 ticked, the last 4 ticked open. The ticks go as the
     page opens, so nothing is ticked any more when you come back to the list.

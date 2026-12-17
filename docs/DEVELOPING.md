@@ -95,6 +95,7 @@ platform-specific.
 | `src/app/live.rs` | Lists read as they download and kept current by a watch (`kubectl get --raw`): the paths per kind, the reader of a list that is still arriving, the watches and what ends them |
 | `src/app/kept.rs` | The rows of the lists as they were last time, kept on this computer when switched on |
 | `src/app/logfind.rs` | The logs' filter box: the text looked for, "Highlight only", going to the next and the previous line with the text |
+| `src/app/logsave.rs` | Saving a log as a file in Downloads: what's shown, only the lines with the filter's text, or a fresh read from the cluster; the kubectl arguments of a log (shared with the page), the file's name, the Download menu |
 | `src/app/split.rs` | Logs of 2 to 4 ticked pods on one page: the division, the shared controls, merged and in step by time |
 | `src/app/splitshell.rs` | Shells in 2 to 4 pods on one page, each with its own input |
 | `src/app/readiness.rs` | Readiness |
@@ -189,6 +190,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_LOGFIELDS=1` switches Fields on in the logs; `KUBEDOG_SHOT_LOGMARKS=3,7` marks those lines (counted from 0,
   in every log shown) and `KUBEDOG_SHOT_LOGOPEN=4` opens that line to all its fields
 - `KUBEDOG_SHOT_LOGFILTER=text` fills the logs' filter box (on `KUBEDOG_SHOT_PAGE=logs` and the pods side by side), `KUBEDOG_SHOT_LOGMARK=1` ticks "Highlight only", and `KUBEDOG_SHOT_LOGGO="back back"` (or `on`) goes to the line with the text before (or the next), once per word; `KUBEDOG_SHOT_LOGSOURCE=0` hides the `[pod/name/container]` in front of the lines
+- `KUBEDOG_SHOT_LOGDOWNLOAD=1` draws the Download menu of the logs open (on `KUBEDOG_SHOT_PAGE=logs` and the pods side by side); a click on it writes nothing in a picture
 - `KUBEDOG_SHOT_PAGE=pods` with `KUBEDOG_SHOT_PICK=name,name,...` and `KUBEDOG_SHOT_SPLIT=logs|merged|full|shells|leave`:
   the logs of those pods side by side, merged, the first one full size, made-up shell screens (with `KUBEDOG_SHOT_FOCUS=1`
   the second has the keyboard; no shell is started), or the question on leaving them

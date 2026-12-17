@@ -355,6 +355,11 @@ pub(super) fn log_streams(workload: bool, all_containers: bool) -> usize {
 }
 
 pub(super) fn log_args(pod: &Selected, container: &str, p: &LogPrefs, follow: bool) -> Vec<String> {
+    log_args_since(pod, container, p, p.since, follow)
+}
+
+/// The same, for another choice of the Since box than the page's (a download reads again with its own).
+pub(super) fn log_args_since(pod: &Selected, container: &str, p: &LogPrefs, since: &str, follow: bool) -> Vec<String> {
     let mut args: Vec<String> = vec!["--context".into(), pod.ctx.clone(), "-n".into(), pod.ns.clone(), "logs".into(), pod.name.clone()];
     if container.is_empty() {
         // kubectl follows at most 5 logs at once unless told otherwise: a pod with six containers would be refused.
@@ -365,7 +370,7 @@ pub(super) fn log_args(pod: &Selected, container: &str, p: &LogPrefs, follow: bo
         args.push("-c".into());
         args.push(container.to_string());
     }
-    args.extend(since_args(p.since));
+    args.extend(since_args(since));
     if follow && p.follow && !p.previous {
         args.push("-f".into());
     }
@@ -738,6 +743,7 @@ impl KubedogApp {
         let mut resized = false;
         let mut copied: Option<(usize, usize)> = None;
         let mut clear = false;
+        let mut save: Option<logsave::Pick> = None;
         let merged = self.split.as_ref().map(|s| s.merged).unwrap_or(false);
         // The controls for all of them.
         ui.horizontal_wrapped(|ui| {
@@ -754,6 +760,7 @@ impl KubedogApp {
             if since_lines(self.log_prefs.since).is_some() {
                 ui.label(RichText::new("of each pod and container").size(z(12.0)).color(TEXT_SUBTLE()));
             }
+            save = self.log_download_button(ui, true);
             restart |= ui.checkbox(&mut self.log_prefs.follow, "Follow").changed();
             ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)");
             ui.checkbox(&mut self.log_prefs.source, "Container names").on_hover_text("Which container a line is from, in front of it, for pods with several: [app]. Hidden, it isn't searched or copied either.");
@@ -837,6 +844,11 @@ impl KubedogApp {
         if let Some((lines, pods)) = copied {
             self.toast(format!("Copied {} of {}", many(lines as i64, "shown line"), many(pods as i64, "pod")), false);
         }
+        if let Some(p) = save {
+            self.split_save(p);
+        }
+        let target = self.split.as_ref().map(|s| s.key()).unwrap_or_default();
+        self.log_save_status(ui, &target);
         if clear {
             if let Some(s) = self.split.as_mut() {
                 for p in &mut s.logs {
@@ -926,6 +938,71 @@ impl KubedogApp {
                 }
             }
         }
+    }
+
+    /// (lines shown, lines with the filter's text) of all the pods, for the Download menu.
+    pub(super) fn split_save_counts(&self) -> (usize, usize) {
+        let Some(s) = &self.split else { return (0, 0) };
+        let hidden = &self.log_prefs.hidden_levels;
+        let (hide, mark) = (self.log_hide(), self.log_mark());
+        let count = |f: &str| s.logs.iter().flat_map(|p| p.lines.iter()).filter(|l| passes(l, hidden, f)).count();
+        (count(&hide), if mark.is_empty() { 0 } else { count(&mark) })
+    }
+
+    /// The lines of a file of what's shown, a pod's short name in front of each: in time order when the pods are
+    /// merged, else pod after pod. `filter` (in small letters) hides the lines without it.
+    fn split_save_lines(&self, filter: &str) -> Vec<String> {
+        let Some(s) = &self.split else { return vec![] };
+        let hidden = &self.log_prefs.hidden_levels;
+        let (ts, src) = (self.log_prefs.timestamps, self.log_prefs.source);
+        let names = short_names(&s.logs.iter().map(|p| (p.pod.sel.ctx.clone(), p.pod.sel.ns.clone(), p.pod.sel.name.clone())).collect::<Vec<_>>());
+        let mut out = vec![];
+        if s.merged {
+            let parts: Vec<&[SLine]> = s.logs.iter().map(|p| p.lines.as_slice()).collect();
+            for (pi, li) in merge(&parts) {
+                let (p, l) = (&s.logs[pi as usize], &s.logs[pi as usize].lines[li as usize]);
+                if passes(l, hidden, filter) {
+                    out.push(format!("{} {}", names[pi as usize], shown_text(l, ts, src && p.many_containers())));
+                }
+            }
+        } else {
+            for (pi, p) in s.logs.iter().enumerate() {
+                for k in p.shown_order(hidden, filter) {
+                    out.push(format!("{} {}", names[pi], shown_text(&p.lines[k], ts, src && p.many_containers())));
+                }
+            }
+        }
+        out
+    }
+
+    /// A click on the Download menu of the pods side by side: one file, a pod's name in front of every line.
+    pub(super) fn split_save(&mut self, pick: logsave::Pick) {
+        let Some(s) = &self.split else { return };
+        let (target, pods): (String, Vec<&str>) = (s.key(), s.logs.iter().map(|p| p.pod.sel.name.as_str()).collect());
+        let stem = logsave::stem(&pods, "");
+        let source = match pick {
+            logsave::Pick::Shown => logsave::Source::Lines(self.split_save_lines(&self.log_hide())),
+            logsave::Pick::Filtered => logsave::Source::Lines(self.split_save_lines(&self.log_mark())),
+            logsave::Pick::Cluster(choice) => {
+                let names = short_names(&s.logs.iter().map(|p| (p.pod.sel.ctx.clone(), p.pod.sel.ns.clone(), p.pod.sel.name.clone())).collect::<Vec<_>>());
+                let (ts, src) = (self.log_prefs.timestamps, self.log_prefs.source);
+                logsave::Source::Read(
+                    s.logs
+                        .iter()
+                        .zip(names)
+                        .map(|(p, front)| {
+                            let mut args = log_args_since(&p.pod.sel, &p.container, &self.log_prefs, choice, false);
+                            // The page always reads with times, to line the pods up; the file has them when they're shown.
+                            if !ts {
+                                args.retain(|a| a != "--timestamps");
+                            }
+                            logsave::Part { args, front, dress: if src && p.many_containers() { logsave::Dress::Container } else { logsave::Dress::Drop } }
+                        })
+                        .collect(),
+                )
+            }
+        };
+        self.log_save_run(target, stem, pick, source);
     }
 
     /// What's shown, as text: per pod, or in the merged order. (lines, pods)

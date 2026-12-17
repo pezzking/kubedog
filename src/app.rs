@@ -88,6 +88,7 @@ mod why;
 mod netpath;
 mod nsfind;
 mod logfind;
+mod logsave;
 mod chips;
 mod logfields;
 mod live;
@@ -290,7 +291,7 @@ impl Selected {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
     Overview,
     /// Pods only.
@@ -675,6 +676,8 @@ pub struct KubedogApp {
     /// The panel beside a red state in a list (why.rs).
     why: Option<why::Why>,
     log_find: logfind::LogFind,
+    /// The file the last Download of a log makes (logsave.rs).
+    log_save: logsave::LogSave,
     /// A marked log line to go to: (which pod of the ones side by side, its number since the log began).
     log_go: Option<(u8, usize)>,
     /// Logs or shells of 2 to 4 pods on one page.
@@ -838,6 +841,7 @@ impl KubedogApp {
             log: None,
             split: None,
             log_find: Default::default(),
+            log_save: Default::default(),
             log_go: None,
             why: None,
             log_prefs: LogPrefs {
@@ -1663,6 +1667,7 @@ impl KubedogApp {
                 Msg::Text { key, result } if self.on_rights(&key, &result) => {}
                 Msg::Text { key, result } if self.on_pod(&key, &result) => {}
                 Msg::Text { key, result } if self.on_why(&key, &result) => {}
+                Msg::Text { key, result } if self.on_logsave(&key, &result) => {}
                 Msg::Text { key, result } if self.on_powers(&key, &result) => {
                     if let Some(c) = key.strip_prefix("powers|") {
                         self.kept_known_save(&c.to_string());
@@ -2159,46 +2164,12 @@ impl KubedogApp {
         let id = self.next_id;
         self.next_id += 1;
         let p = &self.log_prefs;
-        let mut args: Vec<String> = vec!["--context".into(), sel.ctx.clone(), "-n".into(), sel.ns.clone(), "logs".into()];
-        let mut problem: Option<String> = None;
-        if sel.kind == Kind::Pods {
-            args.push(sel.name.clone());
-        } else {
-            // A workload: every pod its selector picks (up to 20 at once), each line prefixed with its pod.
-            match self.object_of(sel).as_ref().and_then(workload_selector) {
-                Some(l) => {
-                    args.push("-l".into());
-                    args.push(l);
-                    if !p.container.is_empty() {
-                        args.push("--prefix".into());
-                    }
-                }
-                None => problem = Some(format!("Couldn't work out which pods belong to {} “{}”.", sel.kind.singular(), sel.name)),
-            }
-        }
-        // kubectl follows at most 5 logs at once unless told otherwise: a pod with six containers, or a workload
-        // with many pods, would be refused.
-        let workload = sel.kind != Kind::Pods;
-        if workload || p.container.is_empty() {
-            args.push(format!("--max-log-requests={}", split::log_streams(workload, p.container.is_empty())));
-        }
-        if p.container.is_empty() {
-            args.push("--all-containers".into());
-            args.push("--prefix".into());
-        } else {
-            args.push("-c".into());
-            args.push(p.container.clone());
-        }
-        args.extend(since_args(p.since));
-        if p.follow && !p.previous && self.screenshot.is_none() {
-            args.push("-f".into());
-        }
-        if p.timestamps {
-            args.push("--timestamps".into());
-        }
-        if p.previous {
-            args.push("--previous".into());
-        }
+        let selector = if sel.kind == Kind::Pods { None } else { self.object_of(sel).as_ref().and_then(workload_selector) };
+        let how = logsave::ReadHow { container: &p.container, since: p.since, follow: p.follow && self.screenshot.is_none(), timestamps: p.timestamps, previous: p.previous };
+        let (args, problem) = match logsave::view_args(sel, selector.as_deref(), &how) {
+            Ok(a) => (a, None),
+            Err(e) => (vec![], Some(e)),
+        };
         let target = sel.key();
         if self.demo {
             self.log = Some(LogState {
@@ -6507,35 +6478,12 @@ impl KubedogApp {
                 .map(|v| !v.is_empty())
                 .unwrap_or(false);
             let show_events = sel.kind.has_events() || found;
-            let mut tabs = vec![(Tab::Overview, "Overview")];
-            if sel.kind == Kind::Pods {
-                tabs.extend([(Tab::Containers, "Containers"), (Tab::Environment, "Environment"), (Tab::Network, "Network"), (Tab::Scheduling, "Scheduling"), (Tab::Storage, "Storage"), (Tab::Files, "Files"), (Tab::WhatIf, "What if")]);
-            } else if work::is_work(sel.kind) {
-                tabs.extend([(Tab::Containers, "Containers"), (Tab::Environment, "Environment"), (Tab::Scheduling, "Scheduling")]);
-                if pod_tab(self.tab) && !matches!(self.tab, Tab::Containers | Tab::Environment | Tab::Scheduling) {
-                    self.tab = Tab::Overview;
-                }
-            } else if sel.kind == Kind::PersistentVolumeClaims {
-                // A claim's files are looked at through a pod that has it mounted.
-                tabs.push((Tab::Files, "Files"));
-                if pod_tab(self.tab) && self.tab != Tab::Files {
-                    self.tab = Tab::Overview;
-                }
-            } else if pod_tab(self.tab) {
+            let tabs = detail_tabs(sel.kind, show_events);
+            // A tab this kind doesn't have is left for the Overview.
+            if !tabs.iter().any(|(t, _)| *t == self.tab) {
                 self.tab = Tab::Overview;
             }
-            if matches!(sel.kind, Kind::Deployments | Kind::StatefulSets | Kind::DaemonSets) {
-                tabs.push((Tab::Revisions, "Revisions"));
-            } else if self.tab == Tab::Revisions {
-                self.tab = Tab::Overview;
-            }
-            tabs.push((Tab::Yaml, "YAML"));
-            if show_events {
-                tabs.push((Tab::Events, "Events"));
-            } else if self.tab == Tab::Events {
-                self.tab = Tab::Overview;
-            }
-            // Logs open from the Logs button on the right (one place only).
+            // Logs is a tab, between Overview and Containers (one place only).
             for (t, label) in tabs {
                 let on = self.tab == t;
                 let text = if t == Tab::Events && warnings > 0 { format!("{label}  {warnings}") } else { label.to_string() };
@@ -6612,7 +6560,7 @@ impl KubedogApp {
 
     fn action_bar(&mut self, ui: &mut Ui, sel: &Selected, obj: Option<&Value>) {
         ui.horizontal(|ui| {
-            // Laid out right to left, so on screen it reads: … Logs · Shell · Port forward · Delete.
+            // Laid out right to left, so on screen it reads: … Shell · Port forward · Delete.
             if sel.kind != Kind::Events && button(ui, "Delete", false, false) {
                 self.ask_delete(sel);
             }
@@ -6646,7 +6594,6 @@ impl KubedogApp {
                     });
                 }
             }
-            // Logs: blue while showing; pressing it again goes back to the Overview.
             if sel.kind == Kind::CustomResourceDefinitions {
                 let key = obj.and_then(|o| Some(format!("{}.{}", o["spec"]["names"]["plural"].as_str()?, o["spec"]["group"].as_str()?)));
                 if let Some(i) = key.and_then(|k| { self.sync_crds(); self.crd_index(&k) }) {
@@ -6654,18 +6601,6 @@ impl KubedogApp {
                         self.selected = None;
                         self.open_custom(i);
                     }
-                }
-            }
-            if sel.kind.has_logs() {
-                let on = self.tab == Tab::Logs;
-                let r = ui.add(
-                    egui::Button::new(RichText::new("≡ Logs").color(if on { Color32::WHITE } else { TEXT_DEFAULT() }))
-                        .fill(if on { PRIMARY() } else { BG_MUTED() })
-                        .stroke(Stroke::new(1.0, if on { PRIMARY() } else { BORDER_DEFAULT() }))
-                        .corner_radius(CornerRadius::same(6)),
-                );
-                if r.on_hover_text(if on { "Back to the Overview" } else { "Show the logs (L)" }).clicked() {
-                    self.set_tab(if on { Tab::Overview } else { Tab::Logs }, sel);
                 }
             }
             if sel.kind.can_restart() && button(ui, "Restart", false, false) {
@@ -7183,6 +7118,7 @@ impl KubedogApp {
         let mut restart = false;
         let mut resized = false;
         let mut copied: Option<usize> = None;
+        let mut save: Option<logsave::Pick> = None;
         ui.horizontal_wrapped(|ui| {
             if containers.len() > 1 {
                 let label = if self.log_prefs.container.is_empty() { "All containers".to_string() } else { self.log_prefs.container.clone() };
@@ -7217,6 +7153,7 @@ impl KubedogApp {
             if let (Some(w), Some(_)) = (each, since_lines(self.log_prefs.since)) {
                 ui.label(RichText::new(w).size(z(12.0)).color(TEXT_SUBTLE()));
             }
+            save = self.log_download_button(ui, false);
             restart |= ui.checkbox(&mut self.log_prefs.follow, "Follow").changed();
             restart |= ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)").changed();
             // Only where kubectl puts it there: several pods or containers read together.
@@ -7231,6 +7168,9 @@ impl KubedogApp {
         });
         if resized {
             self.save();
+        }
+        if let Some(p) = save {
+            self.log_save_one(sel, p);
         }
         let mut go: Option<(u8, usize)> = None;
         ui.horizontal(|ui| {
@@ -7303,6 +7243,7 @@ impl KubedogApp {
                 ui.label(RichText::new(format!("{d} older lines dropped")).size(z(11.5)).color(TEXT_PLACEHOLDER()));
             }
         });
+        self.log_save_status(ui, &sel.key());
         if restart || self.log.as_ref().map(|l| l.target != sel.key()).unwrap_or(true) {
             self.start_logs(sel);
         }
@@ -8756,6 +8697,30 @@ impl eframe::App for KubedogApp {
     }
 }
 
+/// The tabs on an object's page, in order. Logs comes right after Overview, for every kind that has logs.
+fn detail_tabs(kind: Kind, show_events: bool) -> Vec<(Tab, &'static str)> {
+    let mut tabs = vec![(Tab::Overview, "Overview")];
+    if kind.has_logs() {
+        tabs.push((Tab::Logs, "Logs"));
+    }
+    if kind == Kind::Pods {
+        tabs.extend([(Tab::Containers, "Containers"), (Tab::Environment, "Environment"), (Tab::Network, "Network"), (Tab::Scheduling, "Scheduling"), (Tab::Storage, "Storage"), (Tab::Files, "Files"), (Tab::WhatIf, "What if")]);
+    } else if work::is_work(kind) {
+        tabs.extend([(Tab::Containers, "Containers"), (Tab::Environment, "Environment"), (Tab::Scheduling, "Scheduling")]);
+    } else if kind == Kind::PersistentVolumeClaims {
+        // A claim's files are looked at through a pod that has it mounted.
+        tabs.push((Tab::Files, "Files"));
+    }
+    if matches!(kind, Kind::Deployments | Kind::StatefulSets | Kind::DaemonSets) {
+        tabs.push((Tab::Revisions, "Revisions"));
+    }
+    tabs.push((Tab::Yaml, "YAML"));
+    if show_events {
+        tabs.push((Tab::Events, "Events"));
+    }
+    tabs
+}
+
 /// Tabs only pods have.
 fn pod_tab(t: Tab) -> bool {
     matches!(t, Tab::Containers | Tab::Environment | Tab::Network | Tab::Scheduling | Tab::Storage | Tab::Files | Tab::WhatIf)
@@ -9038,6 +9003,27 @@ fn demo_logs() -> Vec<LogLine> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn logs_is_a_tab_right_after_the_overview() {
+        use super::*;
+        let names = |k: Kind, events: bool| detail_tabs(k, events).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        assert_eq!(names(Kind::Pods, true), ["Overview", "Logs", "Containers", "Environment", "Network", "Scheduling", "Storage", "Files", "What if", "YAML", "Events"]);
+        assert_eq!(names(Kind::Deployments, true), ["Overview", "Logs", "Containers", "Environment", "Scheduling", "Revisions", "YAML", "Events"]);
+        assert_eq!(names(Kind::StatefulSets, false), ["Overview", "Logs", "Containers", "Environment", "Scheduling", "Revisions", "YAML"]);
+        assert_eq!(names(Kind::Jobs, false), ["Overview", "Logs", "Containers", "Environment", "Scheduling", "YAML"]);
+        // Every kind with logs has the tab, in the same place; no other kind has it.
+        for k in [Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::ReplicaSets, Kind::Jobs, Kind::CronJobs, Kind::Services, Kind::Ingresses, Kind::ConfigMaps, Kind::Nodes, Kind::PersistentVolumeClaims, Kind::Events] {
+            let tabs = detail_tabs(k, true);
+            assert_eq!(tabs.iter().any(|t| t.0 == Tab::Logs), k.has_logs(), "{k:?}");
+            if k.has_logs() {
+                assert_eq!(tabs[1], (Tab::Logs, "Logs"), "{k:?}");
+            }
+            assert_eq!(tabs[0].0, Tab::Overview);
+        }
+        assert_eq!(names(Kind::ConfigMaps, false), ["Overview", "YAML"]);
+        assert_eq!(names(Kind::PersistentVolumeClaims, true), ["Overview", "Files", "YAML", "Events"]);
+    }
+
     #[test]
     fn channels_and_report_names_are_kept() {
         use super::*;
