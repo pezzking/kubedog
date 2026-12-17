@@ -289,7 +289,7 @@ fn config_args(ctx: &str, ns: &str, s: &Source) -> Option<Vec<String>> {
         Holder::ConfigMap => "configmap",
         Holder::Secret => "secret",
     };
-    Some(["--context", ctx, "-n", ns, "get", kind, &s.name, "-o", &format!("jsonpath={{.data['{}']}}", s.key), &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|x| x.to_string()).collect())
+    Some(["--context", ctx, "-n", ns, "get", kind, &s.name, "-o", &format!("jsonpath={{.data.{}}}", s.key.replace('.', "\\.")), &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|x| x.to_string()).collect())
 }
 
 /// Reads the config file and answers with its summary only: what's read (and what a Secret hands over, decoded)
@@ -301,13 +301,16 @@ fn read_config(k: &Kubectl, ctx: &str, ns: &str, s: &Source) -> Result<String, S
         Holder::ConfigMap => got,
         Holder::Secret => {
             if got.trim().is_empty() {
-                return Err("the secret has no such file".into());
+                return Err(format!("secret {} has no file {}", s.name, s.key));
             }
             b64_decode(got.trim()).and_then(|b| String::from_utf8(b).ok()).ok_or("the file in the secret isn't text")?
         }
     };
     if text.trim().is_empty() {
-        return Err("the file is empty, or isn't there".into());
+        return Err(match s.holder {
+            Holder::ConfigMap => format!("config map {} has no file {}, or it is empty", s.name, s.key),
+            Holder::Secret => format!("file {} in secret {} is empty", s.key, s.name),
+        });
     }
     config::read(&text).map(|v| v.to_string())
 }
@@ -989,10 +992,10 @@ mod tests {
     fn a_secret_is_read_by_one_key_only() {
         let s = Source { holder: Holder::Secret, name: "dex".into(), key: "config.yaml".into() };
         let a = config_args("shop", "auth", &s).unwrap();
-        assert_eq!(&a[..9], ["--context", "shop", "-n", "auth", "get", "secret", "dex", "-o", "jsonpath={.data['config.yaml']}"]);
+        assert_eq!(&a[..9], ["--context", "shop", "-n", "auth", "get", "secret", "dex", "-o", "jsonpath={.data.config\\.yaml}"]);
         // Never the whole secret, never as JSON or YAML, never another key.
         for x in &a {
-            assert!(!x.contains("-o json") && !x.contains("yaml") || x == "jsonpath={.data['config.yaml']}", "{x}");
+            assert!(!x.contains("-o json") && !x.contains("yaml") || x == "jsonpath={.data.config\\.yaml}", "{x}");
         }
         assert!(!a.iter().any(|x| x == "json" || x == "yaml" || x == "describe" || x == "--all-namespaces"));
         let cm = config_args("shop", "auth", &Source { holder: Holder::ConfigMap, ..s.clone() }).unwrap();
