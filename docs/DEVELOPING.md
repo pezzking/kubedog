@@ -81,6 +81,9 @@ platform-specific.
 | `src/app/aqua.rs` | The Aqua Security option: its settings (certificates as for Grafana), the login and token, image names matched to Aqua's registries, the page per namespace and an image's vulnerabilities |
 | `src/app/login.rs` | Reading from services with the login in their secret (port forward + curl), the Superpowers sidebar section |
 | `src/app/elastic.rs`, `src/app/pulsar.rs` | The Elasticsearch and Pulsar pages |
+| `src/app/redis.rs` | Redis and Valkey found by their pods (image or command, grouped per workload, an operator's instance once), what the exporter says after "Look inside", the instance cards on the Redis operator's page |
+| `src/app/redis/judge.rs` | Redis, what decides (all tested): images and versions, arguments, roles, password evidence, figures from the readings kept, the red rules and the verdict |
+| `src/app/redis/view.rs` | Redis, drawing: the cards and an instance's page |
 | `src/app/vllm.rs` | vLLM model servers: found by image or command, what's asked of their pods after "Look inside" (health, metrics, log tail), the front page and a model's page wired to the app |
 | `src/app/vllm/judge.rs` | vLLM, what decides (no drawing, all tested): log rules and loading progress, what each argument means, quantiles and rates from the readings kept, the verdict and what to do, GPUs per node, KServe and inference-pool links |
 | `src/app/vllm/view.rs` | vLLM, drawing: the cards of the front page, a model's page |
@@ -182,6 +185,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 
 - `KUBEDOG_SHOT_PAGE=escluster|pucluster` with `KUBEDOG_SHOT_OBJ`, `KUBEDOG_SHOT_NS`, and `KUBEDOG_SHOT_LOGIN=1` to log in (reads only)
 - `KUBEDOG_SHOT_PAGE=vllm`, or `vllmmodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_VLLM=answers.json` (made-up answers; a picture never opens a port forward or reads a log for it; the file is one answer, or `{"servers": {"<workload name>": {"trail": [answer, ...]}}}` with the readings of each server oldest first, for the charts; the front page shows every server in the file)
+- `KUBEDOG_SHOT_PAGE=op:redis`, or `redismodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the instance's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_REDIS=answers.json` (made-up answers from the exporter: one answer, or `{"servers": {"<instance>": {"trail": [answer, ...]}}}`, oldest first; nothing is asked of a pod)
 - `KUBEDOG_SHOT_PAGE=security`, with `KUBEDOG_SHOT_FIX=1` to open every "How to fix"
 - `KUBEDOG_SHOT_PAGE=observatory` with `KUBEDOG_SHOT_GRAFANA=answers.json` (made-up answers, nothing is asked)
 - `KUBEDOG_SHOT_PAGE=aqua` with `KUBEDOG_SHOT_AQUA=answers.json` (made-up answers: `registries`, `images` by image reference, `vulns` by image reference; nothing is asked) and an Aqua console in `KUBEDOG_SHOT_PREFS` (`{"aqua":{"<context>":{"url":"https://aqua.example.com","user":"viewer"}}}`); `aquaimage` with `KUBEDOG_SHOT_OBJ=<image>` opens that image's vulnerabilities; `KUBEDOG_SHOT_SETTINGS=special` with `KUBEDOG_SHOT_AQUA_FORM=1` opens its form in Settings

@@ -222,6 +222,7 @@ impl KubedogApp {
             "backups" => self.ask_kasten(force),
             "openshift" => self.ask_openshift(force),
             "gpu" => self.ask_dra(force),
+            "redis" => self.refresh_redis(force),
             _ => {}
         }
     }
@@ -240,6 +241,13 @@ impl KubedogApp {
             });
             return;
         }
+        // An instance of Redis or Valkey, found by its pods, has a page of its own.
+        if op.id == "redis" {
+            if let Some(id) = self.redis_sel.clone() {
+                self.redis_detail(ui, &id);
+                return;
+            }
+        }
         self.header(ui, true, Some(op.label.to_string()), true);
         let mut go: Option<Go> = None;
         self.page_scroll().id_salt(("op", i)).show(ui, |ui| {
@@ -257,6 +265,7 @@ impl KubedogApp {
                 "backups" => self.backups_page(ui),
                 "flux" => self.flux_page(ui, op),
                 "flagger" => self.flagger_page(ui),
+                "redis" if self.has_redis() => self.redis_front(ui, op),
                 _ => self.generic_page(ui, op),
             };
             ui.add_space(20.0);

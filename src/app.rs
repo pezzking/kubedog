@@ -22,6 +22,7 @@ mod elastic;
 mod pulsar;
 mod silo;
 mod vllm;
+mod redis;
 mod hive;
 mod grafana;
 mod aqua;
@@ -643,6 +644,8 @@ pub struct KubedogApp {
     pu_sel: Option<pg::PgId>,
     silo_sel: Option<pg::PgId>,
     vllm_sel: Option<pg::PgId>,
+    /// The Redis or Valkey instance open on the Redis superpower's page.
+    redis_sel: Option<pg::PgId>,
     hive: hive::Hive,
     pod: pod::PodPage,
     grafana: grafana::Grafana,
@@ -653,6 +656,7 @@ pub struct KubedogApp {
     pulsar_seen: std::cell::Cell<(u64, bool)>,
     silo_seen: std::cell::Cell<(u64, bool)>,
     vllm_seen: std::cell::Cell<(u64, bool)>,
+    redis_seen: std::cell::Cell<(u64, bool)>,
     /// What's being typed in a cluster's namespaces box (context -> text).
     ns_edit: HashMap<String, String>,
     /// The column picker was asked for from the menu.
@@ -823,6 +827,7 @@ impl KubedogApp {
             pu_sel: None,
             silo_sel: None,
             vllm_sel: None,
+            redis_sel: None,
             hive: hive::Hive::default(),
             pod: pod::PodPage::default(),
             grafana: grafana::Grafana::default(),
@@ -831,6 +836,7 @@ impl KubedogApp {
             pulsar_seen: std::cell::Cell::new((0, false)),
             silo_seen: std::cell::Cell::new((0, false)),
             vllm_seen: std::cell::Cell::new((0, false)),
+            redis_seen: std::cell::Cell::new((0, false)),
             open_columns: false,
             system_light: false,
             shot_mouse: None,
@@ -4575,7 +4581,7 @@ impl KubedogApp {
             View::Proxmox => self.proxmox.sel.as_ref().map(|s| format!("{s:?}")),
             View::Aqua => self.aqua.sel.as_ref().map(|s| format!("{s:?}")),
             View::NetLab => self.netlab_sub(),
-            View::Op(i) => self.powers.sel.as_ref().map(|s| format!("{s:?}")).or_else(|| self.catalog.pick.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("openshift") && self.powers.os_tab == 5).map(|p| format!("{p:?}"))),
+            View::Op(i) => self.powers.sel.as_ref().map(|s| format!("{s:?}")).or_else(|| self.redis_sel.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("redis")).map(|s| format!("{s:?}"))).or_else(|| self.catalog.pick.as_ref().filter(|_| powers::OPS.get(i as usize).map(|o| o.id) == Some("openshift") && self.powers.os_tab == 5).map(|p| format!("{p:?}"))),
             View::Incident => self.incident.sel.as_ref().map(|s| format!("{s:?}")),
             View::Resource(Kind::Pods) => self.split.as_ref().map(|s| s.key()),
             _ => None,
@@ -4598,7 +4604,7 @@ impl KubedogApp {
             View::Aqua => self.aqua.sel = None,
             View::NetLab => self.netlab_close(),
             View::Op(_) => {
-                if self.powers.sel.take().is_none() {
+                if self.redis_sel.take().is_none() && self.powers.sel.take().is_none() {
                     self.catalog.pick = None;
                 }
             }
@@ -8080,6 +8086,7 @@ impl KubedogApp {
                         "agent" => View::Agent,
                         "readiness" => View::Readiness,
                         "security" => View::Security,
+                        "redismodel" => powers::op_index("redis").map(View::Op).unwrap_or(View::Helm),
                         p if p.starts_with("op:") => powers::op_index(&p[3..]).map(View::Op).unwrap_or(View::Helm),
                         "observatory" => View::Observatory,
                         "proxmox" => View::Proxmox,
@@ -8154,6 +8161,12 @@ impl KubedogApp {
             if self.connected && page == "vllmmodel" && self.vllm_sel.is_none() {
                 if let Some(ctx) = self.active.first().cloned() {
                     self.vllm_sel = Some(pg::PgId { ctx, ns: self.ns_filter.clone().unwrap_or_default(), name: std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default() });
+                    self.refresh_current(true);
+                }
+            }
+            if self.connected && page == "redismodel" && self.redis_sel.is_none() {
+                if let Some(ctx) = self.active.first().cloned() {
+                    self.redis_sel = Some(pg::PgId { ctx, ns: self.ns_filter.clone().unwrap_or_default(), name: std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default() });
                     self.refresh_current(true);
                 }
             }
@@ -8362,6 +8375,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("pulsar") | Some("pucluster")) && !self.pulsar_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("silo") | Some("silocluster")) && !self.silo_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("vllm") | Some("vllmmodel")) && !self.vllm_ready());
+        let data_ready = data_ready && !(matches!(page.as_deref(), Some("op:redis") | Some("redismodel")) && !self.redis_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("security") && !self.security_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("hive") && !self.hive_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("releases") && !self.releases_ready() && elapsed < Duration::from_secs(20));

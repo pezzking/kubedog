@@ -31,7 +31,7 @@ pub(super) const OPS: &[Op] = &[
     op("gpu", "GPUs", &["clusterpolicies.nvidia.com"], &["nvidiadrivers.nvidia.com"], &[], &[Kind::Nodes, Kind::Pods]),
     op("backups", "Backups", &["backups.velero.io", "policies.config.kio.kasten.io"], &["schedules.velero.io", "backupstoragelocations.velero.io", "restores.velero.io", "profiles.config.kio.kasten.io"], &[], &[Kind::PersistentVolumeClaims, Kind::Namespaces]),
     op("kafka", "Kafka (Strimzi)", &["kafkas.kafka.strimzi.io"], &["kafkatopics.kafka.strimzi.io", "kafkausers.kafka.strimzi.io", "kafkaconnects.kafka.strimzi.io"], &[], &[]),
-    op("redis", "Redis", &["redis.redis.redis.opstreelabs.in", "redisfailovers.databases.spotahome.com", "redisenterpriseclusters.app.redislabs.com"], &[], &[], &[]),
+    op("redis", "Redis", &["redis.redis.redis.opstreelabs.in", "redisfailovers.databases.spotahome.com", "redisenterpriseclusters.app.redislabs.com"], &[], &[], &[Kind::Pods, Kind::Services, Kind::StatefulSets, Kind::Deployments]),
     op("mongodb", "MongoDB", &["mongodbcommunity.mongodbcommunity.mongodb.com", "perconaservermongodbs.psmdb.percona.com"], &[], &[], &[]),
     op("rabbitmq", "RabbitMQ", &["rabbitmqclusters.rabbitmq.com"], &["queues.rabbitmq.com", "users.rabbitmq.com"], &[], &[]),
     op("flux", "Flux", &[flux::KS, flux::HR], &["gitrepositories.source.toolkit.fluxcd.io", "ocirepositories.source.toolkit.fluxcd.io", "buckets.source.toolkit.fluxcd.io", "helmrepositories.source.toolkit.fluxcd.io", "helmcharts.source.toolkit.fluxcd.io"], &[], &[]),
@@ -151,7 +151,8 @@ impl KubedogApp {
             _ => {
                 let Some(i) = op_index(id) else { return false };
                 let gpu = id == "gpu" && self.active.iter().any(|c| self.refs(c, Kind::Nodes, "").unwrap_or_default().iter().any(|n| !opinfra::gpus(&n["status"]["allocatable"]).is_empty()));
-                gpu || OPS[i as usize].find.iter().any(|k| self.active.iter().any(|c| self.powers.seen.get(&(c.clone(), k.to_string())) == Some(&Seen::Yes)))
+                let redis = id == "redis" && self.has_redis();
+                gpu || redis || OPS[i as usize].find.iter().any(|k| self.active.iter().any(|c| self.powers.seen.get(&(c.clone(), k.to_string())) == Some(&Seen::Yes)))
             }
         }
     }
@@ -353,6 +354,10 @@ impl KubedogApp {
     /// The kinds read besides its own while an operator's page is open. Argo CD's page shows an app's pods under its
     /// workloads, so those are read once an app is open.
     pub(super) fn op_kinds(&self, o: &Op) -> Vec<Kind> {
+        // Switched off, Redis reads nothing: not even the pods it is found by.
+        if o.id == "redis" && self.power_off("redis") {
+            return vec![];
+        }
         let mut k = o.kinds.to_vec();
         if o.id == "argo" && self.powers.sel.is_some() {
             k.extend([Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::Jobs]);
@@ -394,7 +399,7 @@ impl KubedogApp {
             }
         });
         ui.add_space(8.0);
-        let list: Vec<(&str, &str, String)> = OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ")))).collect();
+        let list: Vec<(&str, &str, String)> = OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" }))).collect();
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (j, (id, label, finds)) in list.iter().enumerate() {

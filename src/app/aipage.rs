@@ -126,6 +126,7 @@ impl KubedogApp {
             View::Pulsar => sub(&self.pu_sel, "Pulsar"),
             View::Silo => sub(&self.silo_sel, "S3 storage"),
             View::Vllm => sub(&self.vllm_sel, "vLLM model server"),
+            View::Op(_) if self.redis_sel.is_some() && powers::power_of(self.view) == Some("redis") => sub(&self.redis_sel, "Redis instance"),
             View::Incident => self.incident.sel.as_ref().filter(|_| self.incident.tab == 1).map(|s| format!("Why is {} {} broken", s.kind.singular(), s.name)),
             _ => None,
         };
@@ -326,6 +327,16 @@ impl KubedogApp {
                     f.ctxs = vec![id.ctx.clone()];
                 }
                 self.pods_near(&mut f, self.vllm_sel.clone());
+            }
+            // Which instances of Redis or Valkey there are and what Kubedog's own checks say: no argument, no password.
+            View::Op(_) if powers::power_of(self.view) == Some("redis") && self.has_redis() => {
+                for (value, t) in self.redis_facts(&shown) {
+                    f.add(if value { Class::Value } else { Class::State }, t, None);
+                }
+                if let Some(id) = &self.redis_sel {
+                    f.ctxs = vec![id.ctx.clone()];
+                }
+                self.pods_near(&mut f, self.redis_sel.clone());
             }
             View::Hive => self.hungry_facts(&mut f),
             // What Aqua says stays out, as Grafana's figures do: only the pods, as Kubedog reads them.

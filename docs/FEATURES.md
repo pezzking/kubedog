@@ -350,7 +350,7 @@ The short version is in the [README](../README.md). This is the whole list.
     looked at.
 - **Operators:** pages for Argo CD, External Secrets and Vault, cert-manager, KEDA, Rook Ceph,
   Prometheus, gateways and routes, GPUs, backups (Velero, Kasten), Flux as a chain, Flagger's canaries;
-  Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
+  Strimzi, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
   and conditions. They appear by themselves when a cluster has them.
   - **Certificates: why one is stuck, and what uses it.** A card lists the certificates that need a look, the worst
     first. For each: its request, order and challenge as cert-manager made them, and the issuer, read as one chain
@@ -815,6 +815,42 @@ The short version is in the [README](../README.md). This is the whole list.
   version doesn't give says "not known". Prompts, answers and the API key are never read. Off in Settings >
   Superpowers reads nothing for it. For AI: which servers there are, their state word and the headings of
   Kubedog's own checks; the model's name as a value; no log line and no argument.
+- **Redis and Valkey** (in-memory stores), found by their pods as well as by an operator's kinds (Opstree's Redis,
+  Spotahome's RedisFailover, Redis Enterprise); both ways count, and an instance an operator made is on one card,
+  not listed twice (its own object is left out of the table of the operator's objects):
+  - **Found by:** a container whose image is `redis`, `valkey`, `redis-stack`, `redis-cluster`, `redis-sentinel`
+    and the like (Docker Hub's, Bitnami's, a registry's copy) or whose command is `redis-server` or
+    `valkey-server`; the exporter, an operator's own pod, RedisInsight and a Job's pods aren't one. Pods are
+    grouped per workload into one instance: `cache-master` and `cache-replicas` are the instance `cache`, and
+    so are `rfr-cache` and `rfs-cache` (Redis Failover and its sentinels).
+  - **Front page:** a summary (instances and how they stand, pods ready, operations a second, memory in use) and
+    a card for each instance: name, a state (Running, To look at, Partly down, Starting, Down), Redis or Valkey
+    and its version (the tag of its image), the kind of setup (Standalone, "1 primary and 2 replicas, watched by
+    3 sentinels", Cluster of 6; from the names of its workloads, its labels and its arguments), pods ready,
+    restarts, and, when it's allowed, memory, operations a second and clients with small charts and a bar of how
+    full the memory is. Else the headline of what's wrong and what to do. A click opens it. Below, the objects
+    of an operator that have no card.
+  - **An instance's page:** a verdict in plain words with why and what to do; **Load** (memory against
+    maxmemory, operations a second, clients and blocked ones, hit rate, keys counted, evicted keys, last save),
+    **Where it runs** (each pod's node, role, state, memory, clients and replication: in sync or not),
+    **How it's reached** (the services that pick its pods, and a NodePort or LoadBalancer address), the health
+    checks, and **How it's set up** (version, kind of setup, memory limit, maxmemory and its policy, how data is
+    kept, whether a password is set, port, exporter, which operator made it).
+  - **Why it's red, from the pods alone:** no pod ready or some not; can't be placed; image can't be pulled;
+    keeps stopping; killed for memory ("OOMKilled", now or before) with what to do; maxmemory not below the
+    memory limit, little room beyond it, or none set; no volume ("its data is lost when a pod is replaced", but
+    not for a cache that has saving switched off on purpose); one or two sentinels, or fewer than three nodes in
+    a cluster; no password, or open to the network without one (NodePort or LoadBalancer); an image that isn't
+    pinned. **After you allow it** (the exporter next to Redis, `redis_exporter` on its port, 9121 unless said
+    otherwise, without a login, through a short-lived port forward, six pods at most): memory nearly full,
+    keys evicted lately, rejected connections, blocked clients, Redis down in the exporter, a replica not in sync
+    or hearing little from its primary, a primary with fewer replicas than it should have, saving to disk that
+    fails, no snapshot for a long time.
+  - **What's never done:** Kubedog never connects to Redis, never reads a key or a value, and never reads a
+    password: only whether one is set (in the arguments, in an environment variable or a secret named by one;
+    the name of the secret is shown, never what's in it). A config file that is mounted isn't read, so what only
+    it says is "not seen", not "off". Off in Settings > Superpowers reads nothing for it, not even the pods. For
+    AI: which instances there are, their state word and the headings of Kubedog's own checks; no argument.
 - Elasticsearch and Pulsar are read with the login in their own secret, after you allow it per
   cluster. The login is read again for every refresh, passed to curl over a pipe, never shown or
   saved, and only used for GET requests through a short-lived port forward.
