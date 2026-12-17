@@ -154,7 +154,7 @@ platform-specific.
 | `src/app/channels.rs` | The shape of a message per kind of channel (Slack, Mattermost, Webhook, Email, Teams, Telegram, Discord, Signal, WhatsApp) and posting it |
 | `src/app/chanform.rs` | The Ai Agent's Channels tab: the list, the form per kind, Try, the look at the message before the first save |
 | `src/app/backup.rs` | Settings as a file: export (channels without secrets or who gets them) and import |
-| `src/app/scaling.rs` | Autoscaling: HPAs and KEDA per workload in words; node pools against their ceiling (the cluster autoscaler's status config map, Karpenter NodePools) |
+| `src/app/scaling.rs` | Autoscaling: HPAs and KEDA per workload in words (Triggers column, KEDA's detail lines); node pools against their ceiling (the cluster autoscaler's status config map, Karpenter NodePools); the tab strip. The KEDA tab (`keda_tab`: its pods, trigger authentications) is in `opinfra.rs`; `powers::TAB_OF` says `keda` is a tab of `autoscaling`, and `keda_alias` turns the old `View::Op(keda)` into that tab |
 | `src/app/releases.rs` | Releases: per workload its image, when it rolled out, what manages it, its Git commit (a link opened only on a click) |
 | `src/app/workload.rs` | References (uses / used by) and deployment Revisions |
 | `src/app/search.rs` | The ⌘K search box |
@@ -236,7 +236,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=op:<id>` shows an operator's page by its id in `powers.rs` (`op:flux`, `op:flagger`, `op:argo`; with `op:argo`, `KUBEDOG_SHOT_OBJ=<app or ApplicationSet>` opens its page, and `KUBEDOG_SHOT_ARGO="group=project|destination|set,health=Degraded,sync=OutOfSync,pick=<group>,all=1"` sets how the front page is grouped, filtered and opened)
 - `KUBEDOG_SHOT_PAGE=releases` shows the Releases page
 - `KUBEDOG_SHOT_PAGE=readiness` with `KUBEDOG_SHOT_TAB=0..4` (before the tabs for access and security moved to Security it was 0..6; 3 is Efficiency: with a Grafana in `KUBEDOG_SHOT_PREFS` and `KUBEDOG_SHOT_GRAFANA=answers.json`, its `day` part holds made-up answers for the past day (`cpu`, `mem`, `first`); 4 is Old config; it waits for the config maps' times)
-- `KUBEDOG_SHOT_PAGE=autoscaling` shows the Autoscaling page (it waits for the HPAs, KEDA's and Karpenter's lists and the cluster autoscaler's status)
+- `KUBEDOG_SHOT_PAGE=autoscaling` shows the Autoscaling page (it waits for the HPAs, KEDA's and Karpenter's lists and the cluster autoscaler's status); add `KUBEDOG_SHOT_TAB=keda` for the KEDA tab (`KUBEDOG_SHOT_PAGE=keda` or `op:keda` opens it too)
 - `KUBEDOG_SHOT_PAGE=list:<Kind>` (as the code names it: `list:CronJobs`, `list:PersistentVolumes`) shows the list of any kind
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels|work` (or 0, 1, 2, 3) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;

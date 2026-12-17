@@ -1,7 +1,7 @@
 //! Autoscaling: per workload what scales it (an HPA, a KEDA scaled object or job), in words, with its replicas, its
 //! range and each metric against its target; and the node pools against their ceiling, from the cluster
 //! autoscaler's status config map and Karpenter's NodePools. Reading only, and only from inside the cluster: no
-//! cloud is asked.
+//! cloud is asked. A second tab, KEDA, is what is KEDA's own (opinfra.rs): its pods and its trigger authentications.
 
 use super::face::{many, Face, Fact, Side};
 use super::ops::{ago, ns_of, obj, table, text, worst_first, Item};
@@ -14,6 +14,32 @@ pub(super) const CA_MAP: &str = "cluster-autoscaler-status";
 pub(super) const SO: &str = "scaledobjects.keda.sh";
 pub(super) const SJ: &str = "scaledjobs.keda.sh";
 pub(super) const NODEPOOLS: &str = "nodepools.karpenter.sh";
+pub(super) const TA: &str = "triggerauthentications.keda.sh";
+pub(super) const CTA: &str = "clustertriggerauthentications.keda.sh";
+
+/// The tabs of the page. KEDA is the tab of the `keda` superpower (its own Auto, On or Off); the other is
+/// `autoscaling`'s.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(super) enum ScaleTab {
+    #[default]
+    Workloads,
+    Keda,
+}
+
+impl ScaleTab {
+    fn label(self) -> &'static str {
+        match self {
+            ScaleTab::Workloads => "Autoscalers",
+            ScaleTab::Keda => "KEDA",
+        }
+    }
+}
+
+/// What the page remembers between frames.
+#[derive(Default)]
+pub(super) struct ScalingUi {
+    pub tab: ScaleTab,
+}
 
 /// What an autoscaler or a node pool says, in words: how it is, and why.
 #[derive(Debug, PartialEq, Clone)]
@@ -469,12 +495,90 @@ struct Line {
     min: Option<i64>,
     max: Option<i64>,
     metrics: Vec<(String, Option<f64>, Option<f64>, String)>,
+    /// A scaled object's or job's trigger types ("cpu", "kafka").
+    triggers: Vec<String>,
+    /// More for its tip: what its triggers, authentications and conditions say.
+    detail: Vec<String>,
     go: Option<Go>,
 }
 
+/// A scaled object's or job's trigger types, sorted, each once.
+pub(super) fn keda_triggers(o: &Value) -> Vec<String> {
+    let mut v: Vec<String> = o["spec"]["triggers"].as_array().into_iter().flatten().filter_map(|t| t["type"].as_str().map(String::from)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// (triggers active, triggers) as KEDA's status counts them, when it says.
+pub(super) fn trigger_activity(o: &Value) -> Option<(usize, usize)> {
+    let act: Vec<bool> = o["status"]["triggersActivity"].as_object().into_iter().flatten().map(|(_, v)| v["isActive"] == true).collect();
+    (!act.is_empty()).then(|| (act.iter().filter(|a| **a).count(), act.len()))
+}
+
+/// What a scaled object or job says besides its one line, for the tip: its triggers and which are active, when it
+/// was last active, the authentications they log in with, and what its conditions say (a scaler's own error text).
+pub(super) fn keda_detail(o: &Value, now: i64) -> Vec<String> {
+    let mut v = vec![];
+    let kinds = keda_triggers(o);
+    if !kinds.is_empty() {
+        v.push(format!("Triggers: {}", kinds.join(", ")));
+    }
+    if let Some((a, n)) = trigger_activity(o) {
+        v.push(format!("{a} of {} active now", many(n as i64, "trigger")));
+    }
+    if let Some(t) = pod::time_of(&o["status"]["lastActiveTime"]) {
+        v.push(format!("Last active {}", ago(now, Some(t))));
+    }
+    let auth: Vec<String> = opinfra::auth_refs(o).into_iter().map(|a| format!("{} ({})", a.name, if a.kind == "TriggerAuthentication" { "in its namespace" } else { "whole cluster" })).collect();
+    if !auth.is_empty() {
+        v.push(format!("Logs in with: {}", auth.join(", ")));
+    }
+    // The conditions that say something is wrong or held, in KEDA's own words.
+    for (t, bad) in [("Ready", "False"), ("Fallback", "True"), ("Paused", "True")] {
+        if let Some(c) = pod::cond(o, t).filter(|c| c["status"] == bad) {
+            let m = cond_msg(c);
+            if !m.is_empty() {
+                v.push(format!("{t}: {}", truncate(&m, 300)));
+            }
+        }
+    }
+    v
+}
+
 impl KubedogApp {
+    /// The tabs there are: each one's superpower is found (or On) and not Off. None: the sidebar has no entry.
+    pub(super) fn scaling_tabs(&self) -> Vec<ScaleTab> {
+        let mut v = vec![];
+        if self.power_shown("autoscaling") {
+            v.push(ScaleTab::Workloads);
+        }
+        if self.power_shown("keda") {
+            v.push(ScaleTab::Keda);
+        }
+        v
+    }
+
+    /// The tab that's open: the one chosen, or the first there is when that one isn't (KEDA switched off while open).
+    pub(super) fn scaling_tab(&self) -> ScaleTab {
+        let tabs = self.scaling_tabs();
+        if tabs.contains(&self.powers.scaling.tab) { self.powers.scaling.tab } else { tabs.first().copied().unwrap_or_default() }
+    }
+
+    /// KEDA's old page is the KEDA tab: a link, a saved page or a favourite that names it lands there.
+    pub(super) fn keda_alias(&mut self, v: View) -> View {
+        if powers::power_of(v) == Some("keda") {
+            self.powers.scaling.tab = ScaleTab::Keda;
+            return View::Autoscaling;
+        }
+        v
+    }
+
     pub(super) fn scaling_kinds(&self) -> Vec<Kind> {
-        if self.power_off("autoscaling") { vec![] } else { vec![Kind::HorizontalPodAutoscalers, Kind::Deployments, Kind::StatefulSets] }
+        match self.scaling_tab() {
+            ScaleTab::Keda => if self.power_off("keda") { vec![] } else { vec![Kind::Pods] },
+            ScaleTab::Workloads => if self.power_off("autoscaling") { vec![] } else { vec![Kind::HorizontalPodAutoscalers, Kind::Deployments, Kind::StatefulSets] },
+        }
     }
 
     fn ca_key(ctx: &str) -> String {
@@ -489,7 +593,18 @@ impl KubedogApp {
         if work && !self.power_off("keda") {
             self.read_custom(SO, 60, force);
         }
-        if self.view != View::Autoscaling || self.power_off("autoscaling") {
+        if self.view != View::Autoscaling {
+            return;
+        }
+        if self.scaling_tab() == ScaleTab::Keda {
+            if !self.power_off("keda") {
+                for k in [SO, SJ, TA, CTA] {
+                    self.read_custom(k, 60, force);
+                }
+            }
+            return;
+        }
+        if self.power_off("autoscaling") {
             return;
         }
         if !self.power_off("keda") {
@@ -510,11 +625,18 @@ impl KubedogApp {
             let has = crds(c).map(|l| l.items.iter().any(|o| o["metadata"]["name"].as_str() == Some(key))).unwrap_or(false);
             !has || self.crd_index(key).map(|i| self.lists.get(&Self::custom_list_key(c, &self.crds[i as usize])).map(|l| l.fetched.is_some() || l.error.is_some()).unwrap_or(false)).unwrap_or(false)
         };
+        let tab = self.scaling_tab();
+        // The tabs depend on what the probe found.
         self.active.iter().all(|c| {
-            crds(c).map(|l| l.fetched.is_some() || l.error.is_some()).unwrap_or(false)
-                && [Kind::HorizontalPodAutoscalers, Kind::Deployments, Kind::StatefulSets].iter().all(|k| self.lists.get(&Self::list_key(c, *k)).map(|l| l.fetched.is_some() || l.error.is_some()).unwrap_or(false))
-                && self.answer(&Self::ca_key(c)).is_some()
-                && [SO, SJ, NODEPOOLS].iter().all(|k| custom_done(c, k))
+            (self.demo || self.powers_probed(c))
+                && crds(c).map(|l| l.fetched.is_some() || l.error.is_some()).unwrap_or(false)
+                && if tab == ScaleTab::Keda {
+                    self.lists.get(&Self::list_key(c, Kind::Pods)).map(|l| l.fetched.is_some() || l.error.is_some()).unwrap_or(false) && [SO, SJ, TA, CTA].iter().all(|k| custom_done(c, k))
+                } else {
+                    [Kind::HorizontalPodAutoscalers, Kind::Deployments, Kind::StatefulSets].iter().all(|k| self.lists.get(&Self::list_key(c, *k)).map(|l| l.fetched.is_some() || l.error.is_some()).unwrap_or(false))
+                        && self.answer(&Self::ca_key(c)).is_some()
+                        && [SO, SJ, NODEPOOLS].iter().all(|k| custom_done(c, k))
+                }
         })
     }
 
@@ -555,6 +677,7 @@ impl KubedogApp {
 
     fn scaling_lines(&self) -> Vec<Line> {
         let mut out = vec![];
+        let now = kube::now_secs();
         let keda = !self.power_off("keda");
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             let mut taken: HashSet<String> = HashSet::new();
@@ -579,6 +702,8 @@ impl KubedogApp {
                         min: Some(spec["minReplicaCount"].as_i64().unwrap_or(0)),
                         max: Some(spec["maxReplicaCount"].as_i64().unwrap_or(100)),
                         metrics: h.map(objects::hpa_metrics).unwrap_or_default(),
+                        triggers: keda_triggers(so),
+                        detail: keda_detail(so, now),
                         go: self.custom_go(c, SO, so),
                     });
                 }
@@ -595,6 +720,8 @@ impl KubedogApp {
                         min: sj["spec"]["minReplicaCount"].as_i64(),
                         max: Some(sj["spec"]["maxReplicaCount"].as_i64().unwrap_or(100)),
                         metrics: vec![],
+                        triggers: keda_triggers(sj),
+                        detail: keda_detail(sj, now),
                         go: self.custom_go(c, SJ, sj),
                     });
                 }
@@ -617,6 +744,8 @@ impl KubedogApp {
                     min: Some(spec["minReplicas"].as_i64().unwrap_or(1)),
                     max: spec["maxReplicas"].as_i64(),
                     metrics: objects::hpa_metrics(h),
+                    triggers: vec![],
+                    detail: vec![],
                     go: Some(obj(c, Kind::HorizontalPodAutoscalers, ns_of(h), name_of(h))),
                 });
             }
@@ -699,13 +828,51 @@ impl KubedogApp {
     }
 
     pub(super) fn scaling_view(&mut self, ui: &mut Ui) {
-        if self.power_off("autoscaling") {
+        let tabs = self.scaling_tabs();
+        if tabs.is_empty() {
             self.header(ui, false, None, false);
             said(ui, "Autoscaling is switched off in Settings > Superpowers.", TEXT_SUBTLE());
             return;
         }
+        // For pictures: KUBEDOG_SHOT_TAB=keda (or 1) opens the KEDA tab.
+        if self.screenshot.is_some() && self.view == View::Autoscaling {
+            if let Some(t) = std::env::var("KUBEDOG_SHOT_TAB").ok().and_then(|t| tabs.iter().copied().find(|x| x.label().eq_ignore_ascii_case(&t) || (t == "1" && *x == ScaleTab::Keda))) {
+                if self.powers.scaling.tab != t {
+                    self.powers.scaling.tab = t;
+                    self.refresh_current(false);
+                }
+            }
+        }
         self.header(ui, true, Some("Autoscaling".into()), true);
+        let at = self.scaling_tab();
+        // One tab is no tab: the strip is only there when there are two.
+        if tabs.len() > 1 {
+            let labels: Vec<&str> = tabs.iter().map(|t| t.label()).collect();
+            let mut i = tabs.iter().position(|t| *t == at).unwrap_or(0);
+            ui.horizontal(|ui| incident::tab_strip(ui, &labels, &mut i));
+            if tabs[i] != at {
+                self.powers.scaling.tab = tabs[i];
+                self.refresh_current(false);
+            }
+        }
         ui.add_space(8.0);
+        match self.scaling_tab() {
+            ScaleTab::Workloads => self.scaling_workloads(ui),
+            ScaleTab::Keda => {
+                let mut go = None;
+                self.page_scroll().id_salt("autoscaling-keda").show(ui, |ui| {
+                    go = self.keda_tab(ui);
+                    ui.add_space(20.0);
+                });
+                if let Some(g) = go {
+                    self.go_to(g);
+                }
+            }
+        }
+    }
+
+    /// The Autoscalers tab: what scales each workload, and the node pools.
+    fn scaling_workloads(&mut self, ui: &mut Ui) {
         let lines = self.scaling_lines();
         let (pools, pool_notes) = self.scaling_pools();
         let shown: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).cloned().collect();
@@ -770,6 +937,7 @@ impl KubedogApp {
             face::show(ui, &Face { tone, head, sub: "what scales each workload and how far it can go; node pools against their ceiling".into(), notes, pills: vec![], facts }, Side::None);
             ui.add_space(10.0);
             self.bad_switch(ui);
+            let any_keda = lines.iter().any(|l| l.by != "HPA");
             let mut items: Vec<Item> = lines
                 .iter()
                 .map(|l| {
@@ -796,13 +964,25 @@ impl KubedogApp {
                     }
                     tip.push(format!("Replicas now {}, wanted {}, range {range}", l.cur.map(|x| x.to_string()).unwrap_or("not known".into()), l.want.map(|x| x.to_string()).unwrap_or("not known".into())));
                     tip.extend(l.metrics.iter().map(|m| format!("{}: {}", m.0, m.3)));
-                    Item::new(l.says.tone, vec![full, l.says.words.clone(), format!("{} {}", l.by, l.name), reps, range, metric_cell(&l.metrics)]).tip(tip.join("\n")).go(l.go.clone())
+                    tip.extend(l.detail.iter().cloned());
+                    let mut cells = vec![full, l.says.words.clone(), format!("{} {}", l.by, l.name)];
+                    // KEDA's triggers have a column when there is anything of KEDA's to show.
+                    if any_keda {
+                        cells.push(if l.triggers.is_empty() { "-".into() } else { l.triggers.join(", ") });
+                    }
+                    cells.extend([reps, range, metric_cell(&l.metrics)]);
+                    Item::new(l.says.tone, cells).tip(tip.join("\n")).go(l.go.clone())
                 })
                 .collect();
             items = self.op_filter(items);
             worst_first(&mut items);
             let none = if gone.is_empty() { "None.".to_string() } else { format!("None that could be read: {}.", gone.join("; ")) };
-            go = table(ui, &format!("Workloads ({})", items.len()), "what needs a look first; open one for its metrics", &[("Workload", 0.24), ("State", 0.2), ("Autoscaler", 0.17), ("Replicas", 0.08), ("Min–max", 0.08), ("Closest metric", 0.23)], &items, 400, &none).or(go.take());
+            let heads: &[(&str, f32)] = if any_keda {
+                &[("Workload", 0.22), ("State", 0.19), ("Autoscaler", 0.15), ("Triggers", 0.11), ("Replicas", 0.07), ("Min–max", 0.07), ("Closest metric", 0.19)]
+            } else {
+                &[("Workload", 0.24), ("State", 0.2), ("Autoscaler", 0.17), ("Replicas", 0.08), ("Min–max", 0.08), ("Closest metric", 0.23)]
+            };
+            go = table(ui, &format!("Workloads ({})", items.len()), "what needs a look first; open one for its metrics, triggers and what KEDA says", heads, &items, 400, &none).or(go.take());
             ui.add_space(10.0);
             let mut items: Vec<Item> = pools
                 .iter()
@@ -893,6 +1073,34 @@ mod tests {
         let unread = hpa(spec, json!({"currentReplicas": 3, "desiredReplicas": 3, "conditions": [ok, active]}));
         assert_eq!(hpa_says(&unread).words, "can't read its metric: cpu");
         assert_eq!(hpa_says(&hpa(json!({}), json!({}))).words, "not checked yet");
+    }
+
+    #[test]
+    fn what_a_scaler_says_besides_its_line() {
+        let at = pod::time_of(&json!("2026-12-17T10:00:00Z")).unwrap();
+        let so = json!({
+            "kind": "ScaledObject",
+            "metadata": {"name": "worker", "namespace": "shop"},
+            "spec": {"triggers": [{"type": "kafka", "authenticationRef": {"name": "kafka-auth"}}, {"type": "cpu"}, {"type": "kafka"}, {"type": "prometheus", "authenticationRef": {"name": "shared", "kind": "ClusterTriggerAuthentication"}}]},
+            "status": {"lastActiveTime": "2026-12-17T10:00:00Z", "triggersActivity": {"a": {"isActive": true}, "b": {"isActive": false}},
+                "conditions": [{"type": "Ready", "status": "False", "message": "error getting scaler: kafka broker unreachable"}, {"type": "Fallback", "status": "True", "message": "held at 3"}, {"type": "Paused", "status": "False", "message": "not shown"}]}
+        });
+        assert_eq!(keda_triggers(&so), vec!["cpu", "kafka", "prometheus"]);
+        assert_eq!(trigger_activity(&so), Some((1, 2)));
+        assert_eq!(trigger_activity(&json!({"status": {}})), None);
+        assert_eq!(
+            keda_detail(&so, at + 300),
+            vec![
+                "Triggers: cpu, kafka, prometheus",
+                "1 of 2 triggers active now",
+                "Last active 5m0s ago",
+                "Logs in with: kafka-auth (in its namespace), shared (whole cluster)",
+                "Ready: error getting scaler: kafka broker unreachable",
+                "Fallback: held at 3",
+            ]
+        );
+        // A scaled object with nothing to say has no detail.
+        assert!(keda_detail(&json!({"metadata": {"name": "x"}}), at).is_empty());
     }
 
     #[test]

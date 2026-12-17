@@ -1,7 +1,7 @@
-//! KEDA (what scales on what, and why something sleeps), Rook Ceph, and GPUs.
+//! KEDA's own tab of Autoscaling (its pods, and the authentications its scalers log in with), Rook Ceph, and GPUs.
 
 use super::face::{many, Face, Fact, Side};
-use super::ops::{ago, ns_of, obj, summary, table, text, worst_first, Item};
+use super::ops::{ago, ns_of, obj, table, text, worst_first, Item};
 use super::pg::panel;
 use super::podxray::Go;
 use super::work::{meter, name_of, said};
@@ -23,74 +23,272 @@ fn pod_gpus(p: &Value) -> f64 {
     p["spec"]["containers"].as_array().into_iter().flatten().flat_map(|c| gpus(&c["resources"]["limits"])).map(|x| x.1).sum()
 }
 
-/// A scaled object's state: (tone, word, why).
-fn keda_state(o: &Value) -> (Tone, String, String) {
-    let on = |t: &str| pod::cond(o, t).map(|c| c["status"] == "True").unwrap_or(false);
-    let paused = on("Paused") || o["metadata"]["annotations"]["autoscaling.keda.sh/paused"] == "true";
-    let msg = |t: &str| pod::cond(o, t).and_then(|c| c["message"].as_str()).unwrap_or("").to_string();
-    if paused {
-        return (Tone::Muted, "Paused".into(), msg("Paused"));
+/// A scaler's way of logging in: the trigger authentication it names.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct AuthRef {
+    /// "TriggerAuthentication" (in its own namespace) or "ClusterTriggerAuthentication".
+    pub kind: &'static str,
+    pub name: String,
+}
+
+/// The authentications a scaled object or scaled job names, each once.
+pub(super) fn auth_refs(o: &Value) -> Vec<AuthRef> {
+    let mut v: Vec<AuthRef> = vec![];
+    for t in o["spec"]["triggers"].as_array().into_iter().flatten() {
+        let r = &t["authenticationRef"];
+        let Some(name) = r["name"].as_str().filter(|n| !n.is_empty()) else { continue };
+        let a = AuthRef { kind: if r["kind"] == "ClusterTriggerAuthentication" { "ClusterTriggerAuthentication" } else { "TriggerAuthentication" }, name: name.to_string() };
+        if !v.contains(&a) {
+            v.push(a);
+        }
     }
-    if pod::cond(o, "Ready").map(|c| c["status"] != "True").unwrap_or(true) {
-        return (Tone::Danger, "Not ready".into(), msg("Ready"));
+    v
+}
+
+fn auth_key(kind: &str, ns: &str, name: &str) -> String {
+    if kind == "ClusterTriggerAuthentication" { format!("{kind}||{name}") } else { format!("{kind}|{ns}|{name}") }
+}
+
+/// Who uses each trigger authentication, and what is named but isn't there.
+#[derive(Default, Debug)]
+pub(super) struct AuthUse {
+    /// "namespace/name" of what uses each authentication, by `auth_key`.
+    pub used: HashMap<String, Vec<String>>,
+    /// (the scaled object or job, what it names).
+    pub missing: Vec<(String, AuthRef)>,
+}
+
+/// `namespaced` and `cluster` are the authentications that were read, None for a kind that wasn't read (nothing is
+/// said to be missing then).
+pub(super) fn auth_use(namespaced: Option<&[Value]>, cluster: Option<&[Value]>, users: &[&Value]) -> AuthUse {
+    let mut out = AuthUse::default();
+    for u in users {
+        let who = format!("{}/{}{}", ns_of(u), name_of(u), if u["kind"] == "ScaledJob" { " (job)" } else { "" });
+        for r in auth_refs(u) {
+            let key = auth_key(r.kind, ns_of(u), &r.name);
+            let list = if r.kind == "ClusterTriggerAuthentication" { cluster } else { namespaced };
+            match list.map(|l| l.iter().any(|a| auth_key(r.kind, ns_of(a), name_of(a)) == key)) {
+                Some(true) => out.used.entry(key).or_default().push(who.clone()),
+                Some(false) => out.missing.push((who.clone(), r)),
+                None => {}
+            }
+        }
     }
-    if on("Fallback") {
-        return (Tone::Warning, "On its fallback".into(), msg("Fallback"));
+    out
+}
+
+/// "a, b and 3 more".
+fn some_of(v: &[String], n: usize) -> String {
+    match v.len() {
+        0 => String::new(),
+        l if l <= n => v.join(", "),
+        l => format!("{} and {} more", v[..n].join(", "), l - n),
     }
-    let act: Vec<bool> = o["status"]["triggersActivity"].as_object().into_iter().flatten().map(|(_, v)| v["isActive"] == true).collect();
-    let words = if act.is_empty() { String::new() } else { format!("{} of {} active", act.iter().filter(|a| **a).count(), many(act.len() as i64, "trigger")) };
-    if on("Active") {
-        (Tone::Success, "Active".into(), words)
-    } else {
-        (Tone::Muted, "Asleep".into(), if words.is_empty() { "no trigger is active".into() } else { words })
+}
+
+/// Where a trigger authentication gets its credentials: the places and the names of what it points at, never a value.
+pub(super) fn auth_source(a: &Value) -> String {
+    let sp = &a["spec"];
+    let names = |k: &str| -> Vec<String> {
+        let mut n: Vec<String> = sp[k].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str().or(x["serviceAccountName"].as_str()).map(String::from)).collect();
+        n.sort();
+        n.dedup();
+        n
+    };
+    let mut v: Vec<String> = vec![];
+    for (k, what) in [("secretTargetRef", "secret"), ("configMapTargetRef", "config map"), ("env", "environment variable"), ("boundServiceAccountToken", "service account token")] {
+        let n = names(k);
+        if !n.is_empty() {
+            v.push(format!("{what} {}", some_of(&n, 3)));
+        }
+    }
+    for (k, what) in [("hashiCorpVault", "HashiCorp Vault"), ("azureKeyVault", "Azure Key Vault"), ("awsSecretManager", "AWS Secrets Manager"), ("gcpSecretManager", "Google Secret Manager"), ("credentialsGuardian", "a credentials guardian")] {
+        if sp[k].is_object() {
+            v.push(what.into());
+        }
+    }
+    if let Some(p) = sp["podIdentity"]["provider"].as_str().filter(|p| *p != "none") {
+        v.push(format!("pod identity ({p})"));
+    }
+    if v.is_empty() { "nothing set".into() } else { v.join(", ") }
+}
+
+/// Which part of KEDA a pod is, by its labels.
+pub(super) fn keda_role(p: &Value) -> Option<&'static str> {
+    let l = &p["metadata"]["labels"];
+    match l["app.kubernetes.io/name"].as_str().or(l["app"].as_str()).unwrap_or("") {
+        "keda-operator" => Some("operator"),
+        "keda-operator-metrics-apiserver" | "keda-metrics-apiserver" => Some("metrics server"),
+        "keda-admission-webhooks" | "keda-admission" => Some("admission webhooks"),
+        _ if l["app.kubernetes.io/part-of"] == "keda-operator" => Some("KEDA"),
+        _ => None,
+    }
+}
+
+/// KEDA's health in a sentence. `pods` are its own pods (part, how well), None when they weren't all read;
+/// `no_operator` is how many clusters have KEDA's objects but no operator pod.
+pub(super) fn keda_verdict(pods: Option<&[(&'static str, Tone)]>, no_operator: usize, so_bad: usize, missing: usize) -> (Tone, String) {
+    let mut parts: Vec<String> = vec![];
+    let mut tone = Tone::Success;
+    if no_operator > 0 {
+        parts.push(if no_operator == 1 { "KEDA's operator has no pod".to_string() } else { format!("KEDA's operator has no pod in {no_operator} clusters") });
+        tone = Tone::Danger;
+    }
+    if let Some(p) = pods {
+        let bad = p.iter().filter(|x| matches!(x.1, Tone::Danger | Tone::Warning)).count();
+        if bad > 0 {
+            parts.push(format!("{bad} of {} KEDA pods not well", p.len()));
+            if tone != Tone::Danger {
+                tone = if p.iter().any(|x| x.1 == Tone::Danger) { Tone::Danger } else { Tone::Warning };
+            }
+        }
+        if no_operator == 0 && !p.is_empty() && !p.iter().any(|x| x.0 == "metrics server") {
+            parts.push("no metrics server pod".into());
+            if tone == Tone::Success {
+                tone = Tone::Warning;
+            }
+        }
+    }
+    if so_bad > 0 {
+        parts.push(format!("{} can't scale", many(so_bad as i64, "scaled object")));
+        tone = Tone::Danger;
+    }
+    if missing > 0 {
+        parts.push(format!("{} named and not there", many(missing as i64, "trigger authentication")));
+        tone = Tone::Danger;
+    }
+    if !parts.is_empty() {
+        return (tone, parts.join(", "));
+    }
+    match pods {
+        None => (Tone::Muted, "KEDA's own pods aren't known".into()),
+        Some([]) => (Tone::Muted, "KEDA's own pods weren't found".into()),
+        Some(_) => (Tone::Success, "KEDA is running".into()),
     }
 }
 
 impl KubedogApp {
-    pub(super) fn keda_page(&mut self, ui: &mut Ui) -> Option<Go> {
+    /// A custom kind's items in one cluster, when the list was read.
+    fn read_custom_list(&self, ctx: &str, key: &str) -> Option<&[Value]> {
+        let k = self.crd_index(key).and_then(|i| self.crds.get(i as usize))?;
+        let l = self.lists.get(&Self::custom_list_key(ctx, k))?;
+        l.fetched?;
+        Some(l.items.as_slice())
+    }
+
+    /// The KEDA tab of Autoscaling: what is KEDA's own. Its scaled objects and jobs are in the workloads' table of the
+    /// other tab, one line for each workload they scale.
+    pub(super) fn keda_tab(&mut self, ui: &mut Ui) -> Option<Go> {
         let mut go = None;
         let now = kube::now_secs();
-        let key = "scaledobjects.keda.sh";
-        let items: Vec<Item> = self
-            .op_items(key)
-            .into_iter()
-            .map(|(c, o)| {
-                let (t, w, why) = keda_state(o);
-                let (spec, st) = (&o["spec"], &o["status"]);
-                let hpa = self.refs(c, Kind::HorizontalPodAutoscalers, ns_of(o)).unwrap_or_default().into_iter().find(|h| st["hpaName"].as_str() == Some(name_of(h)));
-                let busiest = hpa.map(objects::hpa_metrics).unwrap_or_default().into_iter().filter_map(|m| match (m.1, m.2) { (Some(n), Some(a)) if a > 0.0 => Some((n / a, m.3, m.0)), _ => None }).max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                let cur = hpa.and_then(|h| h["status"]["currentReplicas"].as_i64());
-                let max = spec["maxReplicaCount"].as_i64().unwrap_or(100);
-                let mut t = t;
-                let mut why = why;
-                if t == Tone::Success && cur.map(|n| n >= max).unwrap_or(false) {
-                    t = Tone::Warning;
-                    why = format!("at its most ({max}); {why}");
+        let multi = self.active.len() > 1;
+        let shown: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).cloned().collect();
+        let name_in = |c: &str, o: &Value| -> String {
+            let n = if ns_of(o).is_empty() { name_of(o).to_string() } else { format!("{}/{}", ns_of(o), name_of(o)) };
+            if multi { format!("{} · {n}", ctx_label(c)) } else { n }
+        };
+        // Its own pods.
+        let mut pods: Vec<(&'static str, Tone)> = vec![];
+        let mut pod_items: Vec<Item> = vec![];
+        let mut unread: Vec<String> = vec![];
+        let mut no_operator = 0;
+        for c in &shown {
+            let own: Vec<(&Value, &'static str)> = match self.refs(c, Kind::Pods, "") {
+                Some(l) => l.into_iter().filter_map(|p| keda_role(p).map(|r| (p, r))).collect(),
+                None => {
+                    let w = self.missing(c, Kind::Pods).unwrap_or_else(|| "pods weren't read".into());
+                    unread.push(if multi { format!("{}: {w}", ctx_label(c)) } else { w });
+                    continue;
                 }
-                let kinds: Vec<String> = { let mut v: Vec<String> = spec["triggers"].as_array().into_iter().flatten().map(|x| text(&x["type"])).collect(); v.sort(); v.dedup(); v };
-                Item::new(t, vec![
-                    self.full_name(c, o),
-                    w,
-                    why,
-                    format!("{} {}", spec["scaleTargetRef"]["kind"].as_str().unwrap_or("Deployment"), text(&spec["scaleTargetRef"]["name"])),
-                    format!("{} of {}–{max}", cur.map(|n| n.to_string()).unwrap_or("?".into()), spec["minReplicaCount"].as_i64().unwrap_or(0)),
-                    kinds.join(", "),
-                    busiest.as_ref().map(|b| b.1.clone()).unwrap_or("-".into()),
-                    ago(now, pod::time_of(&st["lastActiveTime"])),
-                ])
-                .tip(format!("{}\n{}", self.full_name(c, o), busiest.map(|b| format!("busiest: {}\n{}", b.2, b.1)).unwrap_or_default()))
-                .go(self.custom_go(c, key, o))
-            })
-            .collect();
-        face::show(ui, &summary(&items, "scaled object"), Side::None);
+            };
+            let has_objects = [scaling::SO, scaling::SJ].iter().any(|k| !self.op_all(c, k).is_empty());
+            if !own.iter().any(|x| x.1 == "operator") && (has_objects || !own.is_empty()) {
+                no_operator += 1;
+            }
+            for (p, role) in own {
+                let (tone, word, notes) = pod::verdict(p, now);
+                pods.push((role, tone));
+                let restarts: i64 = p["status"]["containerStatuses"].as_array().into_iter().flatten().filter_map(|s| s["restartCount"].as_i64()).sum();
+                let version = p["metadata"]["labels"]["app.kubernetes.io/version"].as_str().map(String::from).or_else(|| p["spec"]["containers"][0]["image"].as_str().and_then(|i| i.rsplit_once(':')).map(|x| x.1.to_string())).unwrap_or_else(|| "-".into());
+                if !self.ns_ok(ns_of(p)) {
+                    continue;
+                }
+                pod_items.push(Item::new(tone, vec![name_in(c, p), word.clone(), role.into(), restarts.to_string(), version, kube::age(p["metadata"]["creationTimestamp"].as_str().unwrap_or(""))]).tip(format!("{}\n{word}\n{}", name_in(c, p), notes.join("\n"))).go(Some(obj(c, Kind::Pods, ns_of(p), name_of(p)))));
+            }
+        }
+        // Its authentications, and who uses them.
+        let users_unknown = [scaling::SO, scaling::SJ].iter().any(|k| self.op_missing(k).is_some_and(|m| !m.starts_with("Not installed")));
+        let mut auth_items: Vec<Item> = vec![];
+        let (mut auth_n, mut unused, mut missing) = (0, 0, 0);
+        for c in &shown {
+            let (tas, ctas) = (self.read_custom_list(c, scaling::TA), self.read_custom_list(c, scaling::CTA));
+            let users: Vec<&Value> = self.op_all(c, scaling::SO).iter().chain(self.op_all(c, scaling::SJ)).collect();
+            let used = auth_use(tas, ctas, &users);
+            for (key, list, scope) in [(scaling::TA, tas, "namespace"), (scaling::CTA, ctas, "whole cluster")] {
+                for a in list.unwrap_or_default().iter().filter(|a| scope == "whole cluster" || self.ns_ok(ns_of(a))) {
+                    let by = used.used.get(&auth_key(if scope == "namespace" { "TriggerAuthentication" } else { "ClusterTriggerAuthentication" }, ns_of(a), name_of(a))).cloned().unwrap_or_default();
+                    auth_n += 1;
+                    let (tone, by_words) = if !by.is_empty() {
+                        (Tone::Success, some_of(&by, 2))
+                    } else if users_unknown {
+                        (Tone::Muted, "not known yet".to_string())
+                    } else {
+                        unused += 1;
+                        (Tone::Muted, "nothing here".to_string())
+                    };
+                    let source = auth_source(a);
+                    auth_items.push(
+                        Item::new(tone, vec![name_in(c, a), scope.to_string(), source.clone(), by_words])
+                            .tip(format!("{}\nTakes its credentials from: {source}\nUsed by: {}\nKubedog doesn't read the secrets it names, so whether they are there isn't checked.", name_in(c, a), if by.is_empty() { "no scaled object or job it could read".to_string() } else { by.join(", ") }))
+                            .go(self.custom_go(c, key, a)),
+                    );
+                }
+            }
+            for (who, r) in used.missing.iter().filter(|m| m.0.split('/').next().map(|n| self.ns_ok(n)).unwrap_or(true)) {
+                missing += 1;
+                auth_items.push(Item::new(Tone::Danger, vec![if multi { format!("{} · {}", ctx_label(c), r.name) } else { r.name.clone() }, "not there".into(), format!("{} is named, but there is none", r.kind), who.clone()]).tip(format!("{who} names the {} {}, and there is none{}. Its scaler can't log in to what it reads: create it or fix the name.", r.kind, r.name, if r.kind == "TriggerAuthentication" { " in its namespace" } else { "" })));
+            }
+        }
+        // What the scaled objects say, for the heading.
+        let objects = self.op_items(scaling::SO);
+        let jobs = self.op_items(scaling::SJ);
+        let so_bad = objects.iter().filter(|(_, o)| scaling::keda_says(o, None, None).tone == Tone::Danger).count();
+        let known: Option<&[(&'static str, Tone)]> = if unread.is_empty() { Some(&pods) } else { None };
+        let (tone, head) = keda_verdict(known, no_operator, so_bad, missing);
+        let mut notes: Vec<String> = unread.iter().map(|w| format!("KEDA's own pods aren't known: {w}.")).collect();
+        if unread.is_empty() && pods.is_empty() {
+            notes.push("No pod labelled as KEDA's was found in the namespaces your account may read; KEDA may run where it can't see.".into());
+        }
+        if missing > 0 {
+            notes.push("A scaler that names an authentication that isn't there can't log in to what it reads: create it or fix the name.".into());
+        }
+        if self.active.iter().any(|c| self.some_namespaces(c)) {
+            notes.push("Only some namespaces are read; what uses an authentication elsewhere isn't known.".into());
+        }
+        let ready = pods.iter().filter(|p| p.1 == Tone::Success).count();
+        let facts = vec![
+            Fact::new("KEDA pods", if unread.is_empty() { format!("{ready} of {} well", pods.len()) } else { "not known".to_string() }),
+            Fact::new("Scaled objects", objects.len().to_string()),
+            Fact::new("Scaled jobs", jobs.len().to_string()),
+            Fact::new("Authentications", auth_n.to_string()),
+            Fact::new("Not used", if users_unknown { "not known".to_string() } else { unused.to_string() }),
+            Fact::new("Named, not there", missing.to_string()),
+        ];
+        face::show(ui, &Face { tone, head, sub: "KEDA's own pods and the authentications its scalers log in with".into(), notes, pills: vec![], facts }, Side::None);
         ui.add_space(10.0);
         self.bad_switch(ui);
-        let mut items = self.op_filter(items);
+        let none = if unread.is_empty() { "None found.".to_string() } else { format!("Not known: {}.", unread.join("; ")) };
+        let mut items = self.op_filter(pod_items);
         worst_first(&mut items);
-        let none = self.op_missing(key).unwrap_or("None.".into());
-        go = table(ui, &format!("Scaled objects ({})", items.len()), "busiest is the trigger closest to its target; open one to pause or resume it", &[("Scaled object", 0.22), ("State", 0.08), ("Why", 0.17), ("Scales", 0.18), ("Replicas", 0.09), ("Triggers", 0.09), ("Busiest", 0.1), ("Last active", 0.07)], &items, 200, &none).or(go);
-        for k in ["scaledjobs.keda.sh", "triggerauthentications.keda.sh"] {
-            go = self.kind_table(ui, k).or(go);
+        go = table(ui, &format!("KEDA's own pods ({})", items.len()), "the operator watches the scaled objects, the metrics server answers the autoscalers, the webhooks check what is created", &[("Pod", 0.3), ("State", 0.24), ("Part", 0.15), ("Restarts", 0.08), ("Version", 0.1), ("Age", 0.1)], &items, 40, &none).or(go);
+        ui.add_space(10.0);
+        let mut items = self.op_filter(auth_items);
+        worst_first(&mut items);
+        let none = self.op_missing(scaling::TA).filter(|m| !m.starts_with("Not installed")).unwrap_or_else(|| "None.".into());
+        go = table(ui, &format!("Trigger authentications ({})", items.len()), "how its scalers log in to what they read; one that nothing uses can go, one that is named and not there stops its scaler", &[("Authentication", 0.24), ("Where", 0.12), ("Takes its credentials from", 0.32), ("Used by", 0.32)], &items, 200, &none).or(go);
+        if !self.power_off("autoscaling") {
+            ui.add_space(6.0);
+            said(ui, "The scaled objects and scaled jobs are in the other tab, one line for each workload they scale.", TEXT_SUBTLE());
         }
         go
     }
@@ -299,14 +497,91 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn cards_and_scaling() {
+    fn gpu_cards() {
         assert_eq!(gpus(&json!({"cpu": "4", "nvidia.com/gpu": "3", "nvidia.com/mig-1g.5gb": "2", "memory": "1Gi", "example.com/gpus-none": "1"})).iter().map(|x| x.1).sum::<f64>(), 5.0);
         assert!(gpus(&json!({"nvidia.com/gpu": "0"})).is_empty());
         assert_eq!(pod_gpus(&json!({"spec": {"containers": [{"resources": {"limits": {"nvidia.com/gpu": "1"}}}, {}]}})), 1.0);
-        let k = |ready: &str, active: &str| json!({"status": {"conditions": [{"type": "Ready", "status": ready, "message": "bad"}, {"type": "Active", "status": active}], "triggersActivity": {"a": {"isActive": active == "True"}, "b": {"isActive": false}}}});
-        assert_eq!(keda_state(&k("True", "True")), (Tone::Success, "Active".into(), "1 of 2 triggers active".into()));
-        assert_eq!(keda_state(&k("True", "False")).1, "Asleep");
-        assert_eq!(keda_state(&k("False", "False")), (Tone::Danger, "Not ready".into(), "bad".into()));
-        assert_eq!(keda_state(&json!({"metadata": {"annotations": {"autoscaling.keda.sh/paused": "true"}}})).1, "Paused");
+    }
+
+    fn scaler(triggers: Value) -> Value {
+        json!({"kind": "ScaledObject", "metadata": {"name": "worker", "namespace": "shop"}, "spec": {"triggers": triggers}})
+    }
+
+    fn auth(kind: &str, ns: &str, name: &str, spec: Value) -> Value {
+        let mut m = json!({"name": name});
+        if !ns.is_empty() {
+            m["namespace"] = json!(ns);
+        }
+        json!({"kind": kind, "metadata": m, "spec": spec})
+    }
+
+    #[test]
+    fn what_a_scaler_logs_in_with() {
+        let so = scaler(json!([
+            {"type": "kafka", "authenticationRef": {"name": "kafka-auth"}},
+            {"type": "kafka", "authenticationRef": {"name": "kafka-auth"}},
+            {"type": "prometheus", "authenticationRef": {"name": "shared", "kind": "ClusterTriggerAuthentication"}},
+            {"type": "cpu"}
+        ]));
+        assert_eq!(auth_refs(&so), vec![AuthRef { kind: "TriggerAuthentication", name: "kafka-auth".into() }, AuthRef { kind: "ClusterTriggerAuthentication", name: "shared".into() }]);
+        assert!(auth_refs(&json!({"spec": {}})).is_empty());
+    }
+
+    #[test]
+    fn who_uses_what_and_what_is_missing() {
+        let so = scaler(json!([{"type": "kafka", "authenticationRef": {"name": "kafka-auth"}}, {"type": "prometheus", "authenticationRef": {"name": "shared", "kind": "ClusterTriggerAuthentication"}}]));
+        let mut job = scaler(json!([{"type": "rabbitmq", "authenticationRef": {"name": "kafka-auth"}}]));
+        job["kind"] = json!("ScaledJob");
+        job["metadata"]["name"] = json!("mailer");
+        let tas = vec![auth("TriggerAuthentication", "shop", "kafka-auth", json!({})), auth("TriggerAuthentication", "other", "kafka-auth", json!({}))];
+        let ctas = vec![auth("ClusterTriggerAuthentication", "", "shared", json!({}))];
+        let u = auth_use(Some(&tas), Some(&ctas), &[&so, &job]);
+        assert_eq!(u.used.get("TriggerAuthentication|shop|kafka-auth").unwrap(), &vec!["shop/worker".to_string(), "shop/mailer (job)".to_string()]);
+        assert_eq!(u.used.get("ClusterTriggerAuthentication||shared").unwrap().len(), 1);
+        assert!(!u.used.contains_key("TriggerAuthentication|other|kafka-auth"), "an authentication in another namespace isn't used by this one");
+        assert!(u.missing.is_empty());
+        // The namespace's own isn't there: named and missing, though another namespace has one of that name.
+        let u = auth_use(Some(&tas[1..]), Some(&ctas), &[&so]);
+        assert_eq!(u.missing, vec![("shop/worker".to_string(), AuthRef { kind: "TriggerAuthentication", name: "kafka-auth".into() })]);
+        // What wasn't read is never said to be missing.
+        let u = auth_use(None, None, &[&so]);
+        assert!(u.missing.is_empty() && u.used.is_empty());
+        let u = auth_use(Some(&tas), Some(&[]), &[&so]);
+        assert_eq!(u.missing.len(), 1);
+        assert_eq!(u.missing[0].1.kind, "ClusterTriggerAuthentication");
+    }
+
+    #[test]
+    fn where_an_authentication_gets_its_credentials() {
+        assert_eq!(auth_source(&auth("TriggerAuthentication", "shop", "a", json!({"secretTargetRef": [{"parameter": "password", "name": "kafka-pass", "key": "p"}, {"parameter": "ca", "name": "kafka-ca", "key": "ca"}, {"parameter": "x", "name": "kafka-pass", "key": "q"}]}))), "secret kafka-ca, kafka-pass");
+        assert_eq!(auth_source(&auth("TriggerAuthentication", "shop", "a", json!({"podIdentity": {"provider": "aws"}, "hashiCorpVault": {"address": "https://vault.example.com"}}))), "HashiCorp Vault, pod identity (aws)");
+        assert_eq!(auth_source(&auth("TriggerAuthentication", "shop", "a", json!({"podIdentity": {"provider": "none"}}))), "nothing set");
+        // The address of a vault and every other value stay out of the words.
+        assert!(!auth_source(&auth("TriggerAuthentication", "shop", "a", json!({"hashiCorpVault": {"address": "https://vault.example.com", "credential": {"token": "s3cret"}}}))).contains("s3cret"));
+        let many: Vec<Value> = (1..=5).map(|i| json!({"name": format!("s{i}")})).collect();
+        assert_eq!(auth_source(&auth("TriggerAuthentication", "shop", "a", json!({"secretTargetRef": many}))), "secret s1, s2, s3 and 2 more");
+    }
+
+    #[test]
+    fn keda_s_own_pods_and_health() {
+        let pod = |name: &str| json!({"metadata": {"labels": {"app.kubernetes.io/name": name}}});
+        assert_eq!(keda_role(&pod("keda-operator")), Some("operator"));
+        assert_eq!(keda_role(&pod("keda-operator-metrics-apiserver")), Some("metrics server"));
+        assert_eq!(keda_role(&pod("keda-admission-webhooks")), Some("admission webhooks"));
+        assert_eq!(keda_role(&json!({"metadata": {"labels": {"app": "keda-operator"}}})), Some("operator"));
+        assert_eq!(keda_role(&json!({"metadata": {"labels": {"app.kubernetes.io/part-of": "keda-operator"}}})), Some("KEDA"));
+        assert_eq!(keda_role(&pod("web")), None);
+        let well = [("operator", Tone::Success), ("metrics server", Tone::Success), ("admission webhooks", Tone::Success)];
+        assert_eq!(keda_verdict(Some(&well), 0, 0, 0), (Tone::Success, "KEDA is running".into()));
+        let down = [("operator", Tone::Danger), ("metrics server", Tone::Success)];
+        assert_eq!(keda_verdict(Some(&down), 0, 0, 0), (Tone::Danger, "1 of 2 KEDA pods not well".into()));
+        let slow = [("operator", Tone::Success), ("metrics server", Tone::Warning)];
+        assert_eq!(keda_verdict(Some(&slow), 0, 0, 0).0, Tone::Warning);
+        assert_eq!(keda_verdict(Some(&[("operator", Tone::Success)]), 0, 0, 0), (Tone::Warning, "no metrics server pod".into()));
+        assert_eq!(keda_verdict(Some(&[("metrics server", Tone::Success)]), 1, 0, 0), (Tone::Danger, "KEDA's operator has no pod".into()));
+        assert_eq!(keda_verdict(Some(&well), 0, 2, 1), (Tone::Danger, "2 scaled objects can't scale, 1 trigger authentication named and not there".into()));
+        // Nothing found, or not read: not known, never "running" or "fine".
+        assert_eq!(keda_verdict(Some(&[]), 0, 0, 0), (Tone::Muted, "KEDA's own pods weren't found".into()));
+        assert_eq!(keda_verdict(None, 0, 0, 0), (Tone::Muted, "KEDA's own pods aren't known".into()));
     }
 }

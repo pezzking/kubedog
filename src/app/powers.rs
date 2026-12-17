@@ -24,7 +24,7 @@ pub(super) const OPS: &[Op] = &[
     op("argo", "Argo CD", &["applications.argoproj.io"], &["applicationsets.argoproj.io", argo::PROJECTS], &[], &[]),
     op("secrets", "External Secrets", &["externalsecrets.external-secrets.io"], &["secretstores.external-secrets.io", "clustersecretstores.external-secrets.io", "pushsecrets.external-secrets.io"], &[], &[Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs]),
     op("certs", "Certificates", &["certificates.cert-manager.io"], &["issuers.cert-manager.io", "clusterissuers.cert-manager.io", "gateways.gateway.networking.k8s.io"], &["certificaterequests.cert-manager.io", "orders.acme.cert-manager.io", "challenges.acme.cert-manager.io"], &[Kind::Ingresses]),
-    op("keda", "KEDA", &["scaledobjects.keda.sh", "scaledjobs.keda.sh"], &["triggerauthentications.keda.sh"], &[], &[Kind::HorizontalPodAutoscalers]),
+    op("keda", "KEDA", &["scaledobjects.keda.sh", "scaledjobs.keda.sh"], &["triggerauthentications.keda.sh", "clustertriggerauthentications.keda.sh"], &[], &[Kind::HorizontalPodAutoscalers]),
     op("ceph", "Ceph", &["cephclusters.ceph.rook.io"], &["cephblockpools.ceph.rook.io", "cephfilesystems.ceph.rook.io", "cephobjectstores.ceph.rook.io"], &[], &[Kind::Pods, Kind::PersistentVolumes, Kind::PersistentVolumeClaims, Kind::StorageClasses]),
     op("prom", "Monitoring", &["prometheuses.monitoring.coreos.com", "servicemonitors.monitoring.coreos.com"], &["alertmanagers.monitoring.coreos.com", "prometheusrules.monitoring.coreos.com", "podmonitors.monitoring.coreos.com"], &[], &[Kind::Services, Kind::Pods]),
     op("gateways", "Gateways", &["/networking.k8s.io/v1/ingresses", "/route.openshift.io/v1/routes", "gateways.gateway.networking.k8s.io", "virtualservices.networking.istio.io", "ingressroutes.traefik.io", "apisixroutes.apisix.apache.org"], &["httproutes.gateway.networking.k8s.io"], &[], &[Kind::Ingresses, Kind::Services, Kind::EndpointSlices]),
@@ -67,8 +67,9 @@ pub(super) const OWN: &[(&str, &str, &str, View)] = &[
 ];
 
 /// Switches that are a tab of another superpower's page: (the tab's id, the superpower whose page it is). Settings
-/// shows them indented under it, and what each is set to still holds for its tab alone.
-pub(super) const TAB_OF: &[(&str, &str)] = &[("needs", "incident")];
+/// shows them indented under it, and what each is set to still holds for its tab alone. A tab that is an operator's
+/// page has no sidebar entry of its own; its old `View` and name open the page on that tab (`keda_alias`).
+pub(super) const TAB_OF: &[(&str, &str)] = &[("needs", "incident"), ("keda", "autoscaling")];
 
 /// The order of these superpowers with each tab right under the superpower it belongs to (the rest as they were).
 pub(super) fn tabs_under(ids: &[&str]) -> Vec<usize> {
@@ -88,6 +89,11 @@ pub(super) enum Choice {
     Auto,
     On,
     Off,
+}
+
+/// Whether the superpower is a tab of another's page.
+pub(super) fn is_tab(id: &str) -> bool {
+    TAB_OF.iter().any(|t| t.0 == id)
 }
 
 pub(super) fn op_index(id: &str) -> Option<u8> {
@@ -138,6 +144,8 @@ pub(super) struct Powers {
     pub needs: attention::NeedsUi,
     /// Ceph's used bytes over time, per cluster.
     pub ceph: HashMap<String, std::collections::VecDeque<(f64, f64)>>,
+    /// The Autoscaling page: its open tab.
+    pub scaling: scaling::ScalingUi,
 }
 
 impl KubedogApp {
@@ -191,7 +199,7 @@ impl KubedogApp {
     /// The pages in the sidebar and in search, in order.
     pub(super) fn power_pages(&self) -> Vec<(View, &'static str)> {
         let mut v: Vec<(View, &'static str)> = vec![];
-        for o in OWN.iter().filter(|o| self.power_shown(o.0) && o.0 != "grafana") {
+        for o in OWN.iter().filter(|o| (self.power_shown(o.0) || self.tab_shown_on(o.0)) && o.0 != "grafana") {
             v.push((o.3, o.1));
         }
         // Needs a look, the Incident Room and the Ai Agent are tabs of one entry (roomtabs.rs).
@@ -200,12 +208,30 @@ impl KubedogApp {
             if o.id == "prom" {
                 // Monitoring: one entry for its tabs (Alerts, Prometheus, and the Nodes of a Grafana).
                 v.extend(self.mon_entry().map(|e| (e, "Monitoring")));
-            } else if self.power_shown(o.id) {
+            } else if !is_tab(o.id) && self.power_shown(o.id) {
                 v.push((View::Op(i as u8), o.label));
             }
         }
         // Security's tabs (Findings, Access, Images, Policies) are one entry.
         self.security_fold(network::merge_pages(v))
+    }
+
+    /// Whether a tab of this page's is shown: the page is in the sidebar for it even when its own switch is Off.
+    pub(super) fn tab_shown_on(&self, page: &str) -> bool {
+        TAB_OF.iter().any(|t| t.1 == page && op_index(t.0).is_some() && self.power_shown(t.0))
+    }
+
+    /// The tabs of the pages, as places to go to in search: ("Autoscaling: KEDA").
+    pub(super) fn tab_pages(&self) -> Vec<(View, String)> {
+        TAB_OF
+            .iter()
+            .filter(|t| self.power_shown(t.0))
+            .filter_map(|t| {
+                let page = OWN.iter().find(|o| o.0 == t.1)?;
+                let op = op_index(t.0).map(|i| (View::Op(i), OPS[i as usize].label))?;
+                Some((op.0, format!("{}: {}", page.1, op.1)))
+            })
+            .collect()
     }
 
     /// Once per cluster (and again when asked): is there at least one of each operator's kinds?
@@ -587,6 +613,68 @@ mod tests {
         assert_eq!(power_of(View::Helm), None);
         assert_eq!(view_from_name("op:nothing"), None);
         assert_eq!(raw_args("c", "/apis/x?limit=1")[..4].join(" "), "--context c get --raw");
+        // Every tab names a page and a superpower that are there.
+        for (tab, page) in TAB_OF {
+            assert!(OWN.iter().any(|o| o.0 == *page) && (OWN.iter().any(|o| o.0 == *tab) || op_index(tab).is_some()), "{tab} on {page}");
+        }
+    }
+
+    #[test]
+    fn keda_is_a_tab_of_autoscaling() {
+        use scaling::ScaleTab::{Keda, Workloads};
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        let keda = View::Op(op_index("keda").unwrap());
+        let in_sidebar = |a: &KubedogApp, v: View| a.power_pages().iter().any(|p| p.0 == v);
+        // Not found: the page has the one tab, and KEDA has no place of its own.
+        assert_eq!(a.scaling_tabs(), vec![Workloads]);
+        assert!(in_sidebar(&a, View::Autoscaling) && !in_sidebar(&a, keda));
+        assert!(a.tab_pages().is_empty());
+        // Found by itself: a second tab, still one entry in the sidebar and in search under its page.
+        a.active.push("c".into());
+        a.powers.seen.insert(("c".into(), "scaledobjects.keda.sh".into()), Seen::Yes);
+        assert_eq!(a.scaling_tabs(), vec![Workloads, Keda]);
+        assert_eq!(a.power_pages().iter().filter(|p| p.0 == View::Autoscaling).count(), 1);
+        assert!(!in_sidebar(&a, keda) && !a.power_pages().iter().any(|p| p.1 == "KEDA"));
+        assert_eq!(a.tab_pages(), vec![(keda, "Autoscaling: KEDA".to_string())]);
+        // The old page, its saved name and a link to it land on the KEDA tab.
+        assert_eq!(power_of(keda), Some("keda"));
+        assert_eq!(view_from_name("op:keda"), Some(keda));
+        assert_eq!(a.keda_alias(View::Autoscaling), View::Autoscaling);
+        a.powers.scaling.tab = Workloads;
+        a.navigate(keda, None);
+        assert_eq!((a.view, a.scaling_tab()), (View::Autoscaling, Keda));
+        assert!(a.back.last().map(|n| n.view != keda).unwrap_or(true), "the old view never gets into the way back");
+        // Off: the tab is gone and the page falls back to the other; nothing is read for KEDA.
+        a.prefs.powers.insert("keda".into(), "off".into());
+        assert_eq!(a.scaling_tabs(), vec![Workloads]);
+        assert_eq!(a.scaling_tab(), Workloads);
+        assert!(a.tab_pages().is_empty() && !in_sidebar(&a, keda));
+        assert_eq!(a.scaling_kinds(), vec![Kind::HorizontalPodAutoscalers, Kind::Deployments, Kind::StatefulSets]);
+        // On, with Autoscaling Off: the entry stays for the KEDA tab alone, and Autoscaling's own reads stop.
+        a.prefs.powers.insert("keda".into(), "on".into());
+        a.prefs.powers.insert("autoscaling".into(), "off".into());
+        assert_eq!(a.scaling_tabs(), vec![Keda]);
+        assert_eq!(a.scaling_tab(), Keda);
+        assert!(in_sidebar(&a, View::Autoscaling));
+        assert_eq!(a.scaling_kinds(), vec![Kind::Pods]);
+        // Both Off: no tab, no entry, and nothing read.
+        a.prefs.powers.insert("keda".into(), "off".into());
+        assert!(a.scaling_tabs().is_empty() && a.scaling_kinds().is_empty());
+        assert!(!in_sidebar(&a, View::Autoscaling) && !in_sidebar(&a, keda));
+    }
+
+    #[test]
+    fn settings_lists_a_tab_under_its_page() {
+        let ids: Vec<&str> = OWN.iter().map(|o| o.0).chain(OPS.iter().map(|o| o.id)).collect();
+        let list: Vec<&str> = tabs_under(&ids).into_iter().map(|i| ids[i]).collect();
+        let (page, tab) = (list.iter().position(|l| *l == "autoscaling").unwrap(), list.iter().position(|l| *l == "keda").unwrap());
+        assert_eq!(tab, page + 1);
+        // Nothing else moved, nothing was lost.
+        let mut rest = list.clone();
+        rest.retain(|l| !is_tab(l));
+        let mut was = ids.clone();
+        was.retain(|l| !is_tab(l));
+        assert_eq!(rest, was);
     }
 
     #[test]
@@ -599,8 +687,8 @@ mod tests {
         assert_eq!(named.iter().collect::<HashSet<_>>().len(), ids.len());
         let p = named.iter().position(|i| *i == "incident").unwrap();
         assert_eq!(named[p + 1], "needs");
-        let rest: Vec<&str> = named.iter().copied().filter(|i| *i != "needs").collect();
-        assert_eq!(rest, ids.iter().copied().filter(|i| *i != "needs").collect::<Vec<_>>());
+        let rest: Vec<&str> = named.iter().copied().filter(|i| !is_tab(i)).collect();
+        assert_eq!(rest, ids.iter().copied().filter(|i| !is_tab(i)).collect::<Vec<_>>());
         // The ids are the ones saved choices already use: Off for one reads nothing for it, and only for it.
         let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
         a.prefs.powers.insert("needs".into(), "off".into());

@@ -373,7 +373,7 @@ The short version is in the [README](../README.md). This is the whole list.
     "changed", any other as "written" (Kubernetes doesn't say whether the values differ). Secrets' times are read
     only after a click on "Check the secrets' times". Accounts that see some namespaces are told only those are
     looked at.
-- **Operators:** pages for Argo CD, External Secrets and Vault, cert-manager, KEDA, Rook Ceph,
+- **Operators:** pages for Argo CD, External Secrets and Vault, cert-manager, Rook Ceph,
   Prometheus, gateways and routes, GPUs, backups (Velero, Kasten; see below), Flux as a chain, Flagger's canaries;
   Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
   and conditions. They appear by themselves when a cluster has them.
@@ -751,6 +751,18 @@ The short version is in the [README](../README.md). This is the whole list.
   running). Without either: "No node autoscaler found". An account limited to some namespaces is told that the
   status is usually in kube-system and whether there is one isn't known. KEDA switched off: its objects aren't
   read, and the HPAs it makes say "made by KEDA". Reading only.
+  - **KEDA is a tab here, not a page of its own.** With KEDA found, a strip "Autoscalers | KEDA" appears. In the
+    Autoscalers tab a Triggers column names each scaler's triggers (cpu, kafka, cron ...); the tip and the
+    workload's detail add what KEDA says (the scaler's error text, how many triggers are active now, when it was
+    last active, the authentication it logs in with, its fallback and paused messages). The KEDA tab holds what is
+    KEDA's own: a verdict (KEDA's pods, scaled objects that can't scale, authentications named and not there), its
+    operator, metrics server and webhook pods with restarts and version, and the trigger authentications and cluster
+    trigger authentications: where each is, where it takes its credentials from (names of secrets, environment
+    variables, Vault, cloud identity; never values), and who uses it. One nothing uses is marked; one a scaler
+    names that isn't there is a red row (a kind that wasn't read is never reported missing). Whether the secrets
+    those authentications name exist is not checked. The old KEDA page's names still work (Needs a look,
+    Cmd K, the AI, favourites, saved page, `KUBEDOG_SHOT_PAGE=keda` or `op:keda`) and open this tab. In Settings >
+    Superpowers the `keda` switch stays, shown indented under Autoscaling; Off hides the tab and nothing of KEDA is read.
 - **Releases:** per deployment, stateful set and daemon set: the image it runs, when its revision rolled out
   (from its replica sets or controller revisions; "rolling out", "stopped" with why, or "paused" while it isn't
   done), the image before it, what manages it (a Flux Kustomization or Helm release, an Argo CD app, a Helm

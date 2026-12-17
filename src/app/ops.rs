@@ -269,7 +269,7 @@ impl KubedogApp {
                 "argo" => self.argo_page(ui),
                 "secrets" => self.secrets_page(ui),
                 "certs" => self.certs_page(ui),
-                "keda" => self.keda_page(ui),
+                "keda" => self.keda_tab(ui),
                 "ceph" => self.ceph_page(ui),
                 "gpu" => self.gpu_page(ui),
                 "gateways" => self.gateways_page(ui),

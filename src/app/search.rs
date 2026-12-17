@@ -58,6 +58,7 @@ impl KubedogApp {
         pages.extend(self.net_search_pages());
         pages.extend(self.room_search_pages());
         pages.extend(self.security_search());
+        pages.extend(self.tab_pages());
         pages.extend(GROUPS.iter().flat_map(|g| g.1.iter().map(|k| (View::Resource(*k), k.label().to_string()))));
         pages.extend(self.crds.iter().enumerate().map(|(i, k)| (View::Custom(i as u32), format!("{} ({})", k.kind, k.group))));
         for (v, label) in pages {

@@ -4365,7 +4365,7 @@ impl KubedogApp {
         if same && !self.session_restored {
             let s = self.prefs.session.clone();
             if let Some(v) = view_from_name(&s.view).filter(|v| !powers::power_of(*v).map(|p| self.power_off(p)).unwrap_or(false)) {
-                self.view = v;
+                self.view = self.keda_alias(v);
             }
             self.ns_ctx = s.ns_ctx.filter(|c| self.active.len() > 1 && self.active.contains(c));
             self.ns_filter = s.ns;
@@ -4609,6 +4609,7 @@ impl KubedogApp {
     // ---------------- navigation ----------------
 
     fn navigate(&mut self, view: View, selected: Option<Selected>) {
+        let view = self.keda_alias(view);
         let cur = Nav { view: self.view, selected: self.selected.clone() };
         let next = Nav { view, selected: selected.clone() };
         if cur == next {
@@ -8193,6 +8194,8 @@ impl KubedogApp {
                         "dex" | "dexpage" => View::Dex,
                         "releases" => View::Releases,
                         "autoscaling" => View::Autoscaling,
+                        // KEDA is a tab of Autoscaling (so is `op:keda`, below).
+                        "keda" => powers::op_index("keda").map(View::Op).unwrap_or(View::Autoscaling),
                         "hive" => View::Hive,
                         "needs" => View::Needs,
                         "incident" => View::Incident,
@@ -8503,7 +8506,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(page.as_deref() == Some("security") && !self.security_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("hive") && !self.hive_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("releases") && !self.releases_ready() && elapsed < Duration::from_secs(20));
-        let data_ready = data_ready && !(page.as_deref() == Some("autoscaling") && !self.scaling_ready() && elapsed < Duration::from_secs(20));
+        let data_ready = data_ready && !(matches!(page.as_deref(), Some("autoscaling") | Some("keda") | Some("op:keda")) && !self.scaling_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("deploy") && !self.old_config_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(self.view == View::Readiness && self.ready_tab() == readiness::OLD_CONFIG && self.active.iter().any(|c| self.config_times(c, "", "configmap").is_none()) && elapsed < Duration::from_secs(20));
         // Custom resource pages wait for their list (and an object's page for its YAML).

@@ -26,6 +26,10 @@ impl KubedogApp {
         if roomtabs::is_room(v) {
             return self.room_tabs().iter().any(|t| t.view() == v).then_some(v);
         }
+        // A tab (KEDA's) is there while its switch shows it.
+        if let Some(id) = powers::power_of(v).filter(|id| powers::is_tab(id)) {
+            return self.power_shown(id).then_some(v);
+        }
         let power = matches!(v, View::Op(_) | View::Access) || powers::OWN.iter().any(|o| o.3 == v);
         (!power || self.power_pages().iter().any(|p| secpage::page_of(p.0) == secpage::page_of(v)) || self.mon_has(v)).then_some(v)
     }
@@ -100,5 +104,20 @@ mod tests {
         let p = Prefs { fav_pages: vec![("Pods".into(), "Pods".into()), ("crd:clusters.postgresql.cnpg.io".into(), "Cluster".into())], ..Default::default() };
         let back = prefs_from_json(&prefs_to_json(&p));
         assert_eq!(back.fav_pages, p.fav_pages);
+    }
+
+    #[test]
+    fn a_star_on_keda_s_old_page_keeps_working() {
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        let keda = View::Op(powers::op_index("keda").unwrap());
+        // Not found: not there. On: there, and opens the KEDA tab of Autoscaling. Off: gone.
+        assert_eq!(a.fav_view("op:keda"), None);
+        a.prefs.powers.insert("keda".into(), "on".into());
+        assert_eq!(a.fav_view("op:keda"), Some(keda));
+        a.go_page(keda);
+        assert_eq!((a.view, a.scaling_tab()), (View::Autoscaling, scaling::ScaleTab::Keda));
+        a.prefs.powers.insert("keda".into(), "off".into());
+        assert_eq!(a.fav_view("op:keda"), None);
+        assert_eq!(a.fav_view("Autoscaling"), Some(View::Autoscaling));
     }
 }

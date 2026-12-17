@@ -166,7 +166,7 @@ impl KubedogApp {
             View::Security => "Security".into(),
             View::Access => "Security, Access".into(),
             View::Releases => "Releases".into(),
-            View::Autoscaling => "Autoscaling".into(),
+            View::Autoscaling => if self.scaling_tab() == scaling::ScaleTab::Keda { "Autoscaling, KEDA".into() } else { "Autoscaling".into() },
         };
         let ns = match &self.ns_filter {
             Some(n) => format!(" in {n}"),
@@ -228,7 +228,7 @@ impl KubedogApp {
             View::Security => "these findings".into(),
             View::Access => "who may do what".into(),
             View::Releases => "these releases".into(),
-            View::Autoscaling => "these autoscalers".into(),
+            View::Autoscaling => if self.scaling_tab() == scaling::ScaleTab::Keda { "KEDA".into() } else { "these autoscalers".into() },
         }
     }
 
