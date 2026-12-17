@@ -251,15 +251,18 @@ The short version is in the [README](../README.md). This is the whole list.
     Health, Repository, Revision, Destination, Auto-sync, Prune and Self-heal, in a GitOps group.
   - Each object has Overview (fields, conditions, labels, spec and status), YAML and Events tabs, and
     can be deleted.
-- **Needs a look:** the first page under Superpowers, always there (it can be switched Off like the others: then it
-  reads nothing). One list, worst first (failing before waiting, then what weighs more), of what needs a person across
+- **Needs a look:** the first tab of the Incident Room (see below), always there (its own switch, `needs`, can be Off
+  like the others: then the tab is gone and nothing is read for it). One list, worst first (failing before waiting,
+  then what weighs more), of what needs a person across
   every superpower found in the open clusters: per item the superpower, the object, what is wrong, why in plain words
   and what to do (the full text, with what the operator itself said, is in the tip). A click opens that superpower's
   page on the object (Argo CD's page on the app, the Postgres cluster, the model server, a custom object's page, the
   Incident Room's "Why is it broken" for a node or workload).
   - *Where it comes from:* each superpower hands over its items through one small function built on what its own
     page already decides (`SOURCES` in `src/app/attention.rs`; another superpower is a line and a function):
-    Incident Room (nodes, workloads and claims that are red or amber), Argo CD (the apps that need a look, with the
+    Incident Room (nodes, workloads and claims that are red or amber: the likely cause is the open case's, else the
+    first clue of "Why is it broken" that speaks for a cause, with what to do; a click opens "Why is it broken" on it;
+    this is what the room's old "What is wrong now" card showed), Argo CD (the apps that need a look, with the
     cause Argo CD's page gives), Certificates (expired, renewal overdue or failing, not ready; issuers that aren't
     ready), External Secrets (stores that aren't ready, secrets that can't sync or are late), Postgres (a cluster's worst
     health check; advice such as "No standby" is left out), Elasticsearch (red or yellow), vLLM (a broken, over-loaded
@@ -275,11 +278,16 @@ The short version is in the [README](../README.md). This is the whole list.
     those), the list (12 first, "Show all"), the page's filter box narrows it, and "What was looked at": per
     superpower "n to look at", "all well", "reading…" or "not all read" with why, so an empty list isn't trusted more than it
     should be.
-- **Incident Room:** what broke and why, in six tabs. It opens on **What is wrong now** (above the tabs, not while one
-  thing is being looked into): the nodes, workloads and claims that are red or amber, worst first, each with the likely
-  cause (the open case's, else the first clue of "Why is it broken" that speaks for a cause) and what to do; the first
-  three, "Show all", Hide; a click opens "Why is it broken" on it; "Not looked at: …" says what couldn't be read. The cases of the Ai-health-agent are on the **Ai Agent** page
-  (see below); when cases are open, the room says so in one line with a link ("2 open cases: see Ai Agent").
+- **Incident Room:** one entry under Superpowers, one page with tabs, in this order: **Needs a look** (where the room
+  opens; see above), **Ai Agent** (with "1 new" on the tab when there's a new case; the sidebar entry says it too),
+  **What changed**, **Why is it broken**, **Errors in logs**, **Can A reach B**, **Compare clusters**, **Drift from Git**.
+  The tabs are the pages Needs a look, the Ai Agent and the room had before; each keeps what it reads and draws.
+  Settings > Superpowers keeps the ids it had: Incident Room (`incident`) is the switch of the room and the Ai Agent,
+  and Needs a look (`needs`) sits indented under it as the switch of its tab; Off hides only that tab, and reads
+  nothing for it. With Needs a look Off the room opens on the Ai Agent; with the Incident Room Off only Needs a look is
+  left, and with both Off the entry isn't shown. Search (⌘K) finds "Incident Room", "Needs a look" and "Ai Agent";
+  favourites and the page opened last that were saved as Needs a look, Ai Agent or the Incident Room open on that tab (while it is shown). The room's "What is wrong
+  now" card is gone: Needs a look lists the same things.
   - *What changed:* a timeline of changes (with before and after), rollouts, warnings, restarts and who
     wrote what. Details of changes are remembered while Kubedog is open.
   - *Why is it broken:* follows an object's chain (ways in, services, pods, nodes, disks, configuration,
@@ -464,8 +472,8 @@ The short version is in the [README](../README.md). This is the whole list.
     sent" says how many were taken out ("3 hidden characters taken out"). The same holds for messages to channels.
     Keys are in the system's keychain. Kubedog doesn't keep conversations, and asks
     Claude Code and Codex not to.
-- **Ai Agent** (a page under Superpowers, right after Incident Room, with "1 new" when there's a new case). It
-  belongs to the Incident Room: with that one Off in Settings > Superpowers, the page isn't in the sidebar and
+- **Ai Agent** (the second tab of the Incident Room, with "1 new" when there's a new case). It
+  belongs to the Incident Room: with that one Off in Settings > Superpowers, the tab isn't there and
   nothing is watched or sent.
   - *The Ai-health-agent* (off by default, per cluster: Off, Watch, or Watch and let AI investigate) watches
     workloads, nodes and volumes with Kubedog's own rules, from lists that are read anyway, and opens a case for

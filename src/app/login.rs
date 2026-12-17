@@ -311,7 +311,7 @@ impl KubedogApp {
         }
         for (view, label) in self.power_pages() {
             let more = nav_new(view, self.companion_new());
-            if self.nav_fav(ui, network::same_entry(self.view, view) && self.selected.is_none(), view, label, label, more.as_deref()) {
+            if self.nav_fav(ui, (network::same_entry(self.view, view) || (roomtabs::is_room(view) && roomtabs::is_room(self.view))) && self.selected.is_none(), view, label, label, more.as_deref()) {
                 self.powers.sel = None;
                 self.incident.sel = None;
                 self.pg_sel = None;
@@ -379,9 +379,10 @@ impl KubedogApp {
     }
 }
 
-/// The count next to a page in the sidebar's Superpowers: the Ai-health-agent's new cases ("2 new"), on Ai Agent only.
+/// The count next to a page in the sidebar's Superpowers: the Ai-health-agent's new cases ("2 new"), on the
+/// Incident Room's entry (the Ai Agent is one of its tabs, which says it too).
 fn nav_new(view: View, new: usize) -> Option<String> {
-    (view == View::Agent && new > 0).then(|| format!("{new} new"))
+    (roomtabs::is_room(view) && new > 0).then(|| format!("{new} new"))
 }
 
 #[cfg(test)]
@@ -404,10 +405,11 @@ mod tests {
     }
 
     #[test]
-    fn new_cases_on_ai_agent() {
+    fn new_cases_on_the_incident_rooms_entry() {
+        assert_eq!(nav_new(View::Needs, 2), Some("2 new".to_string()));
         assert_eq!(nav_new(View::Agent, 2), Some("2 new".to_string()));
         assert_eq!(nav_new(View::Agent, 0), None);
-        // Not on the Incident Room, where the cases were before.
-        assert_eq!(nav_new(View::Incident, 2), None);
+        // Not on another page.
+        assert_eq!(nav_new(View::Readiness, 2), None);
     }
 }

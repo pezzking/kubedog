@@ -14,7 +14,7 @@ impl KubedogApp {
     }
 
     /// The page a kept name stands for, while it's there (a superpower that's off, a kind this cluster lacks: not).
-    fn fav_view(&self, key: &str) -> Option<View> {
+    pub(super) fn fav_view(&self, key: &str) -> Option<View> {
         if let Some(k) = key.strip_prefix("crd:") {
             return self.crd_index(k).map(View::Custom);
         }
@@ -22,6 +22,9 @@ impl KubedogApp {
         // A page that is now a tab of the Network: there while its tab is.
         if let Some(t) = network::tab_of(v) {
             return self.power_shown(t.power()).then_some(v);
+        }
+        if roomtabs::is_room(v) {
+            return self.room_tabs().iter().any(|t| t.view() == v).then_some(v);
         }
         let power = matches!(v, View::Op(_)) || powers::OWN.iter().any(|o| o.3 == v);
         (!power || self.power_pages().iter().any(|p| p.0 == v)).then_some(v)

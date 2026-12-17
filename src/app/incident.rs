@@ -3,7 +3,6 @@
 //! against what runs (compare.rs).
 
 
-use super::face::many;
 use super::ops::{ago, ns_of, text};
 use super::pg::{label_at, panel};
 use super::podxray::Go;
@@ -63,10 +62,6 @@ pub(super) struct Room {
     pub hunt: loghunt::Hunt,
     pub conn: connect::Conn,
     pub cmp: compare::Cmp,
-    /// "What is wrong now": what was gathered and when, every row shown, the card folded.
-    wrong: Option<(Instant, Vec<Wrong>)>,
-    wrong_all: bool,
-    wrong_fold: bool,
 }
 
 impl Room {
@@ -80,7 +75,6 @@ impl Room {
         if self.sel.as_ref().is_some_and(|s| s.ctx == ctx) {
             self.sel = None;
         }
-        self.wrong = None;
     }
 }
 
@@ -402,6 +396,7 @@ impl KubedogApp {
     pub(super) fn incident_view(&mut self, ui: &mut Ui) {
         if self.power_off("incident") {
             self.header(ui, false, None, false);
+            self.room_strip(ui);
             said(ui, "The Incident Room is switched off in Settings > Superpowers.", TEXT_SUBTLE());
             return;
         }
@@ -416,30 +411,11 @@ impl KubedogApp {
         self.header(ui, true, Some("Incident Room".into()), true);
         // A tab number from before (the seventh tab moved to the Ai Agent page) is the last one.
         self.incident.tab = self.incident.tab.min(TABS.len() - 1);
-        let open = self.companion.cases.iter().filter(|c| c.gone.is_none()).count();
-        if open > 0 {
-            let t = format!("{}: see Ai Agent", many(open as i64, "open case"));
-            if ui.add(egui::Button::new(RichText::new(t).size(z(13.0)).color(PRIMARY_TEXT())).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.agent.tab = 0;
-                self.navigate(View::Agent, None);
-            }
+        self.room_strip(ui);
+        if self.view != View::Incident {
+            return;
         }
-        // Before the tabs: what is wrong now (not while one thing is being looked into).
-        if self.incident.sel.is_none() {
-            if let Some(sel) = self.wrong_panel(ui) {
-                self.incident.sel = Some(sel);
-                self.incident.tab = 1;
-                self.refresh_current(false);
-            }
-            ui.add_space(6.0);
-        }
-        let mut tab = self.incident.tab;
-        ui.horizontal(|ui| tab_strip(ui, &TABS, &mut tab));
-        if tab != self.incident.tab {
-            self.incident.tab = tab;
-            self.refresh_current(false);
-        }
-        ui.add_space(8.0);
+        let tab = self.incident.tab;
         let mut go: Option<Go> = None;
         // Lines of logs, and what things are set to, are told apart for the AI.
         aipage::class(match tab {
@@ -487,61 +463,6 @@ impl KubedogApp {
                 Wrong { sel, tone, head, cause, looked: true, todo }
             })
             .collect()
-    }
-
-    /// The card on top of the Incident Room: what is wrong now, before the tabs. Returns the one clicked.
-    fn wrong_panel(&mut self, ui: &mut Ui) -> Option<Selected> {
-        let stale = self.incident.wrong.as_ref().map(|w| w.0.elapsed() >= Duration::from_secs(3)).unwrap_or(true);
-        if stale || self.screenshot.is_some() {
-            let v = self.wrong_now();
-            self.incident.wrong = Some((Instant::now(), v));
-        }
-        let list: Vec<Wrong> = self.incident.wrong.as_ref().map(|w| w.1.clone()).unwrap_or_default();
-        let unread = self.unread_words(&[Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims]);
-        let (mut pick, mut fold, mut all) = (None, None, None);
-        let (fold_now, all_now) = (self.incident.wrong_fold, self.incident.wrong_all);
-        let limit = if all_now { 50 } else { 3 };
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (t, c) = if list.is_empty() { ("What is wrong now".to_string(), TEXT_DEFAULT()) } else { (format!("What is wrong now ({})", list.len()), if list.iter().any(|w| w.tone == Tone::Danger) { DANGER() } else { WARNING() }) };
-                ui.label(RichText::new(t).size(z(14.0)).strong().color(c));
-                let (txt, hint) = if list.is_empty() { ("nothing is red or amber in nodes, workloads or claims", "") } else { ("the worst first, with the likely cause and what to do", "") };
-                ui.label(RichText::new(txt).size(z(12.0)).color(TEXT_SUBTLE())).on_hover_text(hint);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !list.is_empty() && ui.add(egui::Button::new(RichText::new(if fold_now { "Show" } else { "Hide" }).size(z(12.5)).color(PRIMARY_TEXT())).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        fold = Some(!fold_now);
-                    }
-                });
-            });
-            if !fold_now {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for w in list.iter().take(limit) {
-                    let what = format!("{} {}", w.sel.kind.singular(), if w.sel.ns.is_empty() { w.sel.name.clone() } else { format!("{}/{}", w.sel.ns, w.sel.name) });
-                    let right = if self.active.len() > 1 { ctx_label(&w.sel.ctx) } else { String::new() };
-                    let mid = if w.cause.is_empty() { format!("{}. {}", w.head, if w.looked { "No clear cause yet." } else { "Cause not looked for yet." }) } else { format!("{}. Likely cause: {}.", w.head, w.cause) };
-                    if attention::row3(ui, w.tone, &what, &right, &mid, &w.todo, format!("{what}\n{mid}\nWhat to do: {}", w.todo)).clicked() {
-                        pick = Some(w.sel.clone());
-                    }
-                }
-                if list.len() > limit {
-                    if button(ui, &format!("Show all {}", list.len()), false, false) {
-                        all = Some(true);
-                    }
-                } else if all_now && list.len() > 3 && button(ui, "Show fewer", false, false) {
-                    all = Some(false);
-                }
-            }
-            if !unread.is_empty() {
-                ui.label(RichText::new(format!("Not looked at: {}", unread.join("; "))).size(z(12.0)).color(WARNING()));
-            }
-        });
-        if let Some(f) = fold {
-            self.incident.wrong_fold = f;
-        }
-        if let Some(a) = all {
-            self.incident.wrong_all = a;
-        }
-        pick
     }
 
     fn timeline(&mut self, ui: &mut Ui) -> Option<Go> {

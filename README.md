@@ -40,7 +40,7 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
   propose a restart or a scale as a button; a click only opens the usual question, and nothing changes before you
   confirm it there.
 - **An Ai Agent that can tell your team.** Switched on per cluster, it watches while Kubedog is open and opens a case
-  for what stays broken, on a page of its own (Ai Agent, under Superpowers). If you add a channel (Slack,
+  for what stays broken, on a tab of the Incident Room (Ai Agent, under Superpowers). If you add a channel (Slack,
   Mattermost, Email, Microsoft Teams, Telegram, Discord, Signal, WhatsApp or a plain webhook), it sends a few
   lines there: which cluster, what's broken and Kubedog's likely cause. Never logs, values or secrets. Per channel you
   choose what counts (critical only, critical and availability, or everything) and which namespaces and names. With AI on,
@@ -59,14 +59,16 @@ Everything it does is in [docs/FEATURES.md](docs/FEATURES.md).
 Pages that answer a question instead of listing objects. They have their own section in the sidebar, and each can
 be set to Auto, On or Off in Settings; Off reads nothing for it.
 
-**Needs a look** is the first of them: one list, worst first, of what needs a person across every superpower found in your
+**Needs a look** is the first tab of the Incident Room: one list, worst first, of what needs a person across every superpower found in your
 clusters (an Argo CD app that is degraded, a certificate that expired, a backup that failed, a Postgres cluster that isn't
 healthy, a model server that is broken, a node that is down), each with why in plain words and what to do; a click opens it
-where it is looked after. The Incident Room opens on the same kind of list for what is red now, with the likely cause.
+where it is looked after. It also lists what is red now in nodes, workloads and claims, with the likely cause. The Incident
+Room is one entry under Superpowers with tabs: Needs a look, Ai Agent, What changed, Why is it broken, Errors in logs, Can A reach B,
+Compare clusters, Drift from Git. Each tab keeps its own switch in Settings > Superpowers (Auto, On or Off).
 
 | | |
 |---|---|
-| ![Incident Room](docs/images/incident.png) **Incident Room:** what changed, why it's broken, errors in logs, can A reach B, comparing clusters and drift from Git; its Ai Agent watches and reports. | ![Pod Hive](docs/images/hive.png) **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit, with what's close to the edge and what asks for far more than it uses. |
+| ![Incident Room](docs/images/incident.png) **Incident Room:** what needs a look, its Ai Agent that watches and reports, what changed, why it's broken, errors in logs, can A reach B, comparing clusters and drift from Git, as tabs of one page. | ![Pod Hive](docs/images/hive.png) **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit, with what's close to the edge and what asks for far more than it uses. |
 | ![Readiness](docs/images/readiness.png) **Readiness:** before an upgrade or a drain: one "ready to upgrade?" answer (old APIs, budgets that hold up a drain, nodes that can't be lost, certificates near the end, each with what to do), what stands in the way, whether the cluster can lose a node, pods running old config, what expires, who may do what, what's used, reserved and wasted (with requests suggested from a day of Prometheus history). | ![Network Lab](docs/images/netlab.png) **Network:** one page with tabs: *Health* (is the network well, from what the cluster says itself, with tests from this computer or from a pod, and a look at packets), *Ways in* (ingresses, routes and gateways), *Load balancer addresses* (MetalLB) and *Can A reach B*. A tab shows only when its source is found. |
 
 ![Shell](docs/images/shell.png)

@@ -66,6 +66,23 @@ pub(super) const OWN: &[(&str, &str, &str, View)] = &[
     ("dex", "Dex", "pods that run Dex", View::Dex),
 ];
 
+/// Switches that are a tab of another superpower's page: (the tab's id, the superpower whose page it is). Settings
+/// shows them indented under it, and what each is set to still holds for its tab alone.
+pub(super) const TAB_OF: &[(&str, &str)] = &[("needs", "incident")];
+
+/// The order of these superpowers with each tab right under the superpower it belongs to (the rest as they were).
+pub(super) fn tabs_under(ids: &[&str]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..ids.len()).filter(|i| !TAB_OF.iter().any(|t| t.0 == ids[*i])).collect();
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(t) = TAB_OF.iter().find(|t| t.0 == *id) {
+            // After its page, and after the tabs already put there.
+            let at = order.iter().rposition(|j| ids[*j] == t.1 || TAB_OF.iter().any(|x| x.0 == ids[*j] && x.1 == t.1)).map(|p| p + 1).unwrap_or(order.len());
+            order.insert(at, i);
+        }
+    }
+    order
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Choice {
     Auto,
@@ -173,11 +190,9 @@ impl KubedogApp {
         let mut v: Vec<(View, &'static str)> = vec![];
         for o in OWN.iter().filter(|o| self.power_shown(o.0)) {
             v.push((o.3, o.1));
-            // The Ai Agent belongs to the Incident Room: no switch of its own.
-            if o.3 == View::Incident {
-                v.push((View::Agent, "Ai Agent"));
-            }
         }
+        // Needs a look, the Incident Room and the Ai Agent are tabs of one entry (roomtabs.rs).
+        self.room_merge(&mut v);
         v.extend(OPS.iter().enumerate().filter(|(_, o)| self.power_shown(o.id)).map(|(i, o)| (View::Op(i as u8), o.label)));
         network::merge_pages(v)
     }
@@ -407,6 +422,7 @@ impl KubedogApp {
         });
         ui.add_space(8.0);
         let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" }))).collect());
+        let list: Vec<(&str, &str, String)> = tabs_under(&list.iter().map(|l| l.0).collect::<Vec<_>>()).into_iter().map(|i| list[i].clone()).collect();
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (j, (id, label, finds)) in list.iter().enumerate() {
@@ -414,7 +430,7 @@ impl KubedogApp {
                 if *id == network::SWITCHES[0] {
                     self.settings_merged(ui, network::NAME, &network::SWITCHES, j > 0);
                 }
-                let indent = if network::SWITCHES.contains(id) { u(18.0) } else { 0.0 };
+                let indent = if network::SWITCHES.contains(id) || TAB_OF.iter().any(|t| t.0 == *id) { u(18.0) } else { 0.0 };
                 let label = network::switch_label(id).unwrap_or(label);
                 let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(40.0)), Sense::hover());
                 if j > 0 {
@@ -539,5 +555,29 @@ mod tests {
         assert_eq!(power_of(View::Helm), None);
         assert_eq!(view_from_name("op:nothing"), None);
         assert_eq!(raw_args("c", "/apis/x?limit=1")[..4].join(" "), "--context c get --raw");
+    }
+
+    #[test]
+    fn a_tab_is_listed_under_its_superpower_and_keeps_its_own_switch() {
+        let ids: Vec<&str> = OWN.iter().map(|o| o.0).chain(OPS.iter().map(|o| o.id)).collect();
+        let order = tabs_under(&ids);
+        let named: Vec<&str> = order.iter().map(|i| ids[*i]).collect();
+        // Every one is listed once, Needs a look right under the Incident Room, the rest as they were.
+        assert_eq!(named.len(), ids.len());
+        assert_eq!(named.iter().collect::<HashSet<_>>().len(), ids.len());
+        let p = named.iter().position(|i| *i == "incident").unwrap();
+        assert_eq!(named[p + 1], "needs");
+        let rest: Vec<&str> = named.iter().copied().filter(|i| *i != "needs").collect();
+        assert_eq!(rest, ids.iter().copied().filter(|i| *i != "needs").collect::<Vec<_>>());
+        // The ids are the ones saved choices already use: Off for one reads nothing for it, and only for it.
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        a.prefs.powers.insert("needs".into(), "off".into());
+        assert!(a.power_off("needs") && !a.power_off("incident"));
+        assert!(a.gather_looks(0).is_empty() && a.needs_kinds().is_empty());
+        a.prefs.powers.remove("needs");
+        a.prefs.powers.insert("incident".into(), "off".into());
+        assert!(!a.power_off("needs") && a.power_shown("needs") && !a.power_shown("incident"));
+        // A page that isn't a tab has no parent.
+        assert!(!TAB_OF.iter().any(|t| t.0 == "readiness"));
     }
 }

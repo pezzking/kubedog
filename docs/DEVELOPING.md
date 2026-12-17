@@ -101,7 +101,8 @@ platform-specific.
 | `src/app/ops.rs`, `argo.rs` (the deciding functions) with `argoview.rs` (drawing), `flux.rs`, `flagger.rs`, `opsec.rs`, `opinfra.rs`, `opnet.rs`, `opbackup.rs` (backups), `look.rs` (the "needs a look" card), `pg/front.rs` (Postgres list and verdicts), `releases/gitops.rs` | Operators' pages |
 | `src/app/attention.rs` | Needs a look: what each superpower hands over (`SOURCES`), the order, the page |
 | `src/app/opwhy.rs` (the rules: failure messages to why and what to do, conditions, pods behind an object; tested) with `opwhyview.rs` (the generic page and the "Needs a look" card) | Why and what to do for Kafka, Redis, MongoDB, RabbitMQ, Tekton, Policies, Crossplane, Longhorn, MetalLB, Keycloak, Flux and External Secrets |
-| `src/app/incident.rs`, `detect.rs`, `loghunt.rs`, `connect.rs`, `compare.rs` | Incident Room |
+| `src/app/incident.rs`, `detect.rs`, `loghunt.rs`, `connect.rs`, `compare.rs` | Incident Room (its own tabs) |
+| `src/app/roomtabs.rs` | The Incident Room as one page: which tabs there are (Needs a look, Ai Agent, the room's six), the one sidebar entry, the strip the three pages share (`View::Needs`, `View::Agent`, `View::Incident` stay as the tabs' pages) |
 | `src/app/picks.rs` | Several rows of a list at once |
 | `src/app/live.rs` | Lists read as they download and kept current by a watch (`kubectl get --raw`): the paths per kind, the reader of a list that is still arriving, the watches and what ends them |
 | `src/app/kept.rs` | The rows of the lists as they were last time, kept on this computer when switched on |
@@ -145,7 +146,7 @@ platform-specific.
 | `src/app/companion.rs` | The Ai-health-agent: what becomes a case, AI investigating it, and the hooks that log and report it |
 | `src/app/resize.rs` | More room for a volume claim: checking the typed size, the suggestions, kubectl's arguments |
 | `src/app/nsfind.rs` | A superpower page opened in a namespace without its things: picks the namespaces that have them, and puts the choice back on leaving |
-| `src/app/agentpage.rs` | The Ai Agent page: its heading, the row per cluster (with its name in reports), the tabs Cases and What it did |
+| `src/app/agentpage.rs` | The Ai Agent tab of the Incident Room: its heading, the row per cluster (with its name in reports), the tabs Cases and What it did |
 | `src/app/report.rs` | Reporting: what a channel is, when a case is reported, the message, the hour's limit, the keychain entries of channels, and `report_send`, the only thing that sends |
 | `src/app/channels.rs` | The shape of a message per kind of channel (Slack, Mattermost, Webhook, Email, Teams, Telegram, Discord, Signal, WhatsApp) and posting it |
 | `src/app/chanform.rs` | The Ai Agent's Channels tab: the list, the form per kind, Try, the look at the message before the first save |
@@ -227,8 +228,8 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_AIRGAPPED=on|auto|forced` shows Settings > About as air-gapped: by hand, by itself, or by the installation;
   with `auto` and channels that are on, of other kinds than Slack, Mattermost and Email, the top bar also says how many
   are paused
-- `KUBEDOG_SHOT_PAGE=needs` shows Needs a look (it waits for the probe and for the lists of the superpowers found); the Incident Room's "What is wrong now" is on `KUBEDOG_SHOT_PAGE=incident`
-- `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
+- `KUBEDOG_SHOT_PAGE=needs` shows the Incident Room's Needs a look tab (it waits for the probe and for the lists of the superpowers found)
+- `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` shows the Incident Room's own tabs (What changed ... Drift from Git; a bigger number shows the last); `KUBEDOG_SHOT_PAGE=agent` its Ai Agent tab (below). The strip on top holds every tab that isn't Off: `KUBEDOG_SHOT_PREFS='{"powers":{"needs":"off"}}'` leaves Needs a look out
 - `KUBEDOG_SHOT_PAGE=op:<id>` shows an operator's page by its id in `powers.rs` (`op:flux`, `op:flagger`, `op:argo`; with `op:argo`, `KUBEDOG_SHOT_OBJ=<app or ApplicationSet>` opens its page, and `KUBEDOG_SHOT_ARGO="group=project|destination|set,health=Degraded,sync=OutOfSync,pick=<group>,all=1"` sets how the front page is grouped, filtered and opened)
 - `KUBEDOG_SHOT_PAGE=releases` shows the Releases page
 - `KUBEDOG_SHOT_PAGE=readiness` with `KUBEDOG_SHOT_TAB=0..6` (4 is Efficiency: with a Grafana in `KUBEDOG_SHOT_PREFS` and `KUBEDOG_SHOT_GRAFANA=answers.json`, its `day` part holds made-up answers for the past day (`cpu`, `mem`, `first`); 6 is Old config; it waits for the config maps' times)

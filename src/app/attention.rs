@@ -604,21 +604,6 @@ impl KubedogApp {
             .collect()
     }
 
-    /// What isn't read, for a line under a list: "your account can't see Nodes".
-    pub(super) fn unread_words(&self, kinds: &[Kind]) -> Vec<String> {
-        let mut v: Vec<String> = vec![];
-        for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
-            for k in kinds {
-                if let Some(w) = self.missing(c, *k).filter(|w| !w.starts_with("reading")) {
-                    v.push(if self.active.len() > 1 { format!("{}: {w}", ctx_label(c)) } else { w });
-                }
-            }
-        }
-        v.sort();
-        v.dedup();
-        v
-    }
-
     /// Open what a click on an item leads to.
     pub(super) fn look_open(&mut self, o: Open) {
         match o {
@@ -649,10 +634,15 @@ impl KubedogApp {
     pub(super) fn needs_view(&mut self, ui: &mut Ui) {
         if self.power_off("needs") {
             self.header(ui, false, None, false);
+            self.room_strip(ui);
             said(ui, "Needs a look is switched off in Settings > Superpowers.", TEXT_SUBTLE());
             return;
         }
-        self.header(ui, true, Some("Needs a look".into()), true);
+        self.header(ui, true, Some("Incident Room".into()), true);
+        self.room_strip(ui);
+        if self.view != View::Needs {
+            return;
+        }
         let now = kube::now_secs();
         let stale = self.powers.needs.cache.as_ref().map(|c| c.0.elapsed() >= Duration::from_secs(3)).unwrap_or(true);
         if stale || self.screenshot.is_some() {
@@ -998,6 +988,17 @@ mod tests {
         let mine: Vec<&Look> = l.iter().filter(|l| l.power == "incident").collect();
         assert_eq!(mine.len(), w.len());
         assert!(mine.iter().all(|l| matches!(l.open, Some(Open::Why(_)))));
+        // The cause is the open case's, else the first clue of "Why is it broken": the same words the room's old
+        // "What is wrong now" card had, and what to do comes from the same clue.
+        let say = |l: &Look| format!("{}. {} -> {}", l.title, l.why, l.todo);
+        let before: Vec<String> = mine.iter().map(|l| say(l)).collect();
+        assert!(before.iter().all(|t| t.contains("Likely cause: ") || t.contains("No clear cause yet.")), "{before:?}");
+        let sel = w.iter().find(|x| x.sel.name == "web").unwrap().sel.clone();
+        a.companion.cases.push(companion::Case::for_test(1, sel.clone(), Tone::Danger, "Deployment is down", "the image can't be pulled", NOW, false));
+        let l = a.gather_looks(NOW);
+        let web = l.iter().find(|l| l.power == "incident" && l.what.ends_with("shop/web")).unwrap();
+        assert!(web.why.contains("Likely cause: the image can't be pulled."), "{}", web.why);
+        assert!(matches!(&web.open, Some(Open::Why(s)) if *s == sel));
         // Off: nothing is gathered for it.
         a.prefs.powers.insert("incident".into(), "off".into());
         assert!(a.gather_looks(NOW).iter().all(|l| l.power != "incident"));

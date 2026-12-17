@@ -390,11 +390,16 @@ impl KubedogApp {
     pub(super) fn agent_view(&mut self, ui: &mut Ui) {
         if self.power_off("incident") {
             self.header(ui, false, None, false);
+            self.room_strip(ui);
             said(ui, "The Ai Agent is part of the Incident Room, which is switched off in Settings > Superpowers: nothing is watched or sent.", TEXT_SUBTLE());
             return;
         }
         self.agent_shot();
-        self.header(ui, false, Some("Ai Agent".into()), false);
+        self.header(ui, false, Some("Incident Room".into()), false);
+        self.room_strip(ui);
+        if self.view != View::Agent {
+            return;
+        }
         let mut tab = self.agent.tab.min(TABS.len() - 1);
         ui.horizontal(|ui| tab_strip(ui, &TABS, &mut tab));
         self.agent.tab = tab;

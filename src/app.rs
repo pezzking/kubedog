@@ -52,6 +52,7 @@ mod alerts;
 mod look;
 mod opbackup;
 mod incident;
+mod roomtabs;
 mod aside;
 mod attention;
 mod detect;
@@ -9196,13 +9197,14 @@ mod tests {
         assert!(!incident::TABS.contains(&"Ai-health-agent"));
         let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
         a.prefs.powers.insert("incident".into(), "on".into());
+        // The Incident Room is one entry, with the Ai Agent a tab of it (roomtabs.rs).
         let pages: Vec<(View, &str)> = a.power_pages();
-        let i = pages.iter().position(|p| p.0 == View::Incident).unwrap();
-        assert_eq!(pages[i + 1], (View::Agent, "Ai Agent"));
-        assert_eq!(pages.iter().filter(|p| p.0 == View::Agent).count(), 1);
-        // With the Incident Room off, the page is gone too.
+        assert_eq!(pages.iter().filter(|p| roomtabs::is_room(p.0)).count(), 1);
+        assert!(a.room_tabs().contains(&roomtabs::RoomTab::Agent));
+        // With the Incident Room off, the Ai Agent and the room's tabs are gone too, and Needs a look stays.
         a.prefs.powers.insert("incident".into(), "off".into());
-        assert!(!a.power_pages().iter().any(|p| p.0 == View::Agent || p.0 == View::Incident));
+        assert!(!a.room_tabs().iter().any(|t| matches!(t, roomtabs::RoomTab::Agent | roomtabs::RoomTab::Room(_))));
+        assert_eq!(a.power_pages().iter().filter(|p| roomtabs::is_room(p.0)).collect::<Vec<_>>(), vec![&(View::Needs, "Incident Room")]);
         assert_eq!(view_from_name("Agent"), Some(View::Agent));
         // A tab number from before the seventh tab moved is drawn as the last one, without a crash.
         a.prefs.powers.insert("incident".into(), "on".into());
