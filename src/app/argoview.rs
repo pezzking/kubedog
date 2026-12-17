@@ -114,7 +114,7 @@ fn kv_link(ui: &mut Ui, label: &str, url: &str) {
 }
 
 /// A cause: its title as a pill, what it means, what Argo CD said, what to do.
-fn cause_block(ui: &mut Ui, c: &Cause) {
+pub(super) fn cause_block(ui: &mut Ui, c: &Cause) {
     ui.horizontal_wrapped(|ui| pill(ui, &c.title, tone_color(c.tone)));
     ui.add_space(2.0);
     if !c.why.is_empty() {

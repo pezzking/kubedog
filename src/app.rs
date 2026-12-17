@@ -46,6 +46,8 @@ mod opinfra;
 mod gpuwait;
 mod opnet;
 mod alerts;
+mod look;
+mod opbackup;
 mod incident;
 mod attention;
 mod detect;

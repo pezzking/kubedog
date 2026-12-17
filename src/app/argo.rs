@@ -515,7 +515,7 @@ pub(super) struct Cause {
     pub todo: String,
 }
 
-fn cause(tone: Tone, title: impl Into<String>, why: impl Into<String>, said: &str, todo: impl Into<String>) -> Cause {
+pub(super) fn cause(tone: Tone, title: impl Into<String>, why: impl Into<String>, said: &str, todo: impl Into<String>) -> Cause {
     Cause { tone, title: title.into(), why: why.into(), said: truncate(said.trim(), 280), todo: todo.into() }
 }
 

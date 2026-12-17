@@ -6,6 +6,8 @@
 
 use super::*;
 
+mod front;
+
 pub(super) const CRD_CLUSTERS: &str = "clusters.postgresql.cnpg.io";
 const CRD_BACKUPS: &str = "backups.postgresql.cnpg.io";
 const CRD_SCHEDULES: &str = "scheduledbackups.postgresql.cnpg.io";
@@ -699,15 +701,22 @@ impl KubedogApp {
             ui.horizontal_wrapped(|ui| {
                 pill(ui, &format!("{healthy} of {} healthy", all.len()), if healthy == all.len() { SUCCESS() } else { WARNING() });
                 pill(ui, &format!("{ready} of {inst} instances ready"), if ready >= inst { SUCCESS() } else { WARNING() });
-                let bare = all.iter().filter(|(_, c)| !c["status"]["lastSuccessfulBackup"].is_string()).count();
-                if bare > 0 {
-                    pill(ui, &format!("{bare} without a backup"), DANGER());
+                let verdicts: Vec<front::Restore> = all.iter().map(|(id, c)| self.pg_restore(id, c)).collect();
+                let (cant, late) = (verdicts.iter().filter(|r| r.tone == Tone::Danger).count(), verdicts.iter().filter(|r| r.tone == Tone::Warning).count());
+                if cant > 0 {
+                    pill(ui, &format!("{cant} can't be restored as it should"), DANGER());
+                }
+                if late > 0 {
+                    pill(ui, &format!("{late} with backups to look at"), WARNING());
                 }
                 if self.kubectl.cnpg.is_none() {
                     pill(ui, "kubectl cnpg isn't installed: no live state or actions", WARNING());
                 }
             });
             ui.add_space(12.0);
+            if let Some(id) = self.pg_attention(ui, &all) {
+                open = Some(id);
+            }
             let gap = 14.0;
             let avail = ui.available_width();
             let cols = ((avail + gap) / (u(400.0) + gap)).floor().max(1.0);
@@ -768,13 +777,9 @@ impl KubedogApp {
         }
         text(egui::pos2(dx + 4.0, y), &format!("{}/{} ready", st["readyInstances"].as_i64().unwrap_or(0), c["spec"]["instances"].as_i64().unwrap_or(0)), 12.5, TEXT_MUTED(), w - (dx - r.left()) - 20.0);
         text(egui::pos2(x, r.top() + u(104.0)), st["phase"].as_str().unwrap_or("-"), 12.5, tone, w - 36.0);
-        // Backup in a word.
-        let now = kube::now_secs();
-        let (bt, bc) = match st["lastSuccessfulBackup"].as_str().and_then(kube::parse_time) {
-            Some(t) if now - t > 26 * 3600 => (format!("Backup {} ago", kube::human_duration(now - t)), WARNING()),
-            Some(t) => (format!("Backup {} ago", kube::human_duration((now - t).max(0))), TEXT_SUBTLE()),
-            None => ("No backup".to_string(), DANGER()),
-        };
+        // Whether it can be restored, in a word.
+        let verdict = self.pg_restore(id, c);
+        let (bt, bc) = (verdict.short.clone(), if verdict.tone == Tone::Success { TEXT_SUBTLE() } else { tone_color(verdict.tone) });
         let dbs = self.pg_owned(id, CRD_DATABASES).len();
         let size = c["spec"]["storage"]["size"].as_str().unwrap_or("");
         let mut tail: Vec<String> = vec![];
@@ -863,6 +868,16 @@ impl KubedogApp {
                     ui.label(RichText::new(format!("The live state couldn't be read: {}", truncate(&e, 300))).size(z(12.5)).color(WARNING()));
                 });
                 ui.add_space(6.0);
+            }
+            let causes: Vec<_> = self.pg_causes(id, &c).into_iter().filter(|x| matches!(x.tone, Tone::Danger | Tone::Warning)).collect();
+            if !causes.is_empty() {
+                card(ui, |ui| {
+                    panel(ui, &format!("Needs a look ({})", causes.len()), "the worst first: why, and what to do");
+                    for x in &causes {
+                        argoview::cause_block(ui, x);
+                    }
+                });
+                ui.add_space(12.0);
             }
             self.pg_map(ui, id, &c, live.as_ref(), None, &mut act);
             ui.add_space(12.0);
@@ -1163,6 +1178,7 @@ impl KubedogApp {
         b.sort_by_key(|x| x["metadata"]["creationTimestamp"].as_str().unwrap_or("").to_string());
         let sched = self.pg_owned(id, CRD_SCHEDULES);
         panel(ui, "Backups", "");
+        argoview::cause_block(ui, &self.pg_restore(id, c).cause);
         let now = kube::now_secs();
         let first = c["status"]["firstRecoverabilityPoint"].as_str().and_then(kube::parse_time);
         match first {
