@@ -82,6 +82,7 @@ pub(super) fn power_of(v: View) -> Option<&'static str> {
     match v {
         View::Op(i) => OPS.get(i as usize).map(|o| o.id),
         View::Agent => Some("incident"),
+        View::NetReach => Some("netlab"),
         v => OWN.iter().find(|o| o.3 == v).map(|o| o.0),
     }
 }
@@ -178,7 +179,7 @@ impl KubedogApp {
             }
         }
         v.extend(OPS.iter().enumerate().filter(|(_, o)| self.power_shown(o.id)).map(|(i, o)| (View::Op(i as u8), o.label)));
-        v
+        network::merge_pages(v)
     }
 
     /// Once per cluster (and again when asked): is there at least one of each operator's kinds?
@@ -405,10 +406,16 @@ impl KubedogApp {
             }
         });
         ui.add_space(8.0);
-        let list: Vec<(&str, &str, String)> = OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" }))).collect();
+        let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" }))).collect());
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (j, (id, label, finds)) in list.iter().enumerate() {
+                // Superpowers that are tabs of one page: its name, and the switches of the tabs indented under it.
+                if *id == network::SWITCHES[0] {
+                    self.settings_merged(ui, network::NAME, &network::SWITCHES, j > 0);
+                }
+                let indent = if network::SWITCHES.contains(id) { u(18.0) } else { 0.0 };
+                let label = network::switch_label(id).unwrap_or(label);
                 let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(40.0)), Sense::hover());
                 if j > 0 {
                     ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, BORDER_SUBTLE()));
@@ -416,8 +423,8 @@ impl KubedogApp {
                 let found = self.power_found(id);
                 let choice = self.power_choice(id);
                 let shown = self.power_shown(id);
-                ui.painter().circle_filled(egui::pos2(r.left() + u(6.0), r.center().y), u(4.5), if shown { SUCCESS() } else { BORDER_DEFAULT() });
-                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(20.0), r.center().y), label, 14.0, if choice == Choice::Off { TEXT_SUBTLE() } else { TEXT_DEFAULT() }, u(220.0));
+                ui.painter().circle_filled(egui::pos2(r.left() + indent + u(6.0), r.center().y), u(4.5), if shown { SUCCESS() } else { BORDER_DEFAULT() });
+                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + indent + u(20.0), r.center().y), label, 14.0, if choice == Choice::Off { TEXT_SUBTLE() } else { TEXT_DEFAULT() }, u(220.0) - indent);
                 let words = if *finds == "always there" {
                     String::new()
                 } else if found {
@@ -490,6 +497,21 @@ impl KubedogApp {
         if again {
             self.probe_powers(true);
         }
+    }
+}
+
+impl KubedogApp {
+    /// The row of a merged superpower in Settings > Superpowers: its name, with nothing to switch (each tab's
+    /// switch is its own row under it).
+    fn settings_merged(&self, ui: &mut Ui, name: &str, ids: &[&str], line: bool) {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(34.0)), Sense::hover());
+        if line {
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, BORDER_SUBTLE()));
+        }
+        let shown = ids.iter().any(|id| self.power_shown(id));
+        ui.painter().circle_filled(egui::pos2(r.left() + u(6.0), r.center().y), u(4.5), if shown { SUCCESS() } else { BORDER_DEFAULT() });
+        pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(20.0), r.center().y), name, 14.0, TEXT_DEFAULT(), u(220.0));
+        pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), "one page in the sidebar; each tab below has its own switch", 12.0, TEXT_PLACEHOLDER(), (r.width() - u(260.0)).max(10.0));
     }
 }
 

@@ -128,7 +128,8 @@ platform-specific.
 | `src/app/rowmenu.rs` | The right-click menu on list rows |
 | `src/app/why.rs` | The panel below a red state in a list: the verdict, the likeliest causes and the last lines of the run that crashed |
 | `src/app/side.rs` | The order of the sidebar, and Settings > Sidebar |
-| `src/app/netlab.rs`, `nettest.rs`, `netpath.rs` | Network Lab: the page with the overview, tests from this computer, the path as it should be |
+| `src/app/network.rs` | Network: the one sidebar entry and the tabs at the top (Health = the Network Lab, Ways in = Gateways, Load balancer addresses = MetalLB, Can A reach B); `View::NetLab`, `View::NetReach` and the two operator pages stay as they are and map to their tab (`tab_of`); the Settings rows under it |
+| `src/app/netlab.rs`, `nettest.rs`, `netpath.rs` | Network Lab (the Health tab): the page with the overview, tests from this computer, the path as it should be |
 | `src/app/nettry.rs` | Network Lab: tests from inside a pod, the matrix, the list of what was run |
 | `src/app/ovntrace.rs` | Network Lab: the path as OVN computes it |
 | `src/app/packets.rs` | Network Lab: the packet decoder, capture files, what went wrong in them, capturing (see `THIRD-PARTY.md`) |
@@ -214,7 +215,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   the logs of those pods side by side, merged, the first one full size, made-up shell screens (with `KUBEDOG_SHOT_FOCUS=1`
   the second has the keyboard; no shell is started), or the question on leaving them
 - `KUBEDOG_SHOT_PAGE=shell` with `KUBEDOG_SHOT_SHELL=1` shows a made-up screen; no shell is started in a screenshot; `KUBEDOG_SHOT_WSL=Ubuntu,Debian` makes up WSL Linuxes
-- `KUBEDOG_SHOT_PAGE=netlab` with `KUBEDOG_SHOT_TAB=0..`, and `KUBEDOG_SHOT_NETTEST=results.json` (made-up results, nothing is tested), `KUBEDOG_SHOT_NETTRY=results.json` (made-up tests from pods), `KUBEDOG_SHOT_TRACE=answer.txt`, `KUBEDOG_SHOT_PCAP=file.pcap`
+- `KUBEDOG_SHOT_PAGE=netlab` (the Health tab) with `KUBEDOG_SHOT_TAB=0..3` (overview, from this computer, from a pod, packets); `KUBEDOG_SHOT_PAGE=netreach` is the Can A reach B tab (`KUBEDOG_SHOT_OBJ="shop/web>shop/api>8080"`), `op:gateways` the Ways in tab, `op:metallb` the Load balancer addresses tab; and `KUBEDOG_SHOT_NETTEST=results.json` (made-up results, nothing is tested), `KUBEDOG_SHOT_NETTRY=results.json` (made-up tests from pods), `KUBEDOG_SHOT_TRACE=answer.txt`, `KUBEDOG_SHOT_PCAP=file.pcap`
 - `KUBEDOG_SHOT_PAGE=hive`, with `KUBEDOG_SHOT_RIGHTS=1` to ask what the account may do
 - `KUBEDOG_SHOT_PAGE=detail` with `KUBEDOG_SHOT_TAB=containers|environment|network|scheduling|storage|files|whatif`; commands in a
   container only run with `KUBEDOG_SHOT_EXEC=1` (`KUBEDOG_SHOT_FILES=container`, `_PATH`, `_FILE`, `_DF=container`)

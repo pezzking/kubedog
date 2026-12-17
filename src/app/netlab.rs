@@ -50,7 +50,8 @@ pub(super) const DECIDERS: &[(&str, &str, &str)] = &[
 /// What isn't known only because it's on its way.
 pub(super) const READING: &str = "it's still being read";
 
-const TABS: [&str; 5] = ["Overview", "From this computer", "Can A reach B", "From a pod", "Packets"];
+/// The tabs of the Health page. Can A reach B is a tab of the Network page of its own (`View::NetReach`).
+const TABS: [&str; 4] = ["Overview", "From this computer", "From a pod", "Packets"];
 
 #[derive(Default)]
 pub(super) struct NetLab {
@@ -265,7 +266,7 @@ impl KubedogApp {
     }
 
     pub(super) fn refresh_netlab(&mut self, force: bool) {
-        if self.view != View::NetLab || self.power_off("netlab") || self.demo {
+        if !matches!(self.view, View::NetLab | View::NetReach) || self.power_off("netlab") || self.demo {
             return;
         }
         self.sync_crds();
@@ -280,7 +281,10 @@ impl KubedogApp {
     }
 
     pub(super) fn netlab_kinds(&self) -> Vec<Kind> {
-        if self.netlab.tab < 2 {
+        if self.power_off("netlab") {
+            return vec![];
+        }
+        if self.view == View::NetLab && self.netlab.tab < 2 {
             return vec![Kind::Pods, Kind::Nodes, Kind::DaemonSets, Kind::Deployments, Kind::Services, Kind::EndpointSlices, Kind::Ingresses, Kind::NetworkPolicies, Kind::Namespaces];
         }
         Self::path_kinds()
@@ -290,8 +294,8 @@ impl KubedogApp {
     pub(super) fn netlab_sub(&self) -> Option<String> {
         match self.netlab.tab {
             1 => self.netlab.open,
-            3 => self.netlab.tries.open,
-            4 => self.packets_sub(),
+            2 => self.netlab.tries.open,
+            3 => self.packets_sub(),
             _ => None,
         }
         .map(|i| format!("test {i}"))
@@ -441,7 +445,7 @@ impl KubedogApp {
 
     pub(super) fn netlab_loading(&self) -> bool {
         let wait = |c: &String| self.netlab_kinds().into_iter().any(|k| self.missing(c, k).map(|w| w.starts_with("reading")).unwrap_or(false)) || [CHECKS, OPERATORS, NETS].iter().any(|k| self.kind_known(c, k).err().as_deref() == Some(READING));
-        self.view == View::NetLab && !self.demo && !self.power_off("netlab") && self.active.iter().any(wait)
+        matches!(self.view, View::NetLab | View::NetReach) && !self.demo && !self.power_off("netlab") && self.active.iter().any(wait)
     }
 
     fn net_over_kept(&mut self, ctx: &str) -> Over {
@@ -474,7 +478,8 @@ impl KubedogApp {
                 }
             }
         }
-        self.header(ui, true, Some("Network Lab".into()), true);
+        self.header(ui, true, Some("Network".into()), true);
+        self.net_strip(ui);
         let mut tab = self.netlab.tab;
         ui.horizontal(|ui| tab_strip(ui, &TABS, &mut tab));
         if tab != self.netlab.tab {
@@ -483,7 +488,7 @@ impl KubedogApp {
         }
         ui.add_space(8.0);
         // What packets say stays here: none of it is noted for AI.
-        if tab == 4 {
+        if tab == 3 {
             aipage::begin(false);
         }
         let mut go = None;
@@ -491,8 +496,7 @@ impl KubedogApp {
             go = match tab {
                 0 => self.net_overview(ui),
                 1 => self.net_computer(ui),
-                2 => self.connection(ui),
-                3 => self.net_from_pod(ui),
+                2 => self.net_from_pod(ui),
                 _ => self.net_packets(ui),
             };
             ui.add_space(20.0);

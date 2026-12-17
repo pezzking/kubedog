@@ -248,7 +248,12 @@ impl KubedogApp {
                 return;
             }
         }
-        self.header(ui, true, Some(op.label.to_string()), true);
+        // Gateways and MetalLB are tabs of the Network page.
+        let net = network::member(self.view);
+        self.header(ui, true, Some(if net { network::NAME.to_string() } else { op.label.to_string() }), true);
+        if net {
+            self.net_strip(ui);
+        }
         let mut go: Option<Go> = None;
         self.page_scroll().id_salt(("op", i)).show(ui, |ui| {
             ui.add_space(6.0);

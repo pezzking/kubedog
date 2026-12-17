@@ -79,6 +79,7 @@ mod chanform;
 mod proxmox;
 mod nettest;
 mod netlab;
+mod network;
 mod nettry;
 mod ovntrace;
 mod packets;
@@ -197,6 +198,8 @@ enum View {
     Aqua,
     /// Testing the network.
     NetLab,
+    /// Can A reach B: a tab of the Network page (part of the Network Lab's switch).
+    NetReach,
     /// Full-size shells.
     Shells,
     /// An operator's page (index into `powers::OPS`).
@@ -1420,6 +1423,7 @@ impl KubedogApp {
             View::Proxmox => vec![Kind::Pods, Kind::Nodes],
             View::Aqua => if self.power_off("aqua") { vec![] } else { vec![Kind::Pods] },
             View::NetLab => self.netlab_kinds(),
+            View::NetReach => if self.power_off("netlab") { vec![] } else { Self::path_kinds() },
             View::Shells => vec![Kind::Deployments],
             View::Op(i) => powers::OPS.get(i as usize).map(|o| self.op_kinds(o)).unwrap_or_default(),
             View::Needs => self.needs_kinds(),
@@ -2920,6 +2924,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::Proxmox,
         View::Aqua,
         View::NetLab,
+        View::NetReach,
         View::Shells,
         View::Needs,
         View::Incident,
@@ -8192,6 +8197,7 @@ impl KubedogApp {
                         "proxmox" => View::Proxmox,
                         "aqua" | "aquaimage" => View::Aqua,
                         "netlab" => View::NetLab,
+                        "netreach" => View::NetReach,
                         "shell" => View::Shells,
                         "node" => View::Resource(Kind::Nodes),
                         _ => View::Resource(Kind::Pods),
@@ -8751,7 +8757,7 @@ impl eframe::App for KubedogApp {
         self.picks_bar(ui);
         // With the AI's panel open, what the page shows is written down for it.
         // (Only of the pages that are told that way.)
-        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::Releases | View::Autoscaling));
+        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::NetReach | View::Releases | View::Autoscaling));
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_DEFAULT()))
             .show(ui, |ui| {
@@ -8793,6 +8799,7 @@ impl eframe::App for KubedogApp {
                             View::Proxmox => self.proxmox_view(ui),
                             View::Aqua => self.aqua_view(ui),
                             View::NetLab => self.netlab_view(ui),
+                            View::NetReach => self.net_reach_view(ui),
                             View::Shells => self.shells_view(ui),
                             View::Op(i) => self.op_view(ui, i),
                             View::Needs => self.needs_view(ui),

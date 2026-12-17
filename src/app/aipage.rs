@@ -155,6 +155,7 @@ impl KubedogApp {
             View::Proxmox => "Proxmox".into(),
             View::Aqua => "Aqua Security".into(),
             View::NetLab => "Network Lab".into(),
+            View::NetReach => "Network, can A reach B".into(),
             View::Shells => "Shell".into(),
             View::Op(i) => powers::OPS.get(i as usize).map(|o| o.label.to_string()).unwrap_or_default(),
             View::Needs => "Needs a look".into(),
@@ -203,6 +204,7 @@ impl KubedogApp {
             View::Proxmox => "these nodes".into(),
             View::Aqua => "these images".into(),
             View::NetLab => "this network".into(),
+            View::NetReach => "this connection".into(),
             View::Shells => if self.active.len() > 1 { "these clusters".into() } else { "this cluster".into() },
             View::Op(i) => powers::OPS.get(i as usize).map(|o| o.label.to_string()).unwrap_or_default(),
             View::Incident => match (self.incident.tab, &self.incident.sel) {
@@ -368,7 +370,7 @@ impl KubedogApp {
                     f.add(Class::State, format!("{}: {}: {}. {}", attention::label_of(l.power), l.what, l.title, l.why), go);
                 }
             }
-            View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::Releases | View::Autoscaling => {
+            View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::NetReach | View::Releases | View::Autoscaling => {
                 if self.view == View::Incident && self.incident.tab == 0 {
                     for m in self.moments(6 * 3600).into_iter().take(50) {
                         f.add(Class::State, format!("{}: {} ({})", ops::ago(kube::now_secs(), Some(m.at)), m.title, m.detail), m.go);

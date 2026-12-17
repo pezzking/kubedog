@@ -19,6 +19,10 @@ impl KubedogApp {
             return self.crd_index(k).map(View::Custom);
         }
         let v = view_from_name(key)?;
+        // A page that is now a tab of the Network: there while its tab is.
+        if let Some(t) = network::tab_of(v) {
+            return self.power_shown(t.power()).then_some(v);
+        }
         let power = matches!(v, View::Op(_)) || powers::OWN.iter().any(|o| o.3 == v);
         (!power || self.power_pages().iter().any(|p| p.0 == v)).then_some(v)
     }

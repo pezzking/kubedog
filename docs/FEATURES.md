@@ -287,11 +287,18 @@ The short version is in the [README](../README.md). This is the whole list.
   - *Errors in logs:* several apps at once, the same errors put together, new ones marked.
   - *Can A reach B:* from services, endpoints and network policies, with the rule that decides.
   - *Compare clusters* (or a saved snapshot; values are in it as fingerprints only) and *Drift from Git*.
-- **Network Lab:** is the network well, from what the cluster says itself (what makes the network, OpenShift's
+- **Network:** one entry in the sidebar, one page, with tabs at the top: **Health** (the Network Lab, below), **Ways in**
+  (the Gateways page: ingresses, routes, Gateway API, Istio, Traefik, APISIX; shown when found), **Load balancer addresses**
+  (MetalLB; shown when found) and **Can A reach B** (the same page as in the Incident Room). A tab whose source isn't found,
+  or whose switch is Off, isn't shown; with none left there is no entry. In Settings > Superpowers the three switches
+  keep their old names and choices (Network Lab, Gateways, MetalLB), indented under Network; the Network Lab's own switch
+  covers its two tabs, Health and Can A reach B. Needs a look, search (⌘K, also by the old names) and saved pages open the
+  right tab.
+  **Health** (was the Network Lab): is the network well, from what the cluster says itself (what makes the network, OpenShift's
   own connection checks, services with nothing behind them, address pools, and from Grafana full connection
   tables and dropped packets), and **tests from this computer**: a typed address, or every route, ingress and
   load balancer at once, step by step (name, connection, TLS, answer) with where it stops. Only by a click;
-  certificates are always checked, redirects are shown and not followed. **Can A reach B** (also in the Incident
+  certificates are always checked, redirects are shown and not followed. **Can A reach B** (its own tab of the Network, and also in the Incident
   Room): the path as it should be, from outside or a pod through routes, service and endpoints to the pod, or out
   of the cluster, with network policies, admin and baseline policies, egress firewalls and IPs, networks of their
   own, and traffic-policy traps; every step says yes, no, maybe or not known. **From a pod:** one or many pods to
@@ -301,7 +308,7 @@ The short version is in the [README](../README.md). This is the whole list.
   OVN itself, not yet in a cluster.) **Packets:** opens pcap and pcapng files and says what went wrong in them, from
   headers only: names not found, refused and unanswered connections, resets, packets sent again, TLS alerts,
   packets that are too big; each conversation as a picture of arrows. None of it goes to AI. **Helpers** (off for every
-  cluster until switched on in Settings > Superpowers > Network Lab, then behind the lock and a confirmation): a short
+  cluster until switched on in Settings > Superpowers > Network > Health (Network Lab), then behind the lock and a confirmation): a short
   capture at a pod or node, and tests beside an app that has no tools, from a namespace or from a node. A helper has
   Kubedog's label only, no token, ends by itself and is removed. (Tried in a kind cluster, not on OpenShift.)
 - **Shell:** full-size terminals, each set up for one cluster: kubectl, helm, argocd (`acd` uses your cluster rights
@@ -651,7 +658,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Dex, Aqua Security. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
+  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Dex, Aqua Security. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
   Pod Hive, Releases and Autoscaling are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
