@@ -63,7 +63,27 @@ pub(super) struct Room {
     pub hunt: loghunt::Hunt,
     pub conn: connect::Conn,
     pub cmp: compare::Cmp,
+    /// "What is wrong now": what was gathered and when, every row shown, the card folded.
+    wrong: Option<(Instant, Vec<Wrong>)>,
+    wrong_all: bool,
+    wrong_fold: bool,
 }
+
+/// Something that is red or amber now, with its likely cause when one is known.
+#[derive(Clone)]
+pub(super) struct Wrong {
+    pub sel: Selected,
+    pub tone: Tone,
+    pub head: String,
+    /// The likely cause; empty when it is not known (or was not looked for).
+    pub cause: String,
+    /// Whether its cause was looked for (only the first few are, the page is read often).
+    pub looked: bool,
+    pub todo: String,
+}
+
+/// How many are looked into for their cause at once.
+const LOOK_INTO: usize = 12;
 
 /// What matters in an object, as short texts. Never a secret's value.
 pub(super) fn digest(kind: Kind, o: &Value) -> Digest {
@@ -389,6 +409,15 @@ impl KubedogApp {
                 self.navigate(View::Agent, None);
             }
         }
+        // Before the tabs: what is wrong now (not while one thing is being looked into).
+        if self.incident.sel.is_none() {
+            if let Some(sel) = self.wrong_panel(ui) {
+                self.incident.sel = Some(sel);
+                self.incident.tab = 1;
+                self.refresh_current(false);
+            }
+            ui.add_space(6.0);
+        }
         let mut tab = self.incident.tab;
         ui.horizontal(|ui| tab_strip(ui, &TABS, &mut tab));
         if tab != self.incident.tab {
@@ -417,6 +446,87 @@ impl KubedogApp {
         if let Some(g) = go {
             self.go_to(g);
         }
+    }
+
+    /// What is wrong now: nodes, workloads and claims that are red or amber, the worst first, each with its likely
+    /// cause (what the open case says, else the detective's first clue that speaks for a cause) and what to do.
+    /// Reads nothing: it goes by the lists the room already has.
+    pub(super) fn wrong_now(&self) -> Vec<Wrong> {
+        let mut v: Vec<(Selected, Tone, String)> = vec![];
+        for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
+            v.extend(self.problems(c).into_iter().filter(|p| self.ns_ok(&p.0.ns)));
+        }
+        let rank = |t: Tone| if t == Tone::Danger { 0 } else { 1 };
+        v.sort_by(|a, b| rank(a.1).cmp(&rank(b.1)).then(a.0.ctx.cmp(&b.0.ctx)).then(a.0.ns.cmp(&b.0.ns)).then(a.0.name.cmp(&b.0.name)));
+        v.into_iter()
+            .enumerate()
+            .map(|(i, (sel, tone, head))| {
+                if i >= LOOK_INTO {
+                    return Wrong { sel, tone, head, cause: String::new(), looked: false, todo: "Open it: Why is it broken looks for the cause.".into() };
+                }
+                let said = self.companion.cases.iter().find(|c| c.gone.is_none() && c.sel == sel && !c.cause.is_empty() && c.cause != companion::NO_CAUSE).map(|c| c.cause.clone());
+                let clues = self.investigate(&sel);
+                let top = clues.iter().find(|c| c.weight >= 60);
+                let cause = said.or_else(|| top.map(|c| c.title.clone())).unwrap_or_default();
+                let todo = top.map(|c| c.next.clone()).filter(|n| !n.is_empty()).or_else(|| clues.first().map(|c| c.next.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| "Open it: Why is it broken shows its pods, events and what changed.".into());
+                Wrong { sel, tone, head, cause, looked: true, todo }
+            })
+            .collect()
+    }
+
+    /// The card on top of the Incident Room: what is wrong now, before the tabs. Returns the one clicked.
+    fn wrong_panel(&mut self, ui: &mut Ui) -> Option<Selected> {
+        let stale = self.incident.wrong.as_ref().map(|w| w.0.elapsed() >= Duration::from_secs(3)).unwrap_or(true);
+        if stale || self.screenshot.is_some() {
+            let v = self.wrong_now();
+            self.incident.wrong = Some((Instant::now(), v));
+        }
+        let list: Vec<Wrong> = self.incident.wrong.as_ref().map(|w| w.1.clone()).unwrap_or_default();
+        let unread = self.unread_words(&[Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims]);
+        let (mut pick, mut fold, mut all) = (None, None, None);
+        let (fold_now, all_now) = (self.incident.wrong_fold, self.incident.wrong_all);
+        let limit = if all_now { 50 } else { 3 };
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (t, c) = if list.is_empty() { ("What is wrong now".to_string(), TEXT_DEFAULT()) } else { (format!("What is wrong now ({})", list.len()), if list.iter().any(|w| w.tone == Tone::Danger) { DANGER() } else { WARNING() }) };
+                ui.label(RichText::new(t).size(z(14.0)).strong().color(c));
+                let (txt, hint) = if list.is_empty() { ("nothing is red or amber in nodes, workloads or claims", "") } else { ("the worst first, with the likely cause and what to do", "") };
+                ui.label(RichText::new(txt).size(z(12.0)).color(TEXT_SUBTLE())).on_hover_text(hint);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !list.is_empty() && ui.add(egui::Button::new(RichText::new(if fold_now { "Show" } else { "Hide" }).size(z(12.5)).color(PRIMARY_TEXT())).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        fold = Some(!fold_now);
+                    }
+                });
+            });
+            if !fold_now {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for w in list.iter().take(limit) {
+                    let what = format!("{} {}", w.sel.kind.singular(), if w.sel.ns.is_empty() { w.sel.name.clone() } else { format!("{}/{}", w.sel.ns, w.sel.name) });
+                    let right = if self.active.len() > 1 { ctx_label(&w.sel.ctx) } else { String::new() };
+                    let mid = if w.cause.is_empty() { format!("{}. {}", w.head, if w.looked { "No clear cause yet." } else { "Cause not looked for yet." }) } else { format!("{}. Likely cause: {}.", w.head, w.cause) };
+                    if attention::row3(ui, w.tone, &what, &right, &mid, &w.todo, format!("{what}\n{mid}\nWhat to do: {}", w.todo)).clicked() {
+                        pick = Some(w.sel.clone());
+                    }
+                }
+                if list.len() > limit {
+                    if button(ui, &format!("Show all {}", list.len()), false, false) {
+                        all = Some(true);
+                    }
+                } else if all_now && list.len() > 3 && button(ui, "Show fewer", false, false) {
+                    all = Some(false);
+                }
+            }
+            if !unread.is_empty() {
+                ui.label(RichText::new(format!("Not looked at: {}", unread.join("; "))).size(z(12.0)).color(WARNING()));
+            }
+        });
+        if let Some(f) = fold {
+            self.incident.wrong_fold = f;
+        }
+        if let Some(a) = all {
+            self.incident.wrong_all = a;
+        }
+        pick
     }
 
     fn timeline(&mut self, ui: &mut Ui) -> Option<Go> {

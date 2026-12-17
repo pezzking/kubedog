@@ -59,6 +59,11 @@ Everything it does is in [docs/FEATURES.md](docs/FEATURES.md).
 Pages that answer a question instead of listing objects. They have their own section in the sidebar, and each can
 be set to Auto, On or Off in Settings; Off reads nothing for it.
 
+**Needs a look** is the first of them: one list, worst first, of what needs a person across every superpower found in your
+clusters (an Argo CD app that is degraded, a certificate that expired, a backup that failed, a Postgres cluster that isn't
+healthy, a model server that is broken, a node that is down), each with why in plain words and what to do; a click opens it
+where it is looked after. The Incident Room opens on the same kind of list for what is red now, with the likely cause.
+
 | | |
 |---|---|
 | ![Incident Room](docs/images/incident.png) **Incident Room:** what changed, why it's broken, errors in logs, can A reach B, comparing clusters and drift from Git; its Ai Agent watches and reports. | ![Pod Hive](docs/images/hive.png) **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit, with what's close to the edge and what asks for far more than it uses. |

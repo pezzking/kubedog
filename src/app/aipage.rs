@@ -154,6 +154,7 @@ impl KubedogApp {
             View::NetLab => "Network Lab".into(),
             View::Shells => "Shell".into(),
             View::Op(i) => powers::OPS.get(i as usize).map(|o| o.label.to_string()).unwrap_or_default(),
+            View::Needs => "Needs a look".into(),
             View::Incident => format!("Incident Room, {}", incident::TABS[self.incident.tab.min(incident::TABS.len() - 1)]),
             View::Agent => format!("Ai Agent, {}", agentpage::TABS[self.agent.tab.min(agentpage::TABS.len() - 1)]),
             View::Readiness => "Readiness".into(),
@@ -192,6 +193,7 @@ impl KubedogApp {
             View::Pulsar => if self.pu_sel.is_some() { "this Pulsar".into() } else { "Pulsar".into() },
             View::Silo => if self.silo_sel.is_some() { "this S3 storage".into() } else { "S3 storage".into() },
             View::Vllm => if self.vllm_sel.is_some() { "this model server".into() } else { "model servers".into() },
+            View::Needs => "these things that need a look".into(),
             View::Hive => "these pods".into(),
             View::Observatory => "these nodes".into(),
             View::Proxmox => "these nodes".into(),
@@ -331,6 +333,16 @@ impl KubedogApp {
             View::Observatory | View::Proxmox => {
                 // (The figures from Grafana and Proxmox stay out: they may be about more than these clusters.)
                 self.list_facts(&mut f, Kind::Nodes, 60);
+            }
+            // What the page lists, in Kubedog's own words (never what an operator wrote in a message).
+            View::Needs => {
+                for l in self.gather_looks(kube::now_secs()).into_iter().filter(|l| shown.contains(&l.ctx)).take(40) {
+                    let go = match &l.open {
+                        Some(attention::Open::Go(g)) => Some(g.clone()),
+                        _ => None,
+                    };
+                    f.add(Class::State, format!("{}: {}: {}. {}", attention::label_of(l.power), l.what, l.title, l.why), go);
+                }
             }
             View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::Releases | View::Autoscaling => {
                 if self.view == View::Incident && self.incident.tab == 0 {

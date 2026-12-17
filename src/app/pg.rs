@@ -519,6 +519,26 @@ impl KubedogApp {
         lists && live
     }
 
+    /// For Needs a look: per cluster its worst health check that is Danger or Warning, when it needs a person.
+    /// (Clusters that are hibernated on purpose are left out, as are checks that are advice more than trouble.)
+    pub(super) fn pg_trouble(&self) -> Vec<(PgId, Check)> {
+        const QUIET: &[&str] = &["No standby", "Instances share a node", "Restart pending", "Idle replication slot", "No backup schedule"];
+        let mut out = vec![];
+        for ctx in self.active.iter().filter(|c| self.ctx_shown(c)) {
+            for o in self.pg_list(ctx, CRD_CLUSTERS) {
+                let id = PgId { ctx: ctx.clone(), ns: o["metadata"]["namespace"].as_str().unwrap_or("").into(), name: o["metadata"]["name"].as_str().unwrap_or("").into() };
+                if !self.ns_ok(&id.ns) || cluster_tone(o) == Tone::Muted {
+                    continue;
+                }
+                let f = self.pg_facts(&id);
+                if let Some(c) = checks(o, &f).into_iter().find(|c| matches!(c.tone, Tone::Danger | Tone::Warning) && !QUIET.contains(&c.title.as_str())) {
+                    out.push((id, c));
+                }
+            }
+        }
+        out
+    }
+
     fn pg_facts<'a>(&'a self, id: &PgId) -> Facts<'a> {
         let pods = self.pg_pods(id);
         let nodes = pods.iter().map(|p| (p["metadata"]["name"].as_str().unwrap_or("").to_string(), p["spec"]["nodeName"].as_str().unwrap_or("").to_string())).collect();
@@ -609,7 +629,7 @@ impl KubedogApp {
         self.pg_action(id, &["reload", &id.name], format!("Reloading the settings of {}", id.name), "Reload settings", format!("Have every instance of “{}” read its settings again? Nothing restarts.", id.name), "Reload", false);
     }
 
-    fn open_pg(&mut self, id: PgId) {
+    pub(super) fn open_pg(&mut self, id: PgId) {
         self.pg_sel = Some(id);
         if self.view != View::Postgres || self.selected.is_some() {
             self.navigate(View::Postgres, None);

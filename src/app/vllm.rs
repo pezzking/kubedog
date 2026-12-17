@@ -505,6 +505,21 @@ impl KubedogApp {
         out
     }
 
+    /// For Needs a look: the model servers whose verdict is a failure or a warning, as (which, tone, what is wrong,
+    /// why, what to do). Starting and idle servers are not trouble.
+    pub(super) fn vllm_trouble(&self) -> Vec<(PgId, Tone, String, String, String)> {
+        let mut out = vec![];
+        for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
+            for f in self.vllms(c).into_iter().filter(|f| self.ns_ok(&f.id.ns)) {
+                let v = self.vllm_model(&f, false).verdict;
+                if matches!(v.state.tone(), Tone::Danger | Tone::Warning) {
+                    out.push((f.id.clone(), v.state.tone(), v.headline.clone(), v.why.join(" "), v.todo.first().cloned().unwrap_or_default()));
+                }
+            }
+        }
+        out
+    }
+
     /// What the AI gets about the page: which servers there are and what Kubedog's checks say, in Kubedog's own
     /// words. The model's name as a value; no log line, no argument.
     pub(super) fn vllm_facts(&self, shown: &[String]) -> Vec<(bool, String)> {

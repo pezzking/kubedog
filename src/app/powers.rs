@@ -46,6 +46,7 @@ pub(super) const OPS: &[Op] = &[
 
 /// The other superpowers: (id, name, what finds it, page).
 pub(super) const OWN: &[(&str, &str, &str, View)] = &[
+    ("needs", "Needs a look", "always there", View::Needs),
     ("incident", "Incident Room", "always there", View::Incident),
     ("readiness", "Readiness", "always there", View::Readiness),
     ("security", "Security", "always there", View::Security),
@@ -111,11 +112,18 @@ pub(super) struct Powers {
     pub asked_at: HashMap<String, Instant>,
     /// Argo CD's page: the chips, the grouping, the rows opened by hand.
     pub argo: argoview::ArgoUi,
+    /// The Needs a look page: the filter and what was gathered.
+    pub needs: attention::NeedsUi,
     /// Ceph's used bytes over time, per cluster.
     pub ceph: HashMap<String, std::collections::VecDeque<(f64, f64)>>,
 }
 
 impl KubedogApp {
+    /// Whether the operators of this cluster were looked for (what a picture waits for).
+    pub(super) fn powers_probed(&self, ctx: &str) -> bool {
+        self.powers.seen.keys().any(|k| k.0 == ctx)
+    }
+
     pub(super) fn power_choice(&self, id: &str) -> Choice {
         match self.prefs.powers.get(id).map(|s| s.as_str()) {
             Some("on") => Choice::On,
@@ -131,7 +139,7 @@ impl KubedogApp {
     /// Whether the open clusters have it.
     pub(super) fn power_found(&self, id: &str) -> bool {
         match id {
-            "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" | "releases" | "autoscaling" => true,
+            "needs" | "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" | "releases" | "autoscaling" => true,
             "grafana" => self.has_grafana(),
             "proxmox" => self.has_proxmox(),
             "aqua" => self.has_aqua(),

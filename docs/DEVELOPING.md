@@ -92,6 +92,7 @@ platform-specific.
 | `src/app/objects.rs` | Pages of all other kinds, and the workloads summary and map |
 | `src/app/powers.rs` | Superpowers: Auto, On, Off, and finding out what's there |
 | `src/app/ops.rs`, `argo.rs` (the deciding functions) with `argoview.rs` (drawing), `flux.rs`, `flagger.rs`, `opsec.rs`, `opinfra.rs`, `opnet.rs` | Operators' pages |
+| `src/app/attention.rs` | Needs a look: what each superpower hands over (`SOURCES`), the order, the page |
 | `src/app/incident.rs`, `detect.rs`, `loghunt.rs`, `connect.rs`, `compare.rs` | Incident Room |
 | `src/app/picks.rs` | Several rows of a list at once |
 | `src/app/live.rs` | Lists read as they download and kept current by a watch (`kubectl get --raw`): the paths per kind, the reader of a list that is still arriving, the watches and what ends them |
@@ -209,6 +210,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_AIRGAPPED=on|auto|forced` shows Settings > About as air-gapped: by hand, by itself, or by the installation;
   with `auto` and channels that are on, of other kinds than Slack, Mattermost and Email, the top bar also says how many
   are paused
+- `KUBEDOG_SHOT_PAGE=needs` shows Needs a look (it waits for the probe and for the lists of the superpowers found); the Incident Room's "What is wrong now" is on `KUBEDOG_SHOT_PAGE=incident`
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` (the Incident Room has six tabs; a bigger number shows the last)
 - `KUBEDOG_SHOT_PAGE=op:<id>` shows an operator's page by its id in `powers.rs` (`op:flux`, `op:flagger`, `op:argo`; with `op:argo`, `KUBEDOG_SHOT_OBJ=<app or ApplicationSet>` opens its page, and `KUBEDOG_SHOT_ARGO="group=project|destination|set,health=Degraded,sync=OutOfSync,pick=<group>,all=1"` sets how the front page is grouped, filtered and opened)
 - `KUBEDOG_SHOT_PAGE=releases` shows the Releases page

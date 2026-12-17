@@ -130,7 +130,7 @@ impl KubedogApp {
         self.companion.cases.iter().filter(|c| !c.seen && !c.old && c.gone.is_none()).count()
     }
 
-    fn problems(&self, ctx: &str) -> Vec<(Selected, Tone, String)> {
+    pub(super) fn problems(&self, ctx: &str) -> Vec<(Selected, Tone, String)> {
         let now = kube::now_secs();
         let mut out = vec![];
         for k in [Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims] {

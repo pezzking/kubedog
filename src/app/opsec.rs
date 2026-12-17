@@ -38,7 +38,7 @@ pub(super) fn seconds(t: &str) -> Option<i64> {
 }
 
 /// How an external secret is: (tone, word, why).
-fn es_state(o: &Value, now: i64) -> (Tone, String, String) {
+pub(super) fn es_state(o: &Value, now: i64) -> (Tone, String, String) {
     let Some(c) = pod::cond(o, "Ready") else { return (Tone::Warning, "Not synced yet".into(), String::new()) };
     let msg = truncate(c["message"].as_str().unwrap_or(""), 300);
     if c["status"] != "True" {

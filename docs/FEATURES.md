@@ -242,7 +242,34 @@ The short version is in the [README](../README.md). This is the whole list.
     Health, Repository, Revision, Destination, Auto-sync, Prune and Self-heal, in a GitOps group.
   - Each object has Overview (fields, conditions, labels, spec and status), YAML and Events tabs, and
     can be deleted.
-- **Incident Room:** what broke and why, in six tabs. The cases of the Ai-health-agent are on the **Ai Agent** page
+- **Needs a look:** the first page under Superpowers, always there (it can be switched Off like the others: then it
+  reads nothing). One list, worst first (failing before waiting, then what weighs more), of what needs a person across
+  every superpower found in the open clusters: per item the superpower, the object, what is wrong, why in plain words
+  and what to do (the full text, with what the operator itself said, is in the tip). A click opens that superpower's
+  page on the object (Argo CD's page on the app, the Postgres cluster, the model server, a custom object's page, the
+  Incident Room's "Why is it broken" for a node or workload).
+  - *Where it comes from:* each superpower hands over its items through one small function built on what its own
+    page already decides (`SOURCES` in `src/app/attention.rs`; another superpower is a line and a function):
+    Incident Room (nodes, workloads and claims that are red or amber), Argo CD (the apps that need a look, with the
+    cause Argo CD's page gives), Certificates (expired, renewal overdue or failing, not ready; issuers that aren't
+    ready), External Secrets (stores that aren't ready, secrets that can't sync or are late), Postgres (a cluster's worst
+    health check; advice such as "No standby" is left out), Elasticsearch (red or yellow), vLLM (a broken, over-loaded
+    or partly placed server), Backups (a schedule whose newest Velero backup failed or only partly worked, a storage
+    location that can't be reached), Ceph (HEALTH_WARN or HEALTH_ERR, with Ceph's own words), and every other operator
+    that shows its objects by their conditions (Flux, Kafka, Flagger, Keycloak …): what is Failed or not Ready, with
+    what the operator says. Not listed: things that are new (under ten minutes), stopped on purpose (suspended,
+    hibernated), or not known yet.
+  - *What is read:* only what those superpowers already read for their pages. A superpower that is Off is not read and
+    not listed; with Auto, one that isn't found isn't either (Postgres and Elasticsearch count as found when their kind
+    is installed). Nothing changes in a cluster.
+  - *The page:* a headline ("21 to look at, 13 failing"), a tile per superpower with its count (a click lists only
+    those), the list (12 first, "Show all"), the page's filter box narrows it, and "What was looked at": per
+    superpower "n to look at", "all well", "reading…" or "not all read" with why, so an empty list isn't trusted more than it
+    should be.
+- **Incident Room:** what broke and why, in six tabs. It opens on **What is wrong now** (above the tabs, not while one
+  thing is being looked into): the nodes, workloads and claims that are red or amber, worst first, each with the likely
+  cause (the open case's, else the first clue of "Why is it broken" that speaks for a cause) and what to do; the first
+  three, "Show all", Hide; a click opens "Why is it broken" on it; "Not looked at: …" says what couldn't be read. The cases of the Ai-health-agent are on the **Ai Agent** page
   (see below); when cases are open, the room says so in one line with a link ("2 open cases: see Ai Agent").
   - *What changed:* a timeline of changes (with before and after), rollouts, warnings, restarts and who
     wrote what. Details of changes are remembered while Kubedog is open.
@@ -574,7 +601,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Aqua Security. Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
+  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Aqua Security. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
   Pod Hive, Releases and Autoscaling are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more

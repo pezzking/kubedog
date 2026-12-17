@@ -44,6 +44,7 @@ mod opinfra;
 mod gpuwait;
 mod opnet;
 mod incident;
+mod attention;
 mod detect;
 mod loghunt;
 mod connect;
@@ -188,6 +189,8 @@ enum View {
     Shells,
     /// An operator's page (index into `powers::OPS`).
     Op(u8),
+    /// What needs a look, across every superpower found.
+    Needs,
     Incident,
     /// The Ai-health-agent's page (part of the Incident Room superpower).
     Agent,
@@ -1395,6 +1398,7 @@ impl KubedogApp {
             View::NetLab => self.netlab_kinds(),
             View::Shells => vec![Kind::Deployments],
             View::Op(i) => powers::OPS.get(i as usize).map(|o| self.op_kinds(o)).unwrap_or_default(),
+            View::Needs => self.needs_kinds(),
             View::Incident => self.incident_kinds(),
             View::Agent => vec![Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims, Kind::Pods, Kind::Events],
             View::Readiness => self.ready_kinds(),
@@ -1431,6 +1435,7 @@ impl KubedogApp {
         }
         self.refresh_op(force);
         self.refresh_incident(force);
+        self.refresh_needs(force);
         self.refresh_readiness(force);
         self.refresh_pg(force);
         self.refresh_elastic(force);
@@ -2871,6 +2876,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::Aqua,
         View::NetLab,
         View::Shells,
+        View::Needs,
         View::Incident,
         View::Agent,
         View::Readiness,
@@ -8066,6 +8072,7 @@ impl KubedogApp {
                         "releases" => View::Releases,
                         "autoscaling" => View::Autoscaling,
                         "hive" => View::Hive,
+                        "needs" => View::Needs,
                         "incident" => View::Incident,
                         "agent" => View::Agent,
                         "readiness" => View::Readiness,
@@ -8346,6 +8353,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(std::env::var("KUBEDOG_SHOT_FILES").is_ok() && self.tab == Tab::Files && self.pod.files.busy() && elapsed < Duration::from_secs(25));
         // A secret's page waits for the one read of that secret.
         let data_ready = data_ready && !(page.as_deref() == Some("secret") && std::env::var("KUBEDOG_SHOT_OBJ").is_ok() && (self.selected.is_none() || self.secret_open.got.is_none()));
+        let data_ready = data_ready && !(page.as_deref() == Some("needs") && !self.needs_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("postgres") | Some("pgcluster")) && !self.pg_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("elastic") | Some("escluster")) && !self.elastic_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("pulsar") | Some("pucluster")) && !self.pulsar_ready());
@@ -8662,6 +8670,7 @@ impl eframe::App for KubedogApp {
                             View::NetLab => self.netlab_view(ui),
                             View::Shells => self.shells_view(ui),
                             View::Op(i) => self.op_view(ui, i),
+                            View::Needs => self.needs_view(ui),
                             View::Incident => self.incident_view(ui),
                             View::Agent => self.agent_view(ui),
                             View::Readiness => self.readiness_view(ui),
