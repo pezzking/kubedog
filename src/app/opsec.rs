@@ -176,14 +176,26 @@ impl KubedogApp {
     pub(super) fn certs_page(&mut self, ui: &mut Ui) -> Option<Go> {
         let mut go = None;
         let now = kube::now_secs();
+        // A certificate that isn't well: its requests, orders and challenges say why, so they are read.
+        if !self.powers.slow && self.op_items(CERTS).iter().any(|(_, o)| cert_state(o, now).0 != Tone::Success) {
+            self.powers.slow = true;
+            self.refresh_op(true);
+        }
+        let views = self.cert_views(now);
+        let by_cert: HashMap<(String, String, String), &certwhy::CertView> = views.iter().map(|v| ((v.ctx.clone(), v.ns.clone(), v.name.clone()), v)).collect();
         let mut rows: Vec<(i64, i64, Item)> = vec![];
         for (c, o) in self.op_items(CERTS) {
-            let (t, w, why) = cert_state(o, now);
+            let (t, w, mut why) = cert_state(o, now);
+            let view = by_cert.get(&(c.to_string(), ns_of(o).to_string(), name_of(o).to_string()));
+            if let Some(first) = view.and_then(|v| v.whys.first()) {
+                why = first.title.clone();
+            }
+            let used = view.and_then(|v| v.uses.as_ref()).map(|u| if u.is_empty() { "-".to_string() } else { some_names(&u.iter().map(|x| x.words()).collect::<Vec<_>>()) }).unwrap_or_else(|| "not known".into());
             let (a, b) = (pod::time_of(&o["status"]["notBefore"]).unwrap_or(0), pod::time_of(&o["status"]["notAfter"]).unwrap_or(i64::MAX));
             let names: Vec<String> = o["spec"]["dnsNames"].as_array().into_iter().flatten().map(text).collect();
             let issuer = &o["spec"]["issuerRef"];
             let left = if b == i64::MAX { "-".to_string() } else if b < now { "expired".into() } else { format!("{} days", (b - now) / 86400) };
-            rows.push((a, b, Item::new(t, vec![self.full_name(c, o), w, why, some_names(&names), text(&issuer["name"]), left, ago(now, pod::time_of(&o["status"]["renewalTime"]))]).go(self.custom_go(c, CERTS, o))));
+            rows.push((a, b, Item::new(t, vec![self.full_name(c, o), w, why, some_names(&names), used, text(&issuer["name"]), left, ago(now, pod::time_of(&o["status"]["renewalTime"]))]).tip(view.map(|v| v.whys.iter().map(|w| format!("{}\n{}\nWhat to do: {}", w.title, w.why, w.todo)).collect::<Vec<_>>().join("\n\n")).unwrap_or_default()).go(self.custom_go(c, CERTS, o))));
         }
         let all: Vec<Item> = rows.iter().map(|r| Item::new(r.2.tone, r.2.cells.clone())).collect();
         let mut f = summary(&all, "certificate");
@@ -192,6 +204,7 @@ impl KubedogApp {
         }
         face::show(ui, &f, Side::None);
         ui.add_space(10.0);
+        go = self.certs_why(ui, &views).or(go);
         self.bad_switch(ui);
         // The soonest, as bars.
         let mut soon: Vec<&(i64, i64, Item)> = rows.iter().filter(|r| r.0 > 0 && r.1 != i64::MAX && r.1 > r.0).collect();
@@ -210,7 +223,7 @@ impl KubedogApp {
                     ui.painter().rect_filled(bar, CornerRadius::same(5), BG_MUTED());
                     ui.painter().rect_filled(egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + bar.width() * share, bar.bottom())), CornerRadius::same(5), col.gamma_multiply(0.7));
                     ui.painter().vline(bar.left() + bar.width() * share, (bar.top() - 4.0)..=(bar.bottom() + 4.0), Stroke::new(1.5, TEXT_DEFAULT()));
-                    ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, &it.cells[5], FontId::proportional(z(12.0)), col);
+                    ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, &it.cells[6], FontId::proportional(z(12.0)), col);
                 }
             });
             ui.add_space(12.0);
@@ -218,7 +231,7 @@ impl KubedogApp {
         let mut items = self.op_filter(rows.into_iter().map(|r| r.2).collect());
         worst_first(&mut items);
         let none = self.op_missing(CERTS).unwrap_or("None.".into());
-        go = table(ui, &format!("Certificates ({})", items.len()), "", &[("Certificate", 0.25), ("State", 0.1), ("Why", 0.2), ("Names", 0.2), ("Issuer", 0.1), ("Left", 0.07), ("Renews", 0.08)], &items, 200, &none).or(go);
+        go = table(ui, &format!("Certificates ({})", items.len()), "", &[("Certificate", 0.21), ("State", 0.09), ("Why", 0.17), ("Names", 0.16), ("Used by", 0.15), ("Issuer", 0.08), ("Left", 0.07), ("Renews", 0.07)], &items, 200, &none).or(go);
         let mut issuers: Vec<Item> = vec![];
         for key in ["issuers.cert-manager.io", "clusterissuers.cert-manager.io"] {
             for (c, o) in self.op_items(key) {
