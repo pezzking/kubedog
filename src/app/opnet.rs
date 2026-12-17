@@ -2,7 +2,7 @@
 //! nothing) and backups (what's covered and how old).
 
 use super::face::{many, Side};
-use super::ops::{ago, ns_of, obj, summary, table, text, worst_first, Item};
+use super::ops::{ns_of, obj, summary, table, text, worst_first, Item};
 use super::pg::panel;
 use super::podxray::Go;
 use super::work::{name_of, said};
@@ -201,14 +201,13 @@ impl KubedogApp {
         let args = powers::raw_args(ctx, &path);
         self.ask(&format!("alerts|{ctx}|{ns}"), 30, force, move |k| {
             let v: Value = serde_json::from_str(&k.run(&args)?).map_err(|_| "it didn't answer with alerts".to_string())?;
-            let l: Vec<Value> = v.as_array().into_iter().flatten().take(500).map(|a| serde_json::json!({"labels": a["labels"], "at": a["startsAt"], "text": a["annotations"]["summary"].as_str().or(a["annotations"]["message"].as_str()).or(a["annotations"]["description"].as_str()).unwrap_or("")})).collect();
+            let l: Vec<Value> = v.as_array().into_iter().flatten().take(500).map(|a| serde_json::json!({"labels": a["labels"], "at": a["startsAt"], "text": a["annotations"]["summary"].as_str().or(a["annotations"]["message"].as_str()).or(a["annotations"]["description"].as_str()).unwrap_or(""), "runbook": a["annotations"]["runbook_url"]})).collect();
             Ok(Value::Array(l).to_string())
         });
     }
 
     pub(super) fn prom_page(&mut self, ui: &mut Ui) -> Option<Go> {
         let mut go = None;
-        let now = kube::now_secs();
         let managers: Vec<(String, String)> = self.op_items("alertmanagers.monitoring.coreos.com").into_iter().map(|(c, o)| (c.to_string(), ns_of(o).to_string())).collect();
         // Monitors that find nothing.
         let mut monitors: Vec<Item> = vec![];
@@ -244,13 +243,12 @@ impl KubedogApp {
             }
         }
         let all: Vec<Item> = monitors.iter().chain(&servers).map(|i| Item::new(i.tone, i.cells.clone())).collect();
-        face::show(ui, &summary(&all, "part"), Side::None);
-        ui.add_space(10.0);
         // Alerts.
         let mut read: Option<(String, String)> = None;
         for (c, ns) in &managers {
             let key = format!("alerts|{c}|{ns}");
             match self.powers.answers.get(&key) {
+                None if std::env::var("KUBEDOG_SHOT_ALERTS").is_ok() => read = Some((c.clone(), ns.clone())),
                 None => card(ui, |ui| {
                     panel(ui, "Firing alerts", "");
                     said(ui, &format!("Kubedog can ask the Alertmanager in {ns} which alerts fire, through the cluster's API with your own account. Nothing is changed by it."), TEXT_MUTED());
@@ -267,23 +265,15 @@ impl KubedogApp {
                         read = Some((c.clone(), ns.clone()));
                     }
                 }),
-                Some(Some(Ok(v))) => {
-                    let mut l: Vec<Item> = v.as_array().into_iter().flatten().map(|a| {
-                        let lb = &a["labels"];
-                        let t = match lb["severity"].as_str() { Some("critical") => Tone::Danger, Some("warning") => Tone::Warning, _ => Tone::Info };
-                        let (n, p) = (text(&lb["namespace"]), text(&lb["pod"]));
-                        Item::new(t, vec![text(&lb["alertname"]), text(&lb["severity"]), truncate(a["text"].as_str().unwrap_or(""), 240), n.clone(), p.clone(), ago(now, pod::time_of(&a["at"]))]).go(if p.is_empty() { None } else { Some(obj(c, Kind::Pods, &n, &p)) })
-                    }).collect();
-                    l = self.op_filter(l);
-                    worst_first(&mut l);
-                    go = table(ui, &format!("Firing alerts ({})", l.len()), ns, &[("Alert", 0.22), ("Severity", 0.08), ("What", 0.36), ("Namespace", 0.14), ("Pod", 0.14), ("Since", 0.06)], &l, 100, "Nothing fires.").or(go);
-                }
+                Some(Some(Ok(v))) => go = self.alerts_card(ui, c, ns, v).or(go),
             }
             ui.add_space(10.0);
         }
         if let Some((c, ns)) = read {
             self.read_alerts(&c, &ns, true);
         }
+        face::show(ui, &summary(&all, "part"), Side::None);
+        ui.add_space(10.0);
         self.bad_switch(ui);
         worst_first(&mut servers);
         go = table(ui, "Servers", "", &[("Name", 0.4), ("State", 0.2), ("Kind", 0.2), ("Copies", 0.2)], &self.op_filter(servers), 40, &self.op_missing("prometheuses.monitoring.coreos.com").unwrap_or("None.".into())).or(go);
