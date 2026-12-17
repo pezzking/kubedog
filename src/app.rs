@@ -34,6 +34,7 @@ mod objects;
 mod powers;
 mod ops;
 mod argo;
+mod argoview;
 mod flux;
 mod flagger;
 mod releases;
@@ -1392,7 +1393,7 @@ impl KubedogApp {
             View::Aqua => if self.power_off("aqua") { vec![] } else { vec![Kind::Pods] },
             View::NetLab => self.netlab_kinds(),
             View::Shells => vec![Kind::Deployments],
-            View::Op(i) => powers::OPS.get(i as usize).map(|o| o.kinds.to_vec()).unwrap_or_default(),
+            View::Op(i) => powers::OPS.get(i as usize).map(|o| self.op_kinds(o)).unwrap_or_default(),
             View::Incident => self.incident_kinds(),
             View::Agent => vec![Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims, Kind::Pods, Kind::Events],
             View::Readiness => self.ready_kinds(),

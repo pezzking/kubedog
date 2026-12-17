@@ -654,8 +654,17 @@ The short version is in the [README](../README.md). This is the whole list.
   it opens in the browser only on a click, and nothing is asked to check it. What's stopped or rolling out comes
   first, then the newest. Lists that couldn't be read, and namespaces not read, are said above the table. Reading
   only.
-- **Argo CD:** apps with their state and why, what's in each, its history, Sync and Roll back. For an app that's
-  out of sync, whether Argo CD will put it back by itself, in words: yes with self-heal on (or a newer commit in
+- **Argo CD:** reading only. The front page counts apps by sync and health (a click on a figure filters the list),
+  lists the ones that need a look, the worst first, each with why in plain words and what to do, and can group the
+  apps by project, destination (cluster and namespace) or ApplicationSet. The ApplicationSets are listed with what
+  their generators make (a list, clusters, Git folders or files, pull requests, a matrix) and what is wrong with a
+  set. An app's page has why it isn't well (a failed hook, a repository Argo CD can't reach, a chart that doesn't
+  render, a project that doesn't allow it, objects missing or degraded, a sync that has run too long, leftovers a
+  sync without prune keeps, not compared for a day), the tree of what it made (objects, and for an app that goes to
+  this cluster the pods under each workload, with their state), the current or last operation with each object's
+  result, the source and the revision compared, auto-sync, self-heal and prune as set, retry policy, sync options
+  and the windows of its project, and its history with Roll back. Sync and Compare again are the buttons that were
+  there before. For an app that's out of sync, whether Argo CD will put it back by itself, in words: yes with self-heal on (or a newer commit in
   Git and auto-sync on), only on the next commit without self-heal, no with auto-sync off, not now while a sync
   window of its project holds it back (deny windows that are open, allow windows that aren't; windows in another
   time zone than UTC aren't judged and are named), and no when auto-sync already failed on that commit without a

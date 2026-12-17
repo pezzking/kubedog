@@ -109,6 +109,8 @@ pub(super) struct Powers {
     /// Answers of things that aren't lists ("routes|ctx", "alerts|ctx|ns"...).
     pub answers: HashMap<String, Option<Result<Value, String>>>,
     pub asked_at: HashMap<String, Instant>,
+    /// Argo CD's page: the chips, the grouping, the rows opened by hand.
+    pub argo: argoview::ArgoUi,
     /// Ceph's used bytes over time, per cluster.
     pub ceph: HashMap<String, std::collections::VecDeque<(f64, f64)>>,
 }
@@ -338,6 +340,16 @@ impl KubedogApp {
                 self.fetch_custom(&c, i);
             }
         }
+    }
+
+    /// The kinds read besides its own while an operator's page is open. Argo CD's page shows an app's pods under its
+    /// workloads, so those are read once an app is open.
+    pub(super) fn op_kinds(&self, o: &Op) -> Vec<Kind> {
+        let mut k = o.kinds.to_vec();
+        if o.id == "argo" && self.powers.sel.is_some() {
+            k.extend([Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::Jobs]);
+        }
+        k
     }
 
     /// Are the lists of the operator's page still being read for the first time?
