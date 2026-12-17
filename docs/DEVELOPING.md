@@ -92,7 +92,9 @@ platform-specific.
 | `src/app/dex/judge.rs` | Dex, what decides (no drawing, all tested): log rules and clean-up of lines, readings to figures, keys by id, where the storage is, notes, the verdict and what to do |
 | `src/app/dex/view.rs` | Dex, drawing: the cards of the front page, a Dex's page |
 | `src/app/aido.rs` | Changes an AI's answer proposes (restart, scale), checked and shown as buttons that open the usual dialog |
-| `src/app/security.rs` | Security: findings from the lists (pure checks), namespaces by points, how to fix each kind |
+| `src/app/security.rs` | Security > Findings: findings from the lists (pure checks), namespaces by points, workloads by points, how to fix each kind |
+| `src/app/access.rs` | Security > Access: who may do what, from roles and bindings (was a tab of Readiness) |
+| `src/app/secpage.rs` | Security as one superpower: the tabs (Findings, Access, Images = `View::Aqua`, Policies = the `policies` operator page), the strip at the top of each, the one sidebar entry, search entries, the switches under Security in Settings |
 | `src/app/silo.rs` | Silo and MinIO: health, space, buckets and drives, read from its health addresses and its metrics |
 | `src/app/face.rs` | The top of every object's page: health in a sentence, conditions, facts |
 | `src/app/work.rs` | Workload pages |
@@ -110,7 +112,7 @@ platform-specific.
 | `src/app/logsave.rs` | Saving a log as a file in Downloads: what's shown, only the lines with the filter's text, or a fresh read from the cluster; the kubectl arguments of a log (shared with the page), the file's name, the Download menu |
 | `src/app/split.rs` | Logs of 2 to 4 ticked pods on one page: the division, the shared controls, merged and in step by time |
 | `src/app/splitshell.rs` | Shells in 2 to 4 pods on one page, each with its own input |
-| `src/app/readiness.rs` | Readiness |
+| `src/app/readiness.rs` | Readiness: Upgrade, Drain, Expiry, Efficiency, Old config |
 | `src/app/upgrade.rs` | Readiness > Upgrade: the ready-to-upgrade checks (old APIs, budgets, nodes, certificates) and the one answer |
 | `src/app/certwhy.rs` | Certificates: why one is stuck (request, order, challenge, issuer) with what to do, and what uses its secret |
 | `src/app/alerts.rs` | Monitoring: firing alerts by the workload they're about, what each means and what to do |
@@ -196,7 +198,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=dex`, or `dexpage` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_DEX=answers.json` (made-up; `{"servers": {"<ns>/<workload>": {"config": "<made-up config text>", "trail": [answer, ...]}}}`; a config there stands for a click on a Secret; a picture never opens a port forward or reads a log for it)
 - `KUBEDOG_SHOT_PAGE=vllm`, or `vllmmodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_VLLM=answers.json` (made-up answers; a picture never opens a port forward or reads a log for it; the file is one answer, or `{"servers": {"<workload name>": {"trail": [answer, ...]}}}` with the readings of each server oldest first, for the charts; the front page shows every server in the file)
 - `KUBEDOG_SHOT_PAGE=op:redis`, or `redismodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the instance's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_REDIS=answers.json` (made-up answers from the exporter: one answer, or `{"servers": {"<instance>": {"trail": [answer, ...]}}}`, oldest first; nothing is asked of a pod)
-- `KUBEDOG_SHOT_PAGE=security`, with `KUBEDOG_SHOT_FIX=1` to open every "How to fix"
+- `KUBEDOG_SHOT_PAGE=security` (Findings), `access`, `aqua` (Images, below) or `op:policies`: the tabs of Security; `security` takes `KUBEDOG_SHOT_FIX=1` to open every "How to fix"
 - `KUBEDOG_SHOT_PAGE=observatory` with `KUBEDOG_SHOT_GRAFANA=answers.json` (made-up answers, nothing is asked)
 - `KUBEDOG_SHOT_PAGE=aqua` with `KUBEDOG_SHOT_AQUA=answers.json` (made-up answers: `registries`, `images` by image reference, `vulns` by image reference; nothing is asked) and an Aqua console in `KUBEDOG_SHOT_PREFS` (`{"aqua":{"<context>":{"url":"https://aqua.example.com","user":"viewer"}}}`); `aquaimage` with `KUBEDOG_SHOT_OBJ=<image>` opens that image's vulnerabilities; `KUBEDOG_SHOT_SETTINGS=special` with `KUBEDOG_SHOT_AQUA_FORM=1` opens its form in Settings
 - `KUBEDOG_SHOT_PAGE=proxmox` with `KUBEDOG_SHOT_PROXMOX=answers.json` (made-up answers, nothing is asked)
@@ -232,7 +234,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=incident` with `KUBEDOG_SHOT_TAB=0..5` shows the Incident Room's own tabs (What changed ... Drift from Git; a bigger number shows the last); `KUBEDOG_SHOT_PAGE=agent` its Ai Agent tab (below). The strip on top holds every tab that isn't Off: `KUBEDOG_SHOT_PREFS='{"powers":{"needs":"off"}}'` leaves Needs a look out
 - `KUBEDOG_SHOT_PAGE=op:<id>` shows an operator's page by its id in `powers.rs` (`op:flux`, `op:flagger`, `op:argo`; with `op:argo`, `KUBEDOG_SHOT_OBJ=<app or ApplicationSet>` opens its page, and `KUBEDOG_SHOT_ARGO="group=project|destination|set,health=Degraded,sync=OutOfSync,pick=<group>,all=1"` sets how the front page is grouped, filtered and opened)
 - `KUBEDOG_SHOT_PAGE=releases` shows the Releases page
-- `KUBEDOG_SHOT_PAGE=readiness` with `KUBEDOG_SHOT_TAB=0..6` (4 is Efficiency: with a Grafana in `KUBEDOG_SHOT_PREFS` and `KUBEDOG_SHOT_GRAFANA=answers.json`, its `day` part holds made-up answers for the past day (`cpu`, `mem`, `first`); 6 is Old config; it waits for the config maps' times)
+- `KUBEDOG_SHOT_PAGE=readiness` with `KUBEDOG_SHOT_TAB=0..4` (before the tabs for access and security moved to Security it was 0..6; 3 is Efficiency: with a Grafana in `KUBEDOG_SHOT_PREFS` and `KUBEDOG_SHOT_GRAFANA=answers.json`, its `day` part holds made-up answers for the past day (`cpu`, `mem`, `first`); 4 is Old config; it waits for the config maps' times)
 - `KUBEDOG_SHOT_PAGE=autoscaling` shows the Autoscaling page (it waits for the HPAs, KEDA's and Karpenter's lists and the cluster autoscaler's status)
 - `KUBEDOG_SHOT_PAGE=list:<Kind>` (as the code names it: `list:CronJobs`, `list:PersistentVolumes`) shows the list of any kind
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels|work` (or 0, 1, 2, 3) shows the Ai Agent page;

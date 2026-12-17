@@ -100,6 +100,7 @@ pub(super) fn power_of(v: View) -> Option<&'static str> {
         View::Op(i) => OPS.get(i as usize).map(|o| o.id),
         View::Agent => Some("incident"),
         View::NetReach => Some("netlab"),
+        View::Access => Some("security"),
         v => OWN.iter().find(|o| o.3 == v).map(|o| o.0),
     }
 }
@@ -194,7 +195,8 @@ impl KubedogApp {
         // Needs a look, the Incident Room and the Ai Agent are tabs of one entry (roomtabs.rs).
         self.room_merge(&mut v);
         v.extend(OPS.iter().enumerate().filter(|(_, o)| self.power_shown(o.id)).map(|(i, o)| (View::Op(i as u8), o.label)));
-        network::merge_pages(v)
+        // Security's tabs (Findings, Access, Images, Policies) are one entry.
+        self.security_fold(network::merge_pages(v))
     }
 
     /// Once per cluster (and again when asked): is there at least one of each operator's kinds?
@@ -423,6 +425,8 @@ impl KubedogApp {
         ui.add_space(8.0);
         let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" }))).collect());
         let list: Vec<(&str, &str, String)> = tabs_under(&list.iter().map(|l| l.0).collect::<Vec<_>>()).into_iter().map(|i| list[i].clone()).collect();
+        // Security's tabs (Images, Policies) sit under it, indented.
+        let list = secpage::tabs_under_security(list);
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (j, (id, label, finds)) in list.iter().enumerate() {
@@ -430,7 +434,7 @@ impl KubedogApp {
                 if *id == network::SWITCHES[0] {
                     self.settings_merged(ui, network::NAME, &network::SWITCHES, j > 0);
                 }
-                let indent = if network::SWITCHES.contains(id) || TAB_OF.iter().any(|t| t.0 == *id) { u(18.0) } else { 0.0 };
+                let indent = if network::SWITCHES.contains(id) || TAB_OF.iter().any(|t| t.0 == *id) || secpage::is_tab(id) { u(18.0) } else { 0.0 };
                 let label = network::switch_label(id).unwrap_or(label);
                 let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(40.0)), Sense::hover());
                 if j > 0 {

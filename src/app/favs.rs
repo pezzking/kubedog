@@ -26,8 +26,8 @@ impl KubedogApp {
         if roomtabs::is_room(v) {
             return self.room_tabs().iter().any(|t| t.view() == v).then_some(v);
         }
-        let power = matches!(v, View::Op(_)) || powers::OWN.iter().any(|o| o.3 == v);
-        (!power || self.power_pages().iter().any(|p| p.0 == v)).then_some(v)
+        let power = matches!(v, View::Op(_) | View::Access) || powers::OWN.iter().any(|o| o.3 == v);
+        (!power || self.power_pages().iter().any(|p| secpage::page_of(p.0) == secpage::page_of(v))).then_some(v)
     }
 
     /// A page of the sidebar with its star. `fav` is what it's called in Favorites.

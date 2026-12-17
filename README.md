@@ -22,9 +22,10 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
   only to the one you clicked.
 - **Superpowers:** pages that answer a question (what changed, is the network well, can this be upgraded), and pages
   for what runs in a cluster, such as Argo CD, OpenShift and Postgres. See [below](#superpowers).
-- **Security on one page:** accounts that may do anything, pods with strong rights on their node, namespaces
-  without a Pod Security level or a deny-all network policy, ingresses without TLS and more, the riskiest namespace
-  first, each with how to fix it as text to copy. It only reads.
+- **Security, one place:** **Findings** (accounts that may do anything, pods with strong rights on their node,
+  namespaces without a Pod Security level or a deny-all network policy, ingresses without TLS and more, the riskiest
+  namespace first, each with how to fix it as text to copy), **Access** (who may do what), **Images** (Aqua) and
+  **Policies** (Kyverno, Gatekeeper) when you have them. It only reads.
 - **Logs you can search:** the text you look for is marked, with every other line hidden or kept (Highlight only),
   and ↑ ↓ go from one match to the next. JSON lines can be shown as fields, and lines marked to come back to.
   Logs is a tab right after Overview, and **Download** saves what's shown, only the lines that match, or a fresh read
@@ -69,7 +70,7 @@ Compare clusters, Drift from Git. Each tab keeps its own switch in Settings > Su
 | | |
 |---|---|
 | ![Incident Room](docs/images/incident.png) **Incident Room:** what needs a look, its Ai Agent that watches and reports, what changed, why it's broken, errors in logs, can A reach B, comparing clusters and drift from Git, as tabs of one page. | ![Pod Hive](docs/images/hive.png) **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit, with what's close to the edge and what asks for far more than it uses. |
-| ![Readiness](docs/images/readiness.png) **Readiness:** before an upgrade or a drain: one "ready to upgrade?" answer (old APIs, budgets that hold up a drain, nodes that can't be lost, certificates near the end, each with what to do), what stands in the way, whether the cluster can lose a node, pods running old config, what expires, who may do what, what's used, reserved and wasted (with requests suggested from a day of Prometheus history). | ![Network Lab](docs/images/netlab.png) **Network:** one page with tabs: *Health* (is the network well, from what the cluster says itself, with tests from this computer or from a pod, and a look at packets), *Ways in* (ingresses, routes and gateways), *Load balancer addresses* (MetalLB) and *Can A reach B*. A tab shows only when its source is found. |
+| ![Readiness](docs/images/readiness.png) **Readiness:** before an upgrade or a drain: one "ready to upgrade?" answer (old APIs, budgets that hold up a drain, nodes that can't be lost, certificates near the end, each with what to do), what stands in the way, whether the cluster can lose a node, pods running old config, what expires, what's used, reserved and wasted (with requests suggested from a day of Prometheus history). | ![Network Lab](docs/images/netlab.png) **Network:** one page with tabs: *Health* (is the network well, from what the cluster says itself, with tests from this computer or from a pod, and a look at packets), *Ways in* (ingresses, routes and gateways), *Load balancer addresses* (MetalLB) and *Can A reach B*. A tab shows only when its source is found. |
 
 ![Shell](docs/images/shell.png)
 
@@ -88,7 +89,7 @@ Found by themselves when a cluster has them:
 - **Releases** (always there): per workload its image, when it rolled out, what manages it (and whether that is synced, out of sync or failing), what changed in the last day, and its Git commit
 - **Autoscaling** (always there): per workload what its HPA or KEDA says in words (at its maximum, can't read its metric, scaled to zero), and how far each node pool can still grow (cluster autoscaler, Karpenter)
 - **Proxmox** (optional): the hosts and virtual machines under the cluster
-- **Aqua Security** (optional, per cluster): per namespace the images its containers run, and what your own Aqua console found in each: critical, high, medium and low vulnerabilities, when it was scanned, or that it wasn't; a click lists them. Reads only
+- **Aqua Security** (optional, per cluster; the Images tab of Security): per namespace the images its containers run, and what your own Aqua console found in each: critical, high, medium and low vulnerabilities, when it was scanned, or that it wasn't; a click lists them. Reads only
 
 The pictures show a made-up cluster.
 

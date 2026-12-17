@@ -1,6 +1,7 @@
-//! Security: what's unsafe in the clusters shown, gathered on one page, the worst namespace first, with how to
-//! fix each kind of finding as text to copy. Everything is read from lists Kubedog already knows how to read;
-//! secret values never. Nothing is changed from here. The pod checks are Readiness's (`unsafe_bits`).
+//! Security > Findings: what's unsafe in the clusters shown, gathered on one page, the worst namespace first, with
+//! how to fix each kind of finding as text to copy, and the workloads by points (what Readiness's Security tab
+//! had). Everything is read from lists Kubedog already knows how to read; secret values never. Nothing is changed
+//! from here. The pod checks are Readiness's (`unsafe_bits`). The tabs of Security are in `secpage.rs`.
 
 use super::face::{many, Face, Fact, Side};
 use super::ops::{ns_of, obj, table, Item};
@@ -92,10 +93,13 @@ pub(super) struct Finding {
     pub go: Option<Go>,
 }
 
-/// What's kept between frames: which "How to fix" texts are open.
+/// What's kept between frames: which "How to fix" texts are open, and what Access asks.
 #[derive(Default)]
 pub(super) struct SecPage {
     open: HashSet<&'static str>,
+    /// Access: what's asked ("who can…", an index into its list) and the name looked for.
+    pub(super) ask: usize,
+    pub(super) who: String,
 }
 
 /// The cluster's own namespaces: not judged here.
@@ -287,6 +291,12 @@ pub(super) fn by_namespace(l: &[Finding]) -> Vec<(String, String, u32, usize, &'
     by.into_iter().map(|b| (b.0, b.1, b.2, b.3, b.4 .1)).collect()
 }
 
+/// The most points first, and those with as many by name: gathered from a map, they would otherwise be in
+/// another order each time the page is drawn.
+fn by_points(l: &mut [(u32, Item)]) {
+    l.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cells.cmp(&b.1.cells)));
+}
+
 fn tone_of(points: u32) -> Tone {
     if points >= 7 {
         Tone::Danger
@@ -321,6 +331,36 @@ impl KubedogApp {
         out
     }
 
+    /// Every workload with something unsafe about its pods, with its points: the most first. It counts what
+    /// Readiness's `unsafe_bits` do, all of it, small things too, where the findings are the larger kinds.
+    fn workload_points(&self) -> Vec<(u32, Item)> {
+        let mut by: HashMap<(String, String, String), (Vec<(u32, String)>, usize, Selected)> = HashMap::new();
+        for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
+            for p in self.refs(c, Kind::Pods, "").unwrap_or_default().into_iter().filter(|p| self.ns_ok(ns_of(p)) && p["status"]["phase"] == "Running") {
+                let (kind, n) = workload_of(p);
+                let e = by.entry((c.clone(), ns_of(p).to_string(), format!("{kind:?}|{n}"))).or_insert_with(|| (readiness::unsafe_bits(p), 0, Selected { ctx: c.clone(), kind, ns: ns_of(p).into(), name: n }));
+                e.1 += 1;
+            }
+        }
+        let many_ctx = self.active.len() > 1;
+        let mut list: Vec<(u32, Item)> = by
+            .into_iter()
+            .filter(|(_, v)| !v.0.is_empty())
+            .map(|((c, ns, _), (bits, n, s))| {
+                let score: u32 = bits.iter().map(|b| b.0).sum();
+                let top = bits.iter().map(|b| b.0).max().unwrap_or(0);
+                let system = own_ns(&ns);
+                let t = if system { Tone::Muted } else { tone_of(top) };
+                let mut words = bits;
+                words.sort_by(|a, b| b.0.cmp(&a.0));
+                let w: Vec<String> = words.iter().map(|b| b.1.clone()).collect();
+                (score, Item::new(t, vec![format!("{}{ns}/{}", if many_ctx { format!("{} · ", ctx_label(&c)) } else { String::new() }, s.name), format!("{score}"), w.iter().take(3).cloned().collect::<Vec<_>>().join(", "), s.kind.singular().into(), many(n as i64, "pod")]).tip(w.join("\n")).go(Some(Go::Object(s))))
+            })
+            .collect();
+        by_points(&mut list);
+        list
+    }
+
     pub(super) fn security_ready(&self) -> bool {
         self.active.iter().all(|c| KINDS.iter().all(|k| self.lists.get(&Self::list_key(c, *k)).map(|l| l.fetched.is_some()).unwrap_or(false)))
     }
@@ -332,6 +372,7 @@ impl KubedogApp {
             return;
         }
         self.header(ui, true, Some("Security".into()), true);
+        self.security_strip(ui);
         ui.add_space(8.0);
         let all = self.security_findings();
         let multi = self.active.len() > 1;
@@ -380,6 +421,13 @@ impl KubedogApp {
             let rows: Vec<Item> = ns.iter().map(|(c, n, points, count, worst)| Item::new(tone_of((*points).min(if *points >= 12 { 7 } else { 6 })), vec![format!("{}{n}", pre(c)), points.to_string(), many(*count as i64, "finding"), worst.to_string()]).go(Some(obj(c, Kind::Namespaces, "", n)))).collect();
             let rows = self.op_filter(rows);
             go = table(ui, &format!("Namespaces by risk ({})", rows.len()), "points added up; the most first", &[("Namespace", 0.3), ("Points", 0.1), ("", 0.15), ("Worst", 0.45)], &rows, 30, "None with a finding.").or(go.take());
+            // Every workload with something unsafe, small things too (this was Readiness's Security tab).
+            let mut ws = self.workload_points().into_iter().map(|x| x.1).collect::<Vec<_>>();
+            // Stable: within a colour the highest score stays first.
+            ws.sort_by_key(|i| match i.tone { Tone::Danger => 0, Tone::Warning => 1, Tone::Info => 2, _ => 3 });
+            let ws = self.op_filter(ws);
+            ui.add_space(10.0);
+            go = table(ui, &format!("Workloads by points ({})", ws.len()), "everything unsafe about a workload's pods, small things too; hover for all of it", &[("Workload", 0.32), ("Points", 0.07), ("Why", 0.41), ("Kind", 0.1), ("", 0.1)], &ws, 30, "None.").or(go.take());
             for ch in CHECKS.iter() {
                 let mut l: Vec<&Finding> = all.iter().filter(|f| f.check == ch.id).collect();
                 if l.is_empty() {
@@ -409,7 +457,7 @@ impl KubedogApp {
                 }
             }
             ui.add_space(12.0);
-            said(ui, "Not looked at here: known vulnerabilities of images, the nodes themselves (the CIS benchmark) and results of scanners in the cluster. Who may do what is in Readiness > Access.", TEXT_PLACEHOLDER());
+            said(ui, "Not looked at here: known vulnerabilities of images, the nodes themselves (the CIS benchmark) and results of scanners in the cluster. Who may do what is in the Access tab.", TEXT_PLACEHOLDER());
             ui.add_space(20.0);
         });
         if let Some(g) = go {
@@ -425,6 +473,20 @@ mod tests {
 
     fn pod(ns: &str, name: &str, owner: &str, spec: Value) -> Value {
         json!({ "metadata": { "namespace": ns, "name": name, "ownerReferences": [{ "kind": "ReplicaSet", "name": owner }] }, "spec": spec, "status": { "phase": "Running" } })
+    }
+
+    #[test]
+    fn workloads_keep_their_place() {
+        // From a map like on the page, many times: always the same order.
+        let order = || {
+            let m: HashMap<String, u32> = (0..60).map(|i| (format!("shop/app-{i:02}"), i % 3)).collect();
+            let mut l: Vec<(u32, Item)> = m.into_iter().map(|(n, p)| (p, Item::new(Tone::Warning, vec![n, p.to_string()]))).collect();
+            by_points(&mut l);
+            l.into_iter().map(|x| x.1.cells[0].clone()).collect::<Vec<_>>()
+        };
+        let first = order();
+        assert_eq!(&first[..2], &["shop/app-02".to_string(), "shop/app-05".into()]);
+        assert!((0..20).all(|_| order() == first));
     }
 
     #[test]

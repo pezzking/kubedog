@@ -65,6 +65,8 @@ mod nodeloss;
 mod upgrade;
 mod oldconfig;
 mod security;
+mod access;
+mod secpage;
 mod aifacts;
 mod aiharness;
 mod ai;
@@ -211,8 +213,10 @@ enum View {
     /// The Ai-health-agent's page (part of the Incident Room superpower).
     Agent,
     Readiness,
-    /// What's unsafe, gathered, with how to fix it.
+    /// What's unsafe, gathered, with how to fix it (Security > Findings).
     Security,
+    /// Who may do what (Security > Access).
+    Access,
 }
 
 #[derive(Default)]
@@ -1432,6 +1436,7 @@ impl KubedogApp {
             View::Agent => vec![Kind::Nodes, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::PersistentVolumeClaims, Kind::Pods, Kind::Events],
             View::Readiness => self.ready_kinds(),
             View::Security => self.security_kinds(),
+            View::Access => self.access_kinds(),
             View::ServiceMap => vec![Kind::Ingresses, Kind::Services, Kind::EndpointSlices, Kind::Pods],
             View::StorageUsage => vec![Kind::PersistentVolumeClaims, Kind::Pods, Kind::PersistentVolumes, Kind::StorageClasses],
         }
@@ -2932,6 +2937,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::Agent,
         View::Readiness,
         View::Security,
+        View::Access,
     ];
     if let Some(id) = name.strip_prefix("op:") {
         return powers::op_index(id).map(View::Op);
@@ -8192,6 +8198,7 @@ impl KubedogApp {
                         "agent" => View::Agent,
                         "readiness" => View::Readiness,
                         "security" => View::Security,
+                        "access" => View::Access,
                         "redismodel" => powers::op_index("redis").map(View::Op).unwrap_or(View::Helm),
                         p if p.starts_with("op:") => powers::op_index(&p[3..]).map(View::Op).unwrap_or(View::Helm),
                         "observatory" => View::Observatory,
@@ -8495,7 +8502,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(page.as_deref() == Some("releases") && !self.releases_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("autoscaling") && !self.scaling_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("deploy") && !self.old_config_ready() && elapsed < Duration::from_secs(20));
-        let data_ready = data_ready && !(self.view == View::Readiness && self.ready_tab() == 6 && self.active.iter().any(|c| self.config_times(c, "", "configmap").is_none()) && elapsed < Duration::from_secs(20));
+        let data_ready = data_ready && !(self.view == View::Readiness && self.ready_tab() == readiness::OLD_CONFIG && self.active.iter().any(|c| self.config_times(c, "", "configmap").is_none()) && elapsed < Duration::from_secs(20));
         // Custom resource pages wait for their list (and an object's page for its YAML).
         let data_ready = data_ready
             && !(matches!(self.view, View::Custom(_)) && {
@@ -8758,7 +8765,7 @@ impl eframe::App for KubedogApp {
         self.picks_bar(ui);
         // With the AI's panel open, what the page shows is written down for it.
         // (Only of the pages that are told that way.)
-        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::NetReach | View::Releases | View::Autoscaling));
+        aipage::begin(ai_open && matches!(self.view, View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::Access | View::NetLab | View::NetReach | View::Releases | View::Autoscaling));
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_DEFAULT()))
             .show(ui, |ui| {
@@ -8808,6 +8815,7 @@ impl eframe::App for KubedogApp {
                             View::Agent => self.agent_view(ui),
                             View::Readiness => self.readiness_view(ui),
                             View::Security => self.security_view(ui),
+                            View::Access => self.access_view(ui),
                         }
                     }
                 });

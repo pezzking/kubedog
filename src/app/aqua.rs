@@ -926,7 +926,8 @@ impl KubedogApp {
             }
             self.aqua.sel = None;
         }
-        self.header(ui, true, Some("Aqua Security".into()), true);
+        self.header(ui, true, Some("Security".into()), true);
+        self.security_strip(ui);
         ui.add_space(8.0);
         let shown: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).cloned().collect();
         let set: Vec<String> = shown.iter().filter(|c| self.aqua_conf(c).is_some()).cloned().collect();

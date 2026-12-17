@@ -248,12 +248,14 @@ impl KubedogApp {
                 return;
             }
         }
-        // Gateways and MetalLB are tabs of the Network page.
+        // Gateways and MetalLB are tabs of the Network page; the Policies page is a tab of Security.
         let net = network::member(self.view);
-        self.header(ui, true, Some(if net { network::NAME.to_string() } else { op.label.to_string() }), true);
+        let sec = secpage::page_of(self.view) == View::Security;
+        self.header(ui, true, Some(if net { network::NAME.to_string() } else if sec { "Security".to_string() } else { op.label.to_string() }), true);
         if net {
             self.net_strip(ui);
         }
+        self.security_strip(ui);
         let mut go: Option<Go> = None;
         self.page_scroll().id_salt(("op", i)).show(ui, |ui| {
             ui.add_space(6.0);

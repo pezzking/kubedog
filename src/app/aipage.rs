@@ -163,6 +163,7 @@ impl KubedogApp {
             View::Agent => format!("Ai Agent, {}", agentpage::TABS[self.agent.tab.min(agentpage::TABS.len() - 1)]),
             View::Readiness => "Readiness".into(),
             View::Security => "Security".into(),
+            View::Access => "Security, Access".into(),
             View::Releases => "Releases".into(),
             View::Autoscaling => "Autoscaling".into(),
         };
@@ -224,6 +225,7 @@ impl KubedogApp {
             },
             View::Readiness => "readiness".into(),
             View::Security => "these findings".into(),
+            View::Access => "who may do what".into(),
             View::Releases => "these releases".into(),
             View::Autoscaling => "these autoscalers".into(),
         }
@@ -370,7 +372,7 @@ impl KubedogApp {
                     f.add(Class::State, format!("{}: {}: {}. {}", attention::label_of(l.power), l.what, l.title, l.why), go);
                 }
             }
-            View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::NetLab | View::NetReach | View::Releases | View::Autoscaling => {
+            View::Op(_) | View::Incident | View::Agent | View::Readiness | View::Security | View::Access | View::NetLab | View::NetReach | View::Releases | View::Autoscaling => {
                 if self.view == View::Incident && self.incident.tab == 0 {
                     for m in self.moments(6 * 3600).into_iter().take(50) {
                         f.add(Class::State, format!("{}: {} ({})", ops::ago(kube::now_secs(), Some(m.at)), m.title, m.detail), m.go);

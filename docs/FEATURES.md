@@ -332,8 +332,9 @@ The short version is in the [README](../README.md). This is the whole list.
   Kubedog work through it: kubectl and helm run in that Linux, and the clusters are the ones in its own kubeconfig
   (`~/.kube/config` there, or what `KUBECONFIG` says in its shell), so logins made there work in Kubedog. The
   kubeconfig files added in Kubedog aren't used meanwhile. Not yet tried on a Windows PC with WSL.
-- **Readiness:** before an upgrade, a drain rehearsal, what expires, who may do what, efficiency (what's used,
-  reserved and wasted), what's unsafe, and old config.
+- **Readiness:** before an upgrade, a drain rehearsal, what expires, efficiency (what's used, reserved and wasted),
+  and old config. (Who may do what, and what's unsafe, moved to Security > Access and Security > Findings: the
+  tabs Readiness had for them are gone, and nothing in the ready-to-upgrade answer used them.)
   - **Efficiency** (the tab that was called Waste): per cluster, CPU and memory as one bar each in three parts: in
     use now (from metrics), reserved by pods but idle (requests minus use, per pod), and never reserved (what the
     nodes can give minus all requests); pods without a reading yet are shown apart. Then namespaces ranked by what
@@ -666,7 +667,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Dex, Aqua Security. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
+  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Dex. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
   Pod Hive, Releases and Autoscaling are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
@@ -683,7 +684,7 @@ The short version is in the [README](../README.md). This is the whole list.
   for once per run and kept in memory only, or, with a tick, kept in the system's keychain once Grafana accepts it,
   so it isn't asked again. It is never in the settings, and a settings file doesn't carry it or say that it's kept.
   Readiness > Efficiency also asks it for the past day of each container's CPU and memory (see there).
-- **Aqua Security (optional, per cluster):** a page per namespace (or several, or all) with the containers that run,
+- **Aqua Security (optional, per cluster; the Images tab of Security):** a page per namespace (or several, or all) with the containers that run,
   each image with its tag, and what a self-hosted Aqua console says about it: critical, high, medium and low
   vulnerabilities, when it was scanned, that its scan isn't finished, or "not scanned by Aqua" when Aqua doesn't have
   it. With several namespaces a table per namespace comes first; a click on one shows only its images. A click on an
@@ -803,8 +804,25 @@ The short version is in the [README](../README.md). This is the whole list.
   Kubedog finds where that account is kept from the pod's own settings, reads it only after you allow it for that
   storage, and only ever makes a five-minute token for reading the metrics with it. Where the metrics are set to
   answer without a login, none is used. Storage that only serves HTTPS can't be looked into yet.
-- **Security:** what's unsafe in the clusters shown, on one page. A heading with how many findings carry a high
-  risk, the namespaces by their points (the most first), and per kind of finding why it matters, where it is (a
+- **Security** (one entry in the sidebar, four tabs: Findings, Access, Images, Policies): the tabs sit at the top of
+  the page, in the look the Incident Room and Readiness use. A tab whose source isn't found (Auto) or is Off isn't
+  shown, and with none left there's no entry. Settings > Superpowers lists the entry with `aqua` (Aqua Security) and
+  `policies` (Policies: Kyverno, Gatekeeper) indented under it as the switches of their tabs; the old ids stay, so
+  saved choices carry over, and `security` is the switch of Findings and Access (Off reads nothing for either). Old
+  ways in still land on the right tab: Needs a look's Policies items open the Policies tab, search (⌘K) finds
+  "Security: Access", "Security: Images (Aqua Security)" and "Security: Policies (Kyverno, Gatekeeper)", a saved last page
+  or a star on Aqua or Policies opens that tab, and back and forward step from tab to tab.
+  - **Access:** who may do what, from roles and bindings (this was Readiness > Access): "Who can… read secrets, run
+    commands in pods, make pods, delete deployments, change config maps, give out roles, raise roles, act as others,
+    drain nodes, do anything" with who, where, how and which objects (the cluster's own accounts are shown dimmed), and
+    the other way round, "What can this one do?" for part of an account's, user's or group's name. Roles and
+    bindings are read; the lists that can't be read are named.
+  - **Images:** Aqua Security, below; **Policies:** the Kyverno and Gatekeeper page of the operators (see there).
+  - **Findings:** what's unsafe in the clusters shown, on one page. A heading with how many findings carry a high
+  risk, the namespaces by their points (the most first), **Workloads by points** (every workload whose pods have
+  something unsafe, small things too, such as a mount of the node's files, a capability like NET_RAW, a missing
+  memory limit; this was Readiness's Security tab, whose "Open namespaces" table is the finding "Namespaces where
+  every pod may be reached"), and per kind of finding why it matters, where it is (a
   click opens the object) and **How to fix** as kubectl or YAML to copy:
   accounts bound to cluster-admin; workloads with strong rights on their node (privileged, the node's processes or
   files, capabilities like SYS_ADMIN); namespaces without a Pod Security level (not on OpenShift, where SCCs do

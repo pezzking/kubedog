@@ -1,5 +1,5 @@
-//! Readiness: before an upgrade, before a drain, what expires, who may do what, what's wasted, and
-//! what's unsafe. Everything is read; what can be changed from here goes through the lock.
+//! Readiness: before an upgrade, before a drain, what expires, what's wasted, and old config. Everything is read;
+//! what can be changed from here goes through the lock. (Who may do what, and what's unsafe, are in Security.)
 
 use super::face::{many, Face, Fact, Side};
 use super::incident::{chip_button, tab_strip};
@@ -9,9 +9,11 @@ use super::podxray::Go;
 use super::work::{name_of, said};
 use super::*;
 
-const TABS: [&str; 7] = ["Upgrade", "Drain", "Expiry", "Access", "Efficiency", "Security", "Old config"];
+const TABS: [&str; 5] = ["Upgrade", "Drain", "Expiry", "Efficiency", "Old config"];
 /// The tab with what's used, reserved and wasted.
-pub(super) const EFFICIENCY: usize = 4;
+pub(super) const EFFICIENCY: usize = 3;
+/// The tab with the apps that run old config.
+pub(super) const OLD_CONFIG: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Ready {
@@ -19,9 +21,6 @@ pub(super) struct Ready {
     /// Nodes to rehearse a drain of, and what came out.
     nodes: HashSet<(String, String)>,
     plan: Option<Plan>,
-    /// What's asked about access: (verb, group, resource).
-    ask: usize,
-    who: String,
     /// Per cluster: when "can it lose a node?" was worked out, and the answer.
     pub(super) loss: HashMap<String, (Instant, nodeloss::Loss)>,
     /// "cluster|namespace" (or "cluster|" for all of it) where the person asked for secrets' times.
@@ -141,42 +140,6 @@ pub(super) fn rehearse(away: &HashSet<String>, nodes: &[&Value], pods: &[&Value]
     plan
 }
 
-// ---------- access ----------
-
-/// What can be asked: (label, verb, group, resource).
-const ASKS: &[(&str, &str, &str, &str)] = &[
-    ("read secrets", "get", "", "secrets"),
-    ("run commands in pods", "create", "", "pods/exec"),
-    ("make pods", "create", "", "pods"),
-    ("delete deployments", "delete", "apps", "deployments"),
-    ("change config maps", "update", "", "configmaps"),
-    ("give out roles", "create", "rbac.authorization.k8s.io", "rolebindings"),
-    ("raise roles", "escalate", "rbac.authorization.k8s.io", "clusterroles"),
-    ("act as others", "impersonate", "", "users"),
-    ("drain nodes", "create", "", "pods/eviction"),
-    ("do anything", "*", "*", "*"),
-];
-
-/// Does a role's rule let this? Some(names) when only for certain objects.
-pub(super) fn lets(r: &Value, verb: &str, group: &str, res: &str) -> Option<Vec<String>> {
-    let has = |k: &str, x: &str| r[k].as_array().into_iter().flatten().any(|v| v.as_str() == Some(x) || v.as_str() == Some("*"));
-    let resource = has("resources", res) || res.split_once('/').map(|(_, s)| r["resources"].as_array().into_iter().flatten().any(|v| v.as_str() == Some(&format!("*/{s}")))).unwrap_or(false);
-    if !(has("verbs", verb) && has("apiGroups", group) && resource) {
-        return None;
-    }
-    Some(r["resourceNames"].as_array().into_iter().flatten().map(text).collect())
-}
-
-/// Who a binding names: "ServiceAccount ns/name", "Group x"...
-fn subjects(b: &Value) -> Vec<String> {
-    b["subjects"].as_array().into_iter().flatten().map(|s| match s["kind"].as_str() { Some("ServiceAccount") => format!("service account {}/{}", s["namespace"].as_str().unwrap_or(ns_of(b)), text(&s["name"])), Some(k) => format!("{} {}", k.to_lowercase(), text(&s["name"])), None => text(&s["name"]) }).collect()
-}
-
-/// Accounts of the cluster itself say little.
-fn own(s: &str) -> bool {
-    s.contains(" system:") || s.contains(" kube-system/") || s.contains(" openshift-") || s.contains(" kube-")
-}
-
 // ---------- security ----------
 
 /// What's unsafe about a pod, with weights.
@@ -248,10 +211,9 @@ impl KubedogApp {
             0 => vec![Kind::Nodes, Kind::PodDisruptionBudgets, Kind::Deployments, Kind::StatefulSets, Kind::Pods, Kind::MutatingWebhooks, Kind::ValidatingWebhooks, Kind::Services, Kind::EndpointSlices],
             1 => vec![Kind::Nodes, Kind::Pods, Kind::PodDisruptionBudgets],
             2 => vec![Kind::Ingresses, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets],
-            3 => vec![Kind::Roles, Kind::ClusterRoles, Kind::RoleBindings, Kind::ClusterRoleBindings],
-            6 => vec![Kind::Pods],
-            4 => vec![Kind::Nodes, Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs, Kind::Jobs, Kind::ReplicaSets, Kind::PersistentVolumeClaims, Kind::PersistentVolumes, Kind::ConfigMaps, Kind::Services, Kind::EndpointSlices, Kind::Ingresses, Kind::ServiceAccounts],
-            _ => vec![Kind::Pods, Kind::NetworkPolicies],
+            OLD_CONFIG => vec![Kind::Pods],
+            EFFICIENCY => vec![Kind::Nodes, Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::CronJobs, Kind::Jobs, Kind::ReplicaSets, Kind::PersistentVolumeClaims, Kind::PersistentVolumes, Kind::ConfigMaps, Kind::Services, Kind::EndpointSlices, Kind::Ingresses, Kind::ServiceAccounts],
+            _ => vec![],
         }
     }
 
@@ -273,7 +235,7 @@ impl KubedogApp {
                     self.read_custom("certificates.cert-manager.io", 120, force);
                     self.ask_tls(&c, force);
                 }
-                4 => {
+                EFFICIENCY => {
                     let ctx = c.clone();
                     let (reach, seen) = (self.reach(&c), self.namespaces.get(&c).cloned().unwrap_or_default());
                     self.ask(&format!("secretnames|{c}"), 300, force, move |k| {
@@ -283,7 +245,7 @@ impl KubedogApp {
                         Ok(Value::Array(l).to_string())
                     });
                 }
-                6 => {
+                OLD_CONFIG => {
                     self.ask_config_times(&c, "", "configmap", force);
                     if self.ready.secret_times.contains(&format!("{c}|")) {
                         self.ask_config_times(&c, "", "secret", force);
@@ -322,9 +284,7 @@ impl KubedogApp {
                 0 => self.upgrade(ui),
                 1 => self.drain_rehearsal(ui),
                 2 => self.expiry(ui),
-                3 => self.access(ui),
-                4 => self.waste(ui),
-                5 => self.security(ui),
+                EFFICIENCY => self.waste(ui),
                 _ => self.old_config_tab(ui),
             };
             ui.add_space(20.0);
@@ -334,7 +294,7 @@ impl KubedogApp {
         }
     }
 
-    fn not_read(&self, kinds: &[Kind]) -> Vec<String> {
+    pub(super) fn not_read(&self, kinds: &[Kind]) -> Vec<String> {
         let mut v: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).flat_map(|c| kinds.iter().filter_map(|k| self.missing(c, *k))).collect();
         v.sort();
         v.dedup();
@@ -642,87 +602,6 @@ impl KubedogApp {
         go
     }
 
-    /// (who, how, where, only these objects, strength)
-    fn who_can(&self, c: &str, verb: &str, group: &str, res: &str) -> Vec<(String, String, String, Vec<String>, Selected)> {
-        let mut out = vec![];
-        for (kind, ns_scope) in [(Kind::ClusterRoleBindings, false), (Kind::RoleBindings, true)] {
-            for b in self.refs(c, kind, "").unwrap_or_default() {
-                let ns = ns_of(b).to_string();
-                if ns_scope && !self.ns_ok(&ns) {
-                    continue;
-                }
-                let rr = &b["roleRef"];
-                let role = if rr["kind"] == "Role" { self.refs(c, Kind::Roles, &ns) } else { self.refs(c, Kind::ClusterRoles, "") }.unwrap_or_default().into_iter().find(|r| r["metadata"]["name"] == rr["name"]);
-                let Some(role) = role else { continue };
-                let Some(names) = role["rules"].as_array().into_iter().flatten().find_map(|r| lets(r, verb, group, res)) else { continue };
-                for s in subjects(b) {
-                    out.push((s, format!("{} via {}", text(&rr["name"]), name_of(b)), if ns_scope { format!("in {ns}") } else { "everywhere".into() }, names.clone(), Selected { ctx: c.to_string(), kind, ns: ns.clone(), name: name_of(b).into() }));
-                }
-            }
-        }
-        out
-    }
-
-    fn access(&mut self, ui: &mut Ui) -> Option<Go> {
-        let mut go = None;
-        card(ui, |ui| {
-            panel(ui, "Who can…", "");
-            ui.horizontal_wrapped(|ui| {
-                for (i, a) in ASKS.iter().enumerate() {
-                    if chip_button(ui, a.0, self.ready.ask == i) {
-                        self.ready.ask = i;
-                    }
-                }
-            });
-        });
-        ui.add_space(10.0);
-        let (label, verb, group, res) = ASKS[self.ready.ask.min(ASKS.len() - 1)];
-        let gone = self.not_read(&[Kind::Roles, Kind::ClusterRoles, Kind::RoleBindings, Kind::ClusterRoleBindings]);
-        let mut items: Vec<Item> = vec![];
-        for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
-            for (who, how, where_, names, sel) in self.who_can(c, verb, group, res) {
-                let mine = own(&who);
-                let t = if mine { Tone::Muted } else if where_ == "everywhere" && names.is_empty() { Tone::Danger } else if names.is_empty() { Tone::Warning } else { Tone::Info };
-                items.push(Item::new(t, vec![who, where_, how, if names.is_empty() { "all of them".into() } else { some_names(&names) }]).go(Some(Go::Object(sel))));
-            }
-        }
-        items.sort_by(|a, b| a.cells.cmp(&b.cells));
-        items.dedup_by(|a, b| a.cells == b.cells);
-        let people = items.iter().filter(|i| i.tone != Tone::Muted).count();
-        face::show(ui, &Face { tone: if gone.is_empty() { Tone::Info } else { Tone::Muted }, head: format!("{} can {label}", many(people as i64, "account or group").replace("account or groups", "accounts or groups")), sub: format!("besides {} of the cluster itself", items.len() - people), notes: if gone.is_empty() { vec![] } else { vec![format!("Not all of it can be read: {}.", gone.join("; "))] }, pills: vec![], facts: vec![] }, Side::None);
-        ui.add_space(10.0);
-        let mut l = self.op_filter(items);
-        worst_first(&mut l);
-        go = table(ui, &format!("Who can {label} ({})", l.len()), "through roles and bindings; groups are named as they are", &[("Who", 0.36), ("Where", 0.16), ("How", 0.34), ("Which", 0.14)], &l, 200, "No one.").or(go);
-        // The other way round.
-        card(ui, |ui| {
-            panel(ui, "What can this one do?", "part of an account's, user's or group's name");
-            filter_box(ui, &mut self.ready.who, "name", u(320.0));
-        });
-        let q = self.ready.who.trim().to_lowercase();
-        if q.len() >= 2 {
-            ui.add_space(8.0);
-            let mut rules: Vec<Item> = vec![];
-            for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
-                for (kind, scoped) in [(Kind::ClusterRoleBindings, false), (Kind::RoleBindings, true)] {
-                    for b in self.refs(c, kind, "").unwrap_or_default() {
-                        for s in subjects(b).into_iter().filter(|s| s.to_lowercase().contains(&q)) {
-                            let rr = &b["roleRef"];
-                            let role = if rr["kind"] == "Role" { self.refs(c, Kind::Roles, ns_of(b)) } else { self.refs(c, Kind::ClusterRoles, "") }.unwrap_or_default().into_iter().find(|r| r["metadata"]["name"] == rr["name"]);
-                            for r in role.map(|r| r["rules"].as_array().cloned().unwrap_or_default()).unwrap_or_default() {
-                                let (verbs, what, t) = objects::rule_words(&r);
-                                rules.push(Item::new(if t == Tone::Normal { Tone::Muted } else { t }, vec![s.clone(), verbs, what, if scoped { format!("in {}", ns_of(b)) } else { "everywhere".into() }, text(&rr["name"])]).go(Some(Go::Object(Selected { ctx: c.clone(), kind, ns: ns_of(b).into(), name: name_of(b).into() }))));
-                            }
-                        }
-                    }
-                }
-            }
-            worst_first(&mut rules);
-            go = table(ui, &format!("May do ({})", rules.len()), "risky rules first", &[("Who", 0.24), ("Verbs", 0.2), ("On", 0.28), ("Where", 0.12), ("Role", 0.16)], &rules, 200, "No binding names it.").or(go);
-        }
-        go
-    }
-
     fn waste(&mut self, ui: &mut Ui) -> Option<Go> {
         let mut go = None;
         let now = kube::now_secs();
@@ -906,67 +785,6 @@ impl KubedogApp {
         go = table(ui, &format!("Seem unused ({})", idle.len()), "look before you delete: programs may read them through the API", &[("What", 0.42), ("Why", 0.26), ("Kind", 0.14), ("Size", 0.09), ("Age", 0.09)], &idle, 200, "None.").or(go);
         go
     }
-
-    fn security(&mut self, ui: &mut Ui) -> Option<Go> {
-        let mut go = None;
-        let mut by: HashMap<(String, String, String), (Vec<(u32, String)>, usize, Selected)> = HashMap::new();
-        let mut open_ns: Vec<Item> = vec![];
-        for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
-            let pre = if self.active.len() > 1 { format!("{} · ", ctx_label(c)) } else { String::new() };
-            let mut ns_pods: HashMap<&str, usize> = HashMap::new();
-            for p in self.refs(c, Kind::Pods, "").unwrap_or_default().into_iter().filter(|p| self.ns_ok(ns_of(p)) && p["status"]["phase"] == "Running") {
-                *ns_pods.entry(ns_of(p)).or_default() += 1;
-                let (k, n) = owner(p);
-                let (kind, n) = match k.as_str() { "ReplicaSet" => (Kind::Deployments, n.rsplit_once('-').map(|x| x.0.to_string()).unwrap_or(n)), _ => match workload::kind_named(&k) { Some(k) => (k, n), None => (Kind::Pods, name_of(p).to_string()) } };
-                let e = by.entry((c.clone(), ns_of(p).to_string(), format!("{kind:?}|{n}"))).or_insert_with(|| (unsafe_bits(p), 0, Selected { ctx: c.clone(), kind, ns: ns_of(p).into(), name: n }));
-                e.1 += 1;
-            }
-            if let Some(l) = self.refs(c, Kind::NetworkPolicies, "") {
-                let with: HashSet<&str> = l.iter().map(|p| ns_of(p)).collect();
-                for (ns, n) in ns_pods {
-                    if !with.contains(ns) && !ns.starts_with("openshift") && !ns.starts_with("kube-") {
-                        open_ns.push(Item::new(Tone::Warning, vec![format!("{pre}{ns}"), "no network policy: every pod may reach its pods".into(), many(n as i64, "pod")]).go(Some(obj(c, Kind::Namespaces, "", ns))));
-                    }
-                }
-            }
-        }
-        let many_ctx = self.active.len() > 1;
-        let mut list: Vec<(u32, Item)> = by
-            .into_iter()
-            .filter(|(_, v)| !v.0.is_empty())
-            .map(|((c, ns, _), (bits, n, s))| {
-                let score: u32 = bits.iter().map(|b| b.0).sum();
-                let top = bits.iter().map(|b| b.0).max().unwrap_or(0);
-                let system = ns.starts_with("openshift") || ns.starts_with("kube-");
-                let t = if system { Tone::Muted } else if top >= 7 { Tone::Danger } else if top >= 3 { Tone::Warning } else { Tone::Info };
-                let mut words = bits;
-                words.sort_by(|a, b| b.0.cmp(&a.0));
-                let w: Vec<String> = words.iter().map(|b| b.1.clone()).collect();
-                (score, Item::new(t, vec![format!("{}{ns}/{}", if many_ctx { format!("{} · ", ctx_label(&c)) } else { String::new() }, s.name), format!("{score}"), w.iter().take(3).cloned().collect::<Vec<_>>().join(", "), s.kind.singular().into(), many(n as i64, "pod")]).tip(w.join("\n")).go(Some(Go::Object(s))))
-            })
-            .collect();
-        by_points(&mut list);
-        let risky = list.iter().filter(|l| l.1.tone == Tone::Danger).count();
-        let warn = list.iter().filter(|l| l.1.tone == Tone::Warning).count();
-        let gone = self.not_read(&[Kind::Pods, Kind::NetworkPolicies]);
-        face::show(ui, &Face { tone: if risky > 0 { Tone::Danger } else if warn + open_ns.len() > 0 { Tone::Warning } else { Tone::Success }, head: if risky > 0 { format!("{} with strong rights on their node", many(risky as i64, "workload")) } else if warn > 0 { format!("{} to look at", many(warn as i64, "workload")) } else { "Nothing that stands out".into() }, sub: "the cluster's own workloads are listed last".into(), notes: if gone.is_empty() { vec![] } else { vec![format!("Not looked at: {}.", gone.join("; "))] }, pills: vec![], facts: vec![Fact::new("Namespaces without a policy", open_ns.len().to_string())] }, Side::None);
-        ui.add_space(10.0);
-        self.bad_switch(ui);
-        let mut l = self.op_filter(list.into_iter().map(|x| x.1).collect());
-        // Stable: within a colour the highest score stays first.
-        l.sort_by_key(|i| match i.tone { Tone::Danger => 0, Tone::Warning => 1, Tone::Info => 2, _ => 3 });
-        go = table(ui, &format!("Workloads ({})", l.len()), "by what could go wrong; hover for all of it", &[("Workload", 0.32), ("Points", 0.07), ("Why", 0.41), ("Kind", 0.1), ("", 0.1)], &l, 200, "None.").or(go);
-        let mut o = self.op_filter(open_ns);
-        o.sort_by(|a, b| a.cells.cmp(&b.cells));
-        go = table(ui, &format!("Open namespaces ({})", o.len()), "", &[("Namespace", 0.3), ("", 0.5), ("", 0.2)], &o, 100, "None.").or(go);
-        go
-    }
-}
-
-/// The most points first, and those with as many by name: gathered from a map, they would otherwise be in
-/// another order each time the page is drawn.
-fn by_points(l: &mut [(u32, Item)]) {
-    l.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cells.cmp(&b.1.cells)));
 }
 
 /// The API server's own counters of old APIs that were asked for since it started.
@@ -1011,29 +829,17 @@ mod tests {
     }
 
     #[test]
-    fn rights() {
-        let r = |v: Value| lets(&v, "get", "", "secrets");
-        assert_eq!(r(json!({"verbs": ["get"], "apiGroups": [""], "resources": ["secrets"]})), Some(vec![]));
-        assert_eq!(r(json!({"verbs": ["*"], "apiGroups": ["*"], "resources": ["*"]})), Some(vec![]));
-        assert_eq!(r(json!({"verbs": ["get"], "apiGroups": [""], "resources": ["secrets"], "resourceNames": ["one"]})), Some(vec!["one".into()]));
-        assert_eq!(r(json!({"verbs": ["list"], "apiGroups": [""], "resources": ["secrets"]})), None);
-        assert_eq!(r(json!({"verbs": ["get"], "apiGroups": ["apps"], "resources": ["*"]})), None);
-        assert_eq!(subjects(&json!({"metadata": {"namespace": "n"}, "subjects": [{"kind": "ServiceAccount", "name": "a"}, {"kind": "Group", "name": "g"}]})), vec!["service account n/a", "group g"]);
-        assert!(own("group system:masters") && !own("user ann"));
-    }
-
-    #[test]
-    fn workloads_keep_their_place() {
-        // From a map like on the page, many times: always the same order.
-        let order = || {
-            let m: HashMap<String, u32> = (0..60).map(|i| (format!("shop/app-{i:02}"), i % 3)).collect();
-            let mut l: Vec<(u32, Item)> = m.into_iter().map(|(n, p)| (p, Item::new(Tone::Warning, vec![n, p.to_string()]))).collect();
-            by_points(&mut l);
-            l.into_iter().map(|x| x.1.cells[0].clone()).collect::<Vec<_>>()
-        };
-        let first = order();
-        assert_eq!(&first[..2], &["shop/app-02".to_string(), "shop/app-05".into()]);
-        assert!((0..20).all(|_| order() == first));
+    fn readiness_keeps_the_tabs_that_are_its_own() {
+        // Who may do what and what's unsafe are Security's now (Access and Findings).
+        assert_eq!(TABS, ["Upgrade", "Drain", "Expiry", "Efficiency", "Old config"]);
+        assert_eq!((TABS[EFFICIENCY], TABS[OLD_CONFIG]), ("Efficiency", "Old config"));
+        // The Upgrade tab's buttons open Drain (1) and Expiry (2).
+        assert_eq!((TABS[1], TABS[2]), ("Drain", "Expiry"));
+        let mut a = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        for (t, tab) in TABS.iter().enumerate() {
+            a.ready.tab = t;
+            assert!(!a.ready_kinds().is_empty(), "{tab} reads something");
+        }
     }
 
     #[test]
