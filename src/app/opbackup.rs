@@ -384,7 +384,8 @@ pub(super) fn cover(ns: &str, s: &Sources, now: i64) -> Cover {
             }
         }
         None => {
-            if let Some(f) = failing {
+            // A one-off backup that failed (nothing set to repeat it) doesn't make a namespace "covered".
+            if let (Some(f), false) = (failing, runs.is_empty()) {
                 Cover { failing: true, ..mk(Tone::Danger, Some(f.cause.clone())) }
             } else if runs.is_empty() {
                 Cover { uncovered: true, ..mk(Tone::Danger, Some(cause(Tone::Danger, "Nothing backs it up", "No Velero schedule or Kasten policy takes this namespace in, and no backup of it exists.", "", "Add it to a Velero schedule (includedNamespaces) or to a Kasten policy, then check that the first backup finishes."))) }
@@ -764,6 +765,9 @@ mod tests {
         let c = run("shop", vec![], daily(), fail());
         assert_eq!((c.tone, c.failing, c.cause.as_ref().unwrap().title.as_str()), (Tone::Danger, true, "The bucket isn't there"));
         assert!(run("blog", vec![], vec![], fail()).uncovered, "a failure for other namespaces says nothing of this one");
+        // A failed one-off backup of everything doesn't make an unscheduled namespace covered.
+        let manual = vec![Failure { tool: "Velero", group: "manual".into(), name: "manual".into(), ns: "velero".into(), at: Some(NOW - 3600), times: 1, covers: vec![], cause: cause(Tone::Danger, "It took too long", "x", "", "Raise the limit") }];
+        assert!(run("blog", vec![], vec![], manual).uncovered);
     }
 
     #[test]

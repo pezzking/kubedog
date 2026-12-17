@@ -78,12 +78,12 @@ Found by themselves when a cluster has them:
 
 - **Argo CD** (what needs a look and why, with what to do; the tree of what an app made and its pods; will it put a drift back by itself; apps of apps; ApplicationSets), **Flux** (where a deploy stopped, and what waits behind it), **Flagger** canaries (traffic moved, the check that failed) and Tekton
 - **OpenShift:** updates, known risks and what's in the way; and when your login has ended, a Log in button that opens the sign-in in your browser (`oc login --web`)
-- **Postgres** (CloudNativePG), **Elasticsearch** (ECK, with the operator's licence), **Pulsar**, **Silo/MinIO** (S3 storage) and **vLLM** (model servers as cards with live load and a plain-words verdict, GPUs, settings explained, why one doesn't start, KServe and inference pools)
+- **Postgres** (CloudNativePG, with a "needs a look" list and a plain verdict on whether each cluster can be restored), **Elasticsearch** (ECK, with the operator's licence), **Pulsar**, **Silo/MinIO** (S3 storage) and **vLLM** (model servers as cards with live load and a plain-words verdict, GPUs, settings explained, why one doesn't start, KServe and inference pools)
 - External Secrets and Vault, **cert-manager** (why a certificate is stuck, from its request, order and challenge, with what to do, and what uses it), KEDA, Kyverno and Gatekeeper, Crossplane
-- Rook Ceph and Longhorn, Velero and Kasten backups, Prometheus (firing alerts by the workload they're about, with what to do), GPUs, gateways and routes
+- Rook Ceph and Longhorn, Velero and Kasten backups (failed ones first with why, and disks nobody backs up in red), Prometheus (firing alerts by the workload they're about, with what to do), GPUs, gateways and routes
 - **Redis and Valkey** found by their pods, with or without an operator (a card for each: version, primary and replicas, memory against its limit, whether data is kept, whether a password is set, and what is wrong with what to do; how busy it is from its exporter, after you allow it)
 - Strimzi, MongoDB, RabbitMQ, MetalLB and Keycloak
-- **Releases** (always there): per workload its image, when it rolled out, what manages it and its Git commit
+- **Releases** (always there): per workload its image, when it rolled out, what manages it (and whether that is synced, out of sync or failing), what changed in the last day, and its Git commit
 - **Autoscaling** (always there): per workload what its HPA or KEDA says in words (at its maximum, can't read its metric, scaled to zero), and how far each node pool can still grow (cluster autoscaler, Karpenter)
 - **Proxmox** (optional): the hosts and virtual machines under the cluster
 - **Aqua Security** (optional, per cluster): per namespace the images its containers run, and what your own Aqua console found in each: critical, high, medium and low vulnerabilities, when it was scanned, or that it wasn't; a click lists them. Reads only

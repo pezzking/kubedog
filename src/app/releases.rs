@@ -3,10 +3,14 @@
 //! anyway; a link leaves the computer only when it's clicked, and nothing is asked to check it.
 
 use super::face::{many, Face, Fact, Side};
+use super::look::{look_card, worst_first as looks_worst, Look};
 use super::ops::{ago, ns_of, obj, table, text, Item};
 use super::podxray::Go;
 use super::work::{name_of, said};
 use super::*;
+
+mod gitops;
+use gitops::{argo_state, flux_state, image_changes, GitOps};
 
 const KINDS: [Kind; 3] = [Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets];
 
@@ -299,6 +303,8 @@ struct Line {
     images: Vec<String>,
     before: Option<Vec<String>>,
     by: Manager,
+    /// How the Argo CD app or Flux object that manages it is, when it was read, and where it opens.
+    gitops: Option<(GitOps, Option<Go>)>,
     commits: Vec<Commit>,
 }
 
@@ -318,6 +324,7 @@ impl KubedogApp {
         }
         if !self.power_off("flux") {
             self.read_custom(flux::KS, 60, force);
+            self.read_custom(flux::HR, 60, force);
             self.read_custom("gitrepositories.source.toolkit.fluxcd.io", 120, force);
         }
         for c in self.active.clone() {
@@ -359,7 +366,25 @@ impl KubedogApp {
         }
     }
 
+    /// How what manages a workload is, from the objects of Argo CD and Flux that were read. None when it isn't
+    /// among them (it may live in another cluster, or the superpower is off, or the account can't see it).
+    fn manager_state(&self, ctx: &str, by: &Manager, now: i64) -> Option<(GitOps, Option<Go>)> {
+        match (by.tool.as_str(), by.kind.as_str()) {
+            ("Argo CD", _) => {
+                let a = self.op_all(ctx, argo::APPS).iter().find(|a| name_of(a) == by.name && (by.ns.is_empty() || ns_of(a) == by.ns))?;
+                Some((argo_state(a, now), self.custom_go(ctx, argo::APPS, a)))
+            }
+            ("Flux", kind @ ("Kustomization" | "HelmRelease")) => {
+                let key = if kind == "Kustomization" { flux::KS } else { flux::HR };
+                let o = self.op_all(ctx, key).iter().find(|k| name_of(k) == by.name && ns_of(k) == by.ns)?;
+                Some((flux_state(kind, o), self.custom_go(ctx, key, o)))
+            }
+            _ => None,
+        }
+    }
+
     fn release_lines(&self) -> Vec<Line> {
+        let now = kube::now_secs();
         let mut out = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             let crevs = match self.answer(&format!("crevs|{c}")) {
@@ -385,7 +410,8 @@ impl KubedogApp {
                     let by = manager(o);
                     let mut commits = own_commits(o, ps);
                     commits.extend(self.applied_commit(c, &by));
-                    out.push(Line { ctx: c.clone(), kind, ns: ns_of(o).into(), name: name_of(o).into(), roll: roll_of(kind, o), at, images: images_of(ps), before, by, commits });
+                    let gitops = self.manager_state(c, &by, now);
+                    out.push(Line { ctx: c.clone(), kind, ns: ns_of(o).into(), name: name_of(o).into(), roll: roll_of(kind, o), at, images: images_of(ps), before, by, gitops, commits });
                 }
             }
         }
@@ -446,6 +472,30 @@ impl KubedogApp {
             facts.push(Fact::new("Operators", others.to_string()));
         }
         facts.push(Fact::new("With a commit", lines.iter().filter(|l| !l.commits.is_empty()).count().to_string()));
+        // The Argo CD apps and Flux objects that manage them and aren't well: one line each, however many workloads.
+        let mut looks: Vec<Look> = vec![];
+        let mut mine: Vec<Vec<String>> = vec![];
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for l in &lines {
+            let Some((g, go)) = l.gitops.as_ref().filter(|(g, _)| g.needs_look()) else { continue };
+            let key = format!("{}|{}|{}|{}|{}", l.ctx, l.by.tool, l.by.kind, l.by.ns, l.by.name);
+            if let Some(i) = seen.get(&key) {
+                mine[*i].push(format!("{}/{}", l.ns, l.name));
+                continue;
+            }
+            seen.insert(key, looks.len());
+            mine.push(vec![format!("{}/{}", l.ns, l.name)]);
+            let name = if multi { format!("{} · {}", ctx_label(&l.ctx), l.by.words()) } else { l.by.words() };
+            let why = g.cause.clone().unwrap_or_else(|| argo::cause(g.tone, g.word.clone(), "It is not as Git says.", "", "Open it: its page says what differs."));
+            looks.push(Look { tone: g.tone, name, state: g.word.clone(), cause: why, tip: String::new(), go: go.clone() });
+        }
+        for (k, names) in looks.iter_mut().zip(&mine) {
+            k.tip = format!("Manages {} here: {}", many(names.len() as i64, "workload"), some_names(names));
+        }
+        looks_worst(&mut looks);
+        if !looks.is_empty() {
+            facts.push(Fact::new("GitOps to look at", looks.len().to_string()));
+        }
         let mut go: Option<Go> = None;
         self.page_scroll().id_salt("releases").show(ui, |ui| {
             face::show(ui, &Face { tone, head, sub: "the image each workload runs, when it rolled out, what manages it and its commit, the newest first".into(), notes, pills: vec![], facts }, Side::None);
@@ -454,11 +504,21 @@ impl KubedogApp {
             let items: Vec<Item> = lines
                 .iter()
                 .map(|l| {
-                    let (t, when) = match &l.roll {
+                    let (mut t, when) = match &l.roll {
                         Roll::Stuck(_) => (Tone::Danger, "stopped".to_string()),
                         Roll::Rolling => (Tone::Info, "rolling out".to_string()),
                         Roll::Paused => (Tone::Muted, "paused".to_string()),
                         Roll::Done => (Tone::Success, if l.at.is_some() { ago(now, l.at) } else { "not known".into() }),
+                    };
+                    // A rollout that is done is still a row to look at when what manages it isn't well.
+                    if let Some((g, _)) = l.gitops.as_ref().filter(|(g, _)| g.needs_look()) {
+                        if t == Tone::Success || t == Tone::Muted {
+                            t = g.tone;
+                        }
+                    }
+                    let by_words = match &l.gitops {
+                        Some((g, _)) => format!("{} · {}", l.by.words(), g.word.to_lowercase()),
+                        None => l.by.words(),
                     };
                     let imgs: Vec<String> = l.images.iter().map(|i| short_image(i)).collect();
                     let img = match imgs.as_slice() {
@@ -484,19 +544,48 @@ impl KubedogApp {
                     if let Some(b) = l.before.as_ref().filter(|b| **b != l.images) {
                         tip.push(format!("Before: {}", b.iter().map(|i| short_image(i)).collect::<Vec<_>>().join(", ")));
                     }
-                    tip.push(format!("Managed by {}", l.by.words()));
+                    tip.push(format!("Managed by {}", by_words));
+                    if let Some(c) = l.gitops.as_ref().and_then(|(g, _)| g.cause.as_ref()).filter(|c| matches!(c.tone, Tone::Danger | Tone::Warning)) {
+                        tip.push(format!("{}. {}", c.title, c.why));
+                        if !c.todo.is_empty() {
+                            tip.push(format!("What to do: {}", c.todo));
+                        }
+                    }
                     for c in &l.commits {
                         tip.push(format!("Commit {} from {}{}", c.sha, c.from, if c.url.is_some() { "" } else { " (where its repository is isn't said)" }));
                     }
                     if pick.and_then(|c| c.url.as_ref()).is_some() {
                         tip.push("Click the commit to open it in the browser.".into());
                     }
-                    Item::new(t, vec![full, when, img, l.by.words(), commit]).tip(tip.join("\n")).go(Some(obj(&l.ctx, l.kind, &l.ns, &l.name))).link(4, pick.and_then(|c| c.url.clone()))
+                    Item::new(t, vec![full, when, img, by_words, commit]).tip(tip.join("\n")).go(Some(obj(&l.ctx, l.kind, &l.ns, &l.name))).link(4, pick.and_then(|c| c.url.clone()))
                 })
                 .collect();
+            go = look_card(ui, "GitOps to look at", "what manages these workloads isn't well: why, and what to do", &looks, 5).or(go.take());
+            let mut day: Vec<&Line> = lines.iter().filter(|l| l.at.is_some_and(|t| now - t < 86_400)).collect();
+            day.sort_by(|a, b| b.at.cmp(&a.at));
+            let changed: Vec<Item> = day
+                .iter()
+                .map(|l| {
+                    let what = image_changes(l.before.as_deref(), &l.images);
+                    let full = if multi { format!("{} · {}/{}", ctx_label(&l.ctx), l.ns, l.name) } else { format!("{}/{}", l.ns, l.name) };
+                    let by = match &l.gitops {
+                        Some((g, _)) => format!("{} · {}", l.by.words(), g.word.to_lowercase()),
+                        None => l.by.words(),
+                    };
+                    let t = match &l.roll {
+                        Roll::Stuck(_) => Tone::Danger,
+                        Roll::Rolling => Tone::Info,
+                        _ => Tone::Success,
+                    };
+                    Item::new(t, vec![full, ago(now, l.at), what.join("; "), by]).tip(format!("{} since {}\n{}", l.kind.singular(), l.at.map(pod::when).unwrap_or_default(), what.join("\n"))).go(Some(obj(&l.ctx, l.kind, &l.ns, &l.name)))
+                })
+                .collect();
+            let changed = self.op_filter(changed);
+            go = table(ui, &format!("Changed in the last day ({})", changed.len()), "the image tags before and after, the newest first", &[("Workload", 0.28), ("Rolled out", 0.12), ("What changed", 0.36), ("Managed by", 0.24)], &changed, 12, "Nothing rolled out in the last day.").or(go.take());
+            ui.add_space(12.0);
             let items = self.op_filter(items);
             let none = if gone.is_empty() { "None.".to_string() } else { format!("None that could be read: {}.", gone.join("; ")) };
-            go = table(ui, &format!("Workloads ({})", items.len()), "what's stopped or rolling out first, then the newest", &[("Workload", 0.27), ("Rolled out", 0.13), ("Image", 0.23), ("Managed by", 0.25), ("Commit", 0.12)], &items, 400, &none);
+            go = table(ui, &format!("Workloads ({})", items.len()), "what's stopped or rolling out first, then the newest", &[("Workload", 0.27), ("Rolled out", 0.13), ("Image", 0.23), ("Managed by", 0.25), ("Commit", 0.12)], &items, 400, &none).or(go.take());
             said(ui, "A commit is taken from an image tag, a change cause, OCI labels put on the workload as annotations, or what Argo CD or Flux applied. Its link opens only when clicked; nothing is asked to check that it exists.", TEXT_PLACEHOLDER());
             ui.add_space(20.0);
         });

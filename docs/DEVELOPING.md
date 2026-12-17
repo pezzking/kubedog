@@ -94,7 +94,7 @@ platform-specific.
 | `src/app/work.rs` | Workload pages |
 | `src/app/objects.rs` | Pages of all other kinds, and the workloads summary and map |
 | `src/app/powers.rs` | Superpowers: Auto, On, Off, and finding out what's there |
-| `src/app/ops.rs`, `argo.rs` (the deciding functions) with `argoview.rs` (drawing), `flux.rs`, `flagger.rs`, `opsec.rs`, `opinfra.rs`, `opnet.rs` | Operators' pages |
+| `src/app/ops.rs`, `argo.rs` (the deciding functions) with `argoview.rs` (drawing), `flux.rs`, `flagger.rs`, `opsec.rs`, `opinfra.rs`, `opnet.rs`, `opbackup.rs` (backups), `look.rs` (the "needs a look" card), `pg/front.rs` (Postgres list and verdicts), `releases/gitops.rs` | Operators' pages |
 | `src/app/attention.rs` | Needs a look: what each superpower hands over (`SOURCES`), the order, the page |
 | `src/app/incident.rs`, `detect.rs`, `loghunt.rs`, `connect.rs`, `compare.rs` | Incident Room |
 | `src/app/picks.rs` | Several rows of a list at once |

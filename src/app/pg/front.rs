@@ -88,14 +88,14 @@ pub(super) fn restore(i: &RestoreIn) -> Restore {
     let arch = if has_store { cond(c, "ContinuousArchiving") } else { None };
     if let Some(a) = arch.filter(|a| a["status"].as_str() == Some("False")) {
         let said = text_of(&a["message"]);
-        let (why_todo, tail) = match explain_store(&said) {
-            Some((_, w, d)) => (d.to_string(), format!(" {w}")),
-            None => ("Read the logs of the primary instance: the archive command's error says why. Until it works the log of changes piles up on the disk.".to_string(), String::new()),
+        let why_todo = match explain_store(&said) {
+            Some((_, _, d)) => d.to_string(),
+            None => "Read the logs of the primary instance: the archive command's error says why. Until it works the log of changes piles up on the disk.".to_string(),
         };
         return mk(
             Tone::Danger,
             format!("Restorable only to the last backup, {ago} ago"),
-            cause(Tone::Danger, format!("Restorable only to the last backup, {ago} ago"), format!("Archiving of the log of changes (WAL) is failing, so nothing written after that backup can be replayed: a restore would lose all of it.{tail}"), &said, why_todo),
+            cause(Tone::Danger, format!("Restorable only to the last backup, {ago} ago"), "Archiving of the log of changes (WAL) is failing, so nothing written after that backup can be replayed: a restore would lose all of it.", &said, why_todo),
         );
     }
     let late = match (period, i.schedules.is_some()) {
@@ -112,7 +112,7 @@ pub(super) fn restore(i: &RestoreIn) -> Restore {
         let last_sched = i.schedules.and_then(|l| l.iter().filter_map(|s| s["status"]["lastScheduleTime"].as_str().and_then(kube::parse_time)).max());
         let (why, said, todo) = if let Some(m) = failed.as_ref() {
             match explain_store(m) {
-                Some((t, w, d)) if !m.is_empty() => (format!("The newest backup failed: {}. {w}", t.to_lowercase()), m.clone(), d.to_string()),
+                Some((t, _, d)) if !m.is_empty() => (format!("The newest backup failed: {}.", t.to_lowercase()), m.clone(), d.to_string()),
                 _ => ("The newest backup failed, so the one before it is still the last that can be restored.".to_string(), m.clone(), "Open the backups below: the newest one's error says why.".to_string()),
             }
         } else if let Some(l) = last_sched.filter(|l| now - l > allowed_age(period)) {
@@ -265,7 +265,10 @@ impl KubedogApp {
             let Some(first) = causes.iter().find(|c| matches!(c.tone, Tone::Danger | Tone::Warning)).cloned() else { continue };
             let more: Vec<String> = causes.iter().filter(|x| matches!(x.tone, Tone::Danger | Tone::Warning) && x.title != first.title).map(|x| format!("Also: {}", x.title)).collect();
             let name = if multi { format!("{} · {}/{}", ctx_label(&id.ctx), id.ns, id.name) } else { format!("{}/{}", id.ns, id.name) };
-            rows.push(Look { tone: first.tone, name, state: c["status"]["phase"].as_str().unwrap_or("").to_string(), cause: first, tip: more.join("\n"), go: Some(id.clone()) });
+            // At the right: what it is doing, or (when the worst is about backups) the restore verdict.
+            let verdict = self.pg_restore(id, c);
+            let state = if first.title == verdict.cause.title { verdict.short.clone() } else { c["status"]["phase"].as_str().unwrap_or("").to_string() };
+            rows.push(Look { tone: first.tone, name, state, cause: first, tip: more.join("\n"), go: Some(id.clone()) });
         }
         worst_first(&mut rows);
         look_card(ui, "Needs a look", "the worst first: why, and what to do", &rows, 6)
@@ -374,7 +377,7 @@ mod tests {
         let r = verdict(&cluster(Some(3600), Some(("False", "AccessDenied while archiving 000000010000000000000007"))), Some(vec![]), Some(vec![sched("0 0 2 * * *", false)]));
         assert_eq!(r.tone, Tone::Danger);
         assert_eq!(r.short, "Restorable only to the last backup, 60m ago");
-        assert!(r.cause.why.contains("would lose all of it") && r.cause.why.contains("credentials"), "{}", r.cause.why);
+        assert!(r.cause.why.contains("would lose all of it") && r.cause.todo.contains("credentials"), "{}", r.cause.why);
         assert!(r.cause.said.starts_with("AccessDenied"));
         // Without a store CloudNativePG calls archiving fine and archives nothing: not a verdict on it.
         let mut c = cluster(Some(3600), Some(("False", "x")));

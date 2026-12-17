@@ -349,8 +349,8 @@ The short version is in the [README](../README.md). This is the whole list.
     only after a click on "Check the secrets' times". Accounts that see some namespaces are told only those are
     looked at.
 - **Operators:** pages for Argo CD, External Secrets and Vault, cert-manager, KEDA, Rook Ceph,
-  Prometheus, gateways and routes, GPUs, backups (Velero, Kasten), Flux as a chain, Flagger's canaries;
-  Strimzi, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
+  Prometheus, gateways and routes, GPUs, backups (Velero, Kasten; see below), Flux as a chain, Flagger's canaries;
+  Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
   and conditions. They appear by themselves when a cluster has them.
   - **Certificates: why one is stuck, and what uses it.** A card lists the certificates that need a look, the worst
     first. For each: its request, order and challenge as cert-manager made them, and the issuer, read as one chain
@@ -670,6 +670,11 @@ The short version is in the [README](../README.md). This is the whole list.
   server, "Trust for all of Kubedog (shared)" puts it there straight away. They travel in a settings file (they are
   certificates, not secrets). A login is asked for again when what its server trusts changes.
 - **Postgres (CloudNativePG):**
+  - The list starts with "Needs a look": clusters that aren't healthy or can't be restored, the worst first, each
+    with why in plain words and what to do (waiting for a person, failing over, instances not ready, no standby,
+    certificates running out). Every cluster says whether it can be restored: no backup store, no finished
+    backup, archiving of the log of changes failing (then only the last backup can be restored), the newest
+    backup late against its schedule (and why: it failed, the schedule hasn't fired, none is set), or fine.
   - A page per cluster: a live replication map, health checks, write activity and lag, instances,
     backups and the window that can be restored, addresses, databases, roles, certificates.
   - The map also shows on the pod page of each instance.
@@ -708,8 +713,18 @@ The short version is in the [README](../README.md). This is the whole list.
   `org.opencontainers.image.revision` and similar annotations, or the commit Argo CD synced or Flux applied. The
   commit is a link when its repository is known and on GitHub, GitLab, Bitbucket, Gitea, Codeberg or Azure DevOps;
   it opens in the browser only on a click, and nothing is asked to check it. What's stopped or rolling out comes
-  first, then the newest. Lists that couldn't be read, and namespaces not read, are said above the table. Reading
-  only.
+  first, then the newest. Lists that couldn't be read, and namespaces not read, are said above the table. The
+  "managed by" cell says the state of the Argo CD app or Flux Kustomization or Helm release (synced, out of sync,
+  degraded, failing, suspended); the ones to look at are listed above the table with why and what to do, one
+  line per manager. "Changed in the last day" lists what rolled out since yesterday with the image tags before
+  and after. Reading only.
+- **Backups (Velero, Kasten):** reading only. "Failed, paused or late" lists, the worst first, failed backups
+  (the newest per schedule, until a later one is good), unavailable storage locations, paused or quiet schedules
+  and Kasten actions that failed, each with why in plain words (credentials, bucket, certificate, network, time
+  limit, snapshot, full store, no location profile) and what to do. "Disks nobody backs up" lists, in red, the
+  namespaces that have claims but that no Velero schedule or Kasten policy takes in. "What's covered" has per
+  namespace the newest good backup against what is set to make the next (a schedule's period is an average read
+  from its cron line), what made it, and the claims and size.
 - **Argo CD:** reading only. The front page counts apps by sync and health (a click on a figure filters the list),
   lists the ones that need a look, the worst first, each with why in plain words and what to do, and can group the
   apps by project, destination (cluster and namespace) or ApplicationSet. The ApplicationSets are listed with what

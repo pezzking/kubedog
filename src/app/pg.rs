@@ -704,7 +704,7 @@ impl KubedogApp {
                 let verdicts: Vec<front::Restore> = all.iter().map(|(id, c)| self.pg_restore(id, c)).collect();
                 let (cant, late) = (verdicts.iter().filter(|r| r.tone == Tone::Danger).count(), verdicts.iter().filter(|r| r.tone == Tone::Warning).count());
                 if cant > 0 {
-                    pill(ui, &format!("{cant} can't be restored as it should"), DANGER());
+                    pill(ui, &format!("{cant} can't be restored fully"), DANGER());
                 }
                 if late > 0 {
                     pill(ui, &format!("{late} with backups to look at"), WARNING());
@@ -1453,8 +1453,15 @@ pub(super) fn panel(ui: &mut Ui, title: &str, hint: &str) {
 }
 
 pub(super) fn pill(ui: &mut Ui, text: &str, col: Color32) {
+    // In a row that wraps, a pill that doesn't fit goes to the next row whole, not squeezed.
+    if ui.layout().main_wrap() {
+        let need = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(z(12.0)), col).size().x + 20.0;
+        if ui.available_width() < need && ui.available_width() < ui.max_rect().width() - 1.0 {
+            ui.end_row();
+        }
+    }
     Frame::new().fill(col.gamma_multiply(0.13)).stroke(Stroke::new(1.0, col.gamma_multiply(0.45))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(9, 2)).show(ui, |ui| {
-        ui.label(RichText::new(text).size(z(12.0)).color(col));
+        ui.add(egui::Label::new(RichText::new(text).size(z(12.0)).color(col)).wrap_mode(egui::TextWrapMode::Extend));
     });
 }
 
