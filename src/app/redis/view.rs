@@ -564,11 +564,7 @@ fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
 /// The checks, each with its whole text: what to do is the point here, so nothing is cut.
 fn check_list(ui: &mut Ui, list: &[Check]) {
     let (short, long): (Vec<&Check>, Vec<&Check>) = list.iter().partition(|c| c.detail.len() <= 70);
-    // The hint counts every check, also the long ones drawn below, so it never says all is well above a problem.
-    let bad = list.iter().filter(|c| matches!(c.tone, Tone::Danger | Tone::Warning)).count();
-    let hint = if bad == 0 { "everything looks good".to_string() } else { format!("{bad} to look at, each with what to do") };
-    pg::panel(ui, "Health checks", &hint);
-    pg::check_rows(ui, &short.into_iter().cloned().collect::<Vec<_>>());
+    pg::check_panel_of(ui, list, &short.into_iter().cloned().collect::<Vec<_>>());
     for c in long {
         ui.add_space(6.0);
         let col = tone_color(c.tone);

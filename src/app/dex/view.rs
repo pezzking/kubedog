@@ -4,7 +4,7 @@
 
 use super::judge::{self, State};
 use super::*;
-use crate::app::pg::{check_panel, label_at, pill, Check};
+use crate::app::pg::{label_at, pill, Check};
 
 /// What a click on the page asks the app to do.
 #[derive(Default)]
@@ -731,7 +731,7 @@ fn r_http(m: &Model, name: &str) -> Option<podxray::Go> {
 /// The notes, each with its whole text: what to do is the point here, so nothing is cut.
 fn check_list(ui: &mut Ui, list: &[Check]) {
     let (short, long): (Vec<&Check>, Vec<&Check>) = list.iter().partition(|c| c.detail.len() <= 70);
-    check_panel(ui, &short.into_iter().cloned().collect::<Vec<_>>());
+    pg::check_panel_of(ui, list, &short.into_iter().cloned().collect::<Vec<_>>());
     for c in long {
         ui.add_space(6.0);
         let col = tone_color(c.tone);

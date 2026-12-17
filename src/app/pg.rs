@@ -1492,11 +1492,16 @@ fn address(ui: &mut Ui, what: &str, note: &str, addr: &str, act: &mut Vec<PgClic
 }
 
 pub(super) fn check_panel(ui: &mut Ui, list: &[Check]) {
-    let bad = list.iter().filter(|c| c.tone == Tone::Danger).count();
-    let warn = list.iter().filter(|c| c.tone == Tone::Warning).count();
-    let hint = if bad + warn == 0 { "everything looks good".to_string() } else { format!("{} to look at", bad + warn) };
+    check_panel_of(ui, list, list);
+}
+
+/// The heading counts `all` (also checks drawn elsewhere, below it), so it never says all is well above a problem;
+/// the rows are `rows`.
+pub(super) fn check_panel_of(ui: &mut Ui, all: &[Check], rows: &[Check]) {
+    let n = all.iter().filter(|c| matches!(c.tone, Tone::Danger | Tone::Warning)).count();
+    let hint = if n == 0 { "everything looks good".to_string() } else { format!("{n} to look at") };
     panel(ui, "Health checks", &hint);
-    check_rows(ui, list);
+    check_rows(ui, rows);
 }
 
 /// The checks, one a line, without a heading.
