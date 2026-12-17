@@ -364,6 +364,10 @@ impl KubedogApp {
         if o.id == "argo" && self.powers.sel.is_some() {
             k.extend([Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::Jobs]);
         }
+        // The pods behind each object of the generic pages (opwhyview.rs).
+        if !self.power_off(o.id) && opwhyview::wants_pods(o.id) && !k.contains(&Kind::Pods) {
+            k.push(Kind::Pods);
+        }
         k
     }
 

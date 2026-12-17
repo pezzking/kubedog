@@ -2,7 +2,7 @@
 //! made for them, which shows what their own definitions say.
 
 use super::dash::{at, line};
-use super::face::{many, Face, Side};
+use super::face::{many, Face};
 use super::pg::{label_at, panel};
 use super::podxray::Go;
 use super::powers::OPS;
@@ -318,33 +318,10 @@ impl KubedogApp {
         table(ui, &format!("{title} ({})", items.len()), "", &heads, &items, 40, &self.op_missing(key).unwrap_or("None.".into()))
     }
 
-    /// An operator's kinds, by the columns and conditions they define themselves.
+    /// An operator's kinds, by the columns and conditions they define themselves, with why and what to do
+    /// (opwhyview.rs).
     fn generic_page(&mut self, ui: &mut Ui, op: &powers::Op) -> Option<Go> {
-        let mut go = None;
-        let mut all: Vec<Item> = vec![];
-        let mut tables: Vec<(String, Vec<(String, f32)>, Vec<Item>, Option<String>)> = vec![];
-        for key in op.find.iter().chain(op.more) {
-            let Some((title, heads, items)) = self.kind_items(key) else { continue };
-            if op.find.contains(key) {
-                all.extend(items.iter().map(|i| Item::new(i.tone, i.cells.clone())));
-            }
-            tables.push((title, heads, items, self.op_missing(key)));
-        }
-        face::show(ui, &summary(&all, "object"), Side::None);
-        ui.add_space(10.0);
-        self.bad_switch(ui);
-        if tables.is_empty() {
-            said(ui, "The open clusters don't have it, or your account can't see it.", TEXT_SUBTLE());
-        }
-        for (title, heads, items, missing) in tables {
-            let mut items = self.op_filter(items);
-            worst_first(&mut items);
-            let heads: Vec<(&str, f32)> = heads.iter().map(|h| (h.0.as_str(), h.1)).collect();
-            if let Some(g) = table(ui, &format!("{title} ({})", items.len()), "", &heads, &items, 60, missing.as_deref().unwrap_or("None.")) {
-                go = Some(g);
-            }
-        }
-        self.other_kinds(ui, op).or(go)
+        self.why_page(ui, op)
     }
 
     /// An operator's other kinds, unread: a button for each.

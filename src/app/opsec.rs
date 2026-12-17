@@ -42,7 +42,7 @@ pub(super) fn es_state(o: &Value, now: i64) -> (Tone, String, String) {
     let Some(c) = pod::cond(o, "Ready") else { return (Tone::Warning, "Not synced yet".into(), String::new()) };
     let msg = truncate(c["message"].as_str().unwrap_or(""), 300);
     if c["status"] != "True" {
-        return (Tone::Danger, face::spaced(c["reason"].as_str().unwrap_or("Not ready")), msg);
+        return (Tone::Danger, "Not synced".into(), msg);
     }
     let every = seconds(o["spec"]["refreshInterval"].as_str().unwrap_or("1h")).unwrap_or(3600);
     let last = pod::time_of(&o["status"]["refreshTime"]);
@@ -103,25 +103,55 @@ impl KubedogApp {
         let mut go = None;
         let now = kube::now_secs();
         let users = self.secret_users();
-        let items: Vec<Item> = self
-            .op_items(ES)
-            .into_iter()
-            .map(|(c, o)| {
-                let (t, w, why) = es_state(o, now);
-                let target = o["spec"]["target"]["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(name_of(o)).to_string();
-                let used = users.get(&(c.to_string(), ns_of(o).to_string(), target.clone())).cloned().unwrap_or_default();
-                let names: Vec<String> = used.iter().map(|u| u.1.clone()).collect();
-                let keys = o["spec"]["data"].as_array().map(|a| a.len()).unwrap_or(0) + o["spec"]["dataFrom"].as_array().map(|a| a.len()).unwrap_or(0);
-                Item::new(t, vec![self.full_name(c, o), w, why.clone(), text(&o["spec"]["secretStoreRef"]["name"]), target, if names.is_empty() { "-".into() } else { some_names(&names) }, ago(now, pod::time_of(&o["status"]["refreshTime"]))])
-                    .tip(format!("{}\n{}\n{why}\nused by: {}", self.full_name(c, o), many(keys as i64, "value"), if names.is_empty() { "nothing found".into() } else { names.join(", ") }))
-                    .go(self.custom_go(c, ES, o))
-            })
-            .collect();
+        // The store an external secret reads from, when the stores of its cluster were read.
+        let store_of = |c: &str, o: &Value| -> super::opwhy::Store {
+            let sref = &o["spec"]["secretStoreRef"];
+            let whole = sref["kind"] == "ClusterSecretStore";
+            let key = STORES[whole as usize];
+            let read = self.crd_index(key).and_then(|i| self.crds.get(i as usize)).and_then(|k| self.lists.get(&Self::custom_list_key(c, k))).map(|l| l.fetched.is_some() && l.error.is_none()).unwrap_or(false);
+            if !read || text(&sref["name"]).is_empty() {
+                return super::opwhy::Store::Unknown;
+            }
+            match self.op_all(c, key).iter().find(|s| name_of(s) == text(&sref["name"]) && (whole || ns_of(s) == ns_of(o))) {
+                Some(s) => super::opwhy::store_state(s),
+                None => super::opwhy::Store::Missing,
+            }
+        };
+        let mut attn: Vec<super::opwhyview::Attn> = vec![];
+        let mut items: Vec<Item> = vec![];
+        for (c, o) in self.op_items(ES) {
+            let (t, w, _) = es_state(o, now);
+            let target = o["spec"]["target"]["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(name_of(o)).to_string();
+            let used = users.get(&(c.to_string(), ns_of(o).to_string(), target.clone())).cloned().unwrap_or_default();
+            let names: Vec<String> = used.iter().map(|u| u.1.clone()).collect();
+            let keys = o["spec"]["data"].as_array().map(|a| a.len()).unwrap_or(0) + o["spec"]["dataFrom"].as_array().map(|a| a.len()).unwrap_or(0);
+            let causes = super::opwhy::es_causes(o, now, &store_of(c, o), &names);
+            // What the state says, no better than its worst cause.
+            let t = causes.iter().map(|c| c.tone).fold(t, |a, b| if super::argo::rank_of(b) < super::argo::rank_of(a) && !(b == Tone::Info && a == Tone::Success) { b } else { a });
+            let why = super::opwhyview::why_cell(&causes);
+            let why = if causes.is_empty() { String::new() } else { why };
+            let tip = causes.iter().map(super::opwhyview::cause_text).collect::<Vec<_>>().join("\n\n");
+            if super::argo::needs_look(&causes) {
+                attn.push(super::opwhyview::Attn { name: self.full_name(c, o), right: w.clone(), tone: t, causes: causes.clone(), go: self.custom_go(c, ES, o) });
+            }
+            items.push(
+                Item::new(t, vec![self.full_name(c, o), w, why, text(&o["spec"]["secretStoreRef"]["name"]), target, if names.is_empty() { "-".into() } else { some_names(&names) }, ago(now, pod::time_of(&o["status"]["refreshTime"]))])
+                    .tip(format!("{}\n{}\n\n{tip}\nused by: {}", self.full_name(c, o), many(keys as i64, "value"), if names.is_empty() { "nothing found".into() } else { names.join(", ") }))
+                    .go(self.custom_go(c, ES, o)),
+            );
+        }
         // Stores.
         let mut stores: Vec<Item> = vec![];
         for key in STORES {
             for (c, o) in self.op_items(key) {
-                let v = face::generic(o);
+                let mut v = face::generic(o);
+                let causes = super::opwhy::object_causes("secrets", "SecretStore", o, now, None);
+                if let Some(t) = causes.iter().map(|c| c.tone).min_by_key(|t| super::argo::rank_of(*t)).filter(|t| super::argo::rank_of(*t) < super::argo::rank_of(v.0) && *t != Tone::Info) {
+                    v.0 = t;
+                }
+                if super::argo::needs_look(&causes) {
+                    attn.push(super::opwhyview::Attn { name: format!("Store {}", self.full_name(c, o)), right: v.1.clone(), tone: v.0, causes, go: self.custom_go(c, key, o) });
+                }
                 let provider = o["spec"]["provider"].as_object().and_then(|m| m.keys().next().cloned()).unwrap_or_default();
                 let whole = key.starts_with("cluster");
                 let n = self.op_all(c, ES).iter().filter(|e| e["spec"]["secretStoreRef"]["name"].as_str() == Some(name_of(o)) && (whole == (e["spec"]["secretStoreRef"]["kind"] == "ClusterSecretStore")) && (whole || ns_of(e) == ns_of(o))).count();
@@ -142,6 +172,11 @@ impl KubedogApp {
                     (_, _, Some("true")) => (Tone::Success, "Unsealed, active"),
                     _ => (Tone::Success, "Unsealed, standby"),
                 };
+                if sealed == "true" {
+                    if let Some(r) = super::opwhy::explain("secrets", "", "vault is sealed") {
+                        attn.push(super::opwhyview::Attn { name: format!("Vault {}", self.full_name(c, p)), right: "Sealed".into(), tone: Tone::Danger, causes: vec![super::argo::cause(Tone::Danger, r.1, r.2, "", r.3)], go: Some(obj(c, Kind::Pods, ns_of(p), name_of(p))) });
+                    }
+                }
                 vaults.push(Item::new(t, vec![self.full_name(c, p), w.into(), text(&l["vault-version"]), text(&p["spec"]["nodeName"])]).go(Some(obj(c, Kind::Pods, ns_of(p), name_of(p)))));
             }
         }
@@ -158,6 +193,8 @@ impl KubedogApp {
         face::show(ui, &f, Side::None);
         ui.add_space(10.0);
         self.bad_switch(ui);
+        attn.sort_by_key(|a| a.causes.first().map(|c| super::argo::rank_of(c.tone)));
+        go = super::opwhyview::attention_card(ui, "secrets", "Needs a look", "the worst first: why, and what to do", &attn, (!items.is_empty()).then_some("no external secret or store is failing")).or(go);
         if !vaults.is_empty() {
             let mut v = self.op_filter(vaults);
             worst_first(&mut v);

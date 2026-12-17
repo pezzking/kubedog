@@ -38,6 +38,8 @@ mod powers;
 mod ops;
 mod argo;
 mod argoview;
+mod opwhy;
+mod opwhyview;
 mod flux;
 mod flagger;
 mod releases;

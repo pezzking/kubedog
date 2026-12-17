@@ -370,6 +370,18 @@ The short version is in the [README](../README.md). This is the whole list.
     node exporter, cert-manager, Alertmanager, Prometheus, etcd), the alert's own text, and a Runbook link that only
     opens on a click. Clicking a group opens the workload. The alerts that fire on purpose (Watchdog) are named
     apart. Silences aren't read.
+  - **Why and what to do** (reading only): on the pages of Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and
+    Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak, every object has a state and a Why column made from its
+    conditions, its status fields (Longhorn robustness and disks, Gatekeeper pod errors, Kyverno ready, MetalLB pools
+    full, a phase stuck in Pending) and its pause marks and finalizers. Common failure messages of each operator are
+    turned into plain words with what to do; a message not known is shown as it is, never hidden. The pods behind
+    each object (found by the operator's labels and owners) show with their state, restarts and, for Tekton, the
+    step that failed. A "Needs a look" card lists the objects that are not well, the worst first, and the operator's
+    own pods. If the pods list was not read (a limited account), the page says so and does not call it fine.
+    Flux: each stop in "Where it stopped" has why (source not reachable, login failed, chart or kustomize build
+    failed, a step before it not ready, suspended, gave up retrying) and what to do. External Secrets: each
+    ExternalSecret and store has why it doesn't sync (store not ready, provider refused, key or property not found,
+    refresh failing), whether its store is there, and a sealed Vault is said. The rules are in `opwhy.rs`.
   - **GPUs: why something waits.** On the GPU page, pods that ask for a GPU (`nvidia.com/gpu`, MIG slices,
     `amd.com/gpu` and the like) and aren't placed, and device claims (dynamic resource allocation) not given their
     devices, each with a verdict: *none left* (the GPUs it may use are all taken) or *none fits* (no node has that

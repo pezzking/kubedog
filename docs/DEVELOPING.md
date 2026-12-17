@@ -100,6 +100,7 @@ platform-specific.
 | `src/app/powers.rs` | Superpowers: Auto, On, Off, and finding out what's there |
 | `src/app/ops.rs`, `argo.rs` (the deciding functions) with `argoview.rs` (drawing), `flux.rs`, `flagger.rs`, `opsec.rs`, `opinfra.rs`, `opnet.rs`, `opbackup.rs` (backups), `look.rs` (the "needs a look" card), `pg/front.rs` (Postgres list and verdicts), `releases/gitops.rs` | Operators' pages |
 | `src/app/attention.rs` | Needs a look: what each superpower hands over (`SOURCES`), the order, the page |
+| `src/app/opwhy.rs` (the rules: failure messages to why and what to do, conditions, pods behind an object; tested) with `opwhyview.rs` (the generic page and the "Needs a look" card) | Why and what to do for Kafka, Redis, MongoDB, RabbitMQ, Tekton, Policies, Crossplane, Longhorn, MetalLB, Keycloak, Flux and External Secrets |
 | `src/app/incident.rs`, `detect.rs`, `loghunt.rs`, `connect.rs`, `compare.rs` | Incident Room |
 | `src/app/picks.rs` | Several rows of a list at once |
 | `src/app/live.rs` | Lists read as they download and kept current by a watch (`kubectl get --raw`): the paths per kind, the reader of a list that is still arriving, the watches and what ends them |

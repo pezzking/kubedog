@@ -1,8 +1,11 @@
 //! Flux as a chain: its sources, then Kustomizations and Helm releases in the order they wait for each other;
 //! where a deploy stopped, how much waits behind it, and the revision that runs next to the one that was tried.
 
+use super::argo::{cause, rank_of, Cause};
 use super::face::{many, Face, Side};
 use super::ops::{ago, table, text, Item};
+use super::opwhy::explain;
+use super::opwhyview::{attention_card, cause_text, why_cell, Attn};
 use super::podxray::Go;
 use super::*;
 
@@ -91,6 +94,11 @@ pub(super) struct Node {
     pub tried: String,
     pub since: Option<i64>,
     pub needs: Vec<(Need, Id)>,
+    /// The reason and the whole message of its Ready condition, and what Stalled says: the rules read these (`why`
+    /// is the one that's shown as it is).
+    pub reason: String,
+    pub ready_msg: String,
+    pub stalled: Option<String>,
 }
 
 /// "main@sha1:<40 hex>" → "main@0123abcd"; "sha256:<hex>" → its first 12; "1.2.3@sha256:…" → "1.2.3".
@@ -195,7 +203,9 @@ pub(super) fn node_of(kind: &str, o: &Value) -> Node {
         }
         _ => {}
     }
-    Node { id: (kind.to_string(), ns, name), st: state, why, applied, tried, since: ready.and_then(|c| pod::time_of(&c["lastTransitionTime"])), needs }
+    let reason = text(&ready.map(|c| &c["reason"]).unwrap_or(&Value::Null));
+    let stalled = cond(o, "Stalled").filter(|c| c["status"] == "True").map(|c| text(&c["message"]));
+    Node { id: (kind.to_string(), ns, name), st: state, why, applied, tried, since: ready.and_then(|c| pod::time_of(&c["lastTransitionTime"])), needs, reason, ready_msg: ready.map(|c| text(&c["message"])).unwrap_or_default(), stalled }
 }
 
 /// A need that isn't among what was read: whether it could have been seen (then it isn't there).
@@ -356,6 +366,46 @@ pub(super) fn why_of(c: &Chain, nodes: &[Node], i: usize) -> String {
     nodes[i].why.clone()
 }
 
+/// Why one is where it is, as causes: what to do for each, the worst first. Empty for one that is well or only
+/// being worked on.
+pub(super) fn causes_of(c: &Chain, nodes: &[Node], i: usize) -> Vec<Cause> {
+    let x = &nodes[i];
+    let mut out: Vec<Cause> = vec![];
+    if let Some(m) = c.lacks(i) {
+        let (title, todo) = match m.need {
+            Need::Source => ("Its source isn't there", "Make the source (or fix the name in sourceRef); until then nothing is applied."),
+            _ => ("Something it depends on isn't there", "Make it, or take it out of dependsOn."),
+        };
+        out.push(cause(Tone::Danger, title, format!("It names {}, and the cluster has none.", id_name(&m.id)), "", todo));
+    }
+    if c.looped[i] {
+        out.push(cause(Tone::Danger, "Its dependencies go round in a circle", "What it waits for waits for it again, so Flux waits for ever.", "", "Take one dependsOn out of the circle."));
+    }
+    if x.st == St::Suspended {
+        out.push(cause(Tone::Warning, "It is suspended", "Flux doesn't apply it, and what it applied stays as it is, until it is resumed.", "", "Resume it (flux resume) when the pause is over."));
+    }
+    let said = if x.ready_msg.is_empty() { x.why.clone() } else { x.ready_msg.trim().to_string() };
+    match x.st {
+        St::Waiting => {
+            let waits: Vec<String> = x.needs.iter().filter(|n| n.0 == Need::DependsOn).filter(|n| nodes.iter().find(|y| y.id == n.1).map(|y| y.st != St::Ready).unwrap_or(false)).map(|n| id_name(&n.1)).collect();
+            out.push(cause(Tone::Warning, "It waits for something it depends on", "Flux applies it only after what dependsOn names is ready.", &waits.join(", "), "Fix the one it waits for first: it is listed before this one in the chain."));
+        }
+        St::Failed => {
+            let both = format!("{said} {}", x.stalled.clone().unwrap_or_default());
+            match explain("flux", &x.reason, &both) {
+                Some(r) => out.push(cause(Tone::Danger, r.1, r.2, &said, r.3)),
+                None => out.push(cause(Tone::Danger, if x.reason.is_empty() { "Not ready".to_string() } else { format!("Not ready: {}", face::spaced(&x.reason).to_lowercase()) }, "Flux reports this about it; its own words are below.", &said, "Read the message. flux logs, and the events of this object, say more.")),
+            }
+            if x.stalled.is_some() && !out.iter().any(|c| c.title == "Flux gave up retrying") {
+                out.push(cause(Tone::Warning, "Flux gave up retrying", "It is stalled: it doesn't try again by itself until the object or its source changes.", x.stalled.as_deref().unwrap_or(""), "Fix the cause above, then ask for a new reconcile (flux reconcile … --force), or change the object."));
+            }
+        }
+        _ => {}
+    }
+    out.sort_by_key(|c| rank_of(c.tone));
+    out
+}
+
 /// The sentence above the page: (tone, words).
 pub(super) fn headline(stops: &[(&Node, usize, bool)], states: &[St]) -> (Tone, String) {
     let n = states.len();
@@ -447,8 +497,8 @@ impl KubedogApp {
         let sub = if kinds.is_empty() { "sources, then Kustomizations and Helm releases in the order they wait for each other".to_string() } else { kinds.iter().map(|k| format!("{} {}", k.1, if k.1 == 1 { k.0.to_string() } else { plural(k.0) })).collect::<Vec<_>>().join(", ") };
         face::show(ui, &Face { tone, head, sub, notes, pills, facts: vec![] }, Side::None);
         ui.add_space(10.0);
-        // Where it stopped.
-        let mut stops: Vec<Item> = vec![];
+        // Where it stopped: why, in words, and what to do.
+        let mut stops: Vec<Attn> = vec![];
         for (c, nodes, ch) in &all {
             for (i, b) in &ch.stops {
                 let x = &nodes[*i];
@@ -456,10 +506,19 @@ impl KubedogApp {
                     continue;
                 }
                 let names: Vec<String> = b.iter().map(|j| id_name(&nodes[*j].id)).collect();
-                let tone = if x.st == St::Suspended && !ch.looped[*i] && !ch.lacks(*i).is_some() { Tone::Warning } else { Tone::Danger };
-                let behind = if b.is_empty() { "nothing".to_string() } else { format!("{}: {}", b.len(), some_names(&names)) };
-                let tip = format!("{}\n{}\n\nWaits behind it:\n{}", label(c, &x.id), why_of(ch, nodes, *i), if names.is_empty() { "nothing".into() } else { names.join("\n") });
-                stops.push(Item::new(tone, vec![label(c, &x.id), why_of(ch, nodes, *i), behind, if x.applied.is_empty() { "-".into() } else { x.applied.clone() }, if x.tried.is_empty() { "-".into() } else { x.tried.clone() }]).tip(tip).go(go_of(c, &x.id)));
+                let soft = x.st == St::Suspended && !ch.looped[*i] && ch.lacks(*i).is_none();
+                let mut causes = causes_of(ch, nodes, *i);
+                if causes.is_empty() {
+                    causes.push(cause(Tone::Danger, "Stopped", why_of(ch, nodes, *i), "", ""));
+                }
+                if !x.tried.is_empty() {
+                    causes.push(cause(Tone::Info, format!("Runs {}; tried {}", if x.applied.is_empty() { "nothing" } else { &x.applied }, x.tried), "The revision that was tried didn't apply, so the cluster still has what ran before.", "", ""));
+                }
+                if !b.is_empty() {
+                    causes.push(cause(Tone::Info, format!("{} wait behind it", b.len()), "They follow by themselves once this is fixed.", &some_names(&names), ""));
+                }
+                let right = format!("{}{}", if ch.lacks(*i).is_some() { "Missing a need" } else { x.st.word() }, match b.len() { 0 => String::new(), n => format!(" · {n} behind") });
+                stops.push(Attn { name: label(c, &x.id), right, tone: if soft { Tone::Warning } else { Tone::Danger }, causes, go: go_of(c, &x.id) });
             }
         }
         // The chain, in order.
@@ -474,9 +533,11 @@ impl KubedogApp {
                 let tone = if stop && x.st == St::Suspended { Tone::Warning } else if ch.broken(i, nodes) { Tone::Danger } else { x.st.tone() };
                 let word = if stop { "Stopped".to_string() } else if ch.lacks(i).is_some() { "Missing a need".into() } else { x.st.word().into() };
                 let waits: Vec<String> = x.needs.iter().map(|(n, id)| format!("{}{}", match n { Need::Source => "source: ", Need::DependsOn => "depends on: ", Need::AppliedBy => "applied by: " }, id_name(id))).collect();
-                let tip = format!("{}\n{}{}{}", label(c, &x.id), why_of(ch, nodes, i), if waits.is_empty() { String::new() } else { format!("\n\n{}", waits.join("\n")) }, if x.tried.is_empty() { String::new() } else { format!("\n\nRuns {}; tried {}", x.applied, x.tried) });
+                let causes = causes_of(ch, nodes, i);
+                let said = if causes.is_empty() { why_of(ch, nodes, i) } else { why_cell(&causes) };
+                let tip = format!("{}\n{}{}{}", label(c, &x.id), if causes.is_empty() { why_of(ch, nodes, i) } else { causes.iter().map(cause_text).collect::<Vec<_>>().join("\n\n") }, if waits.is_empty() { String::new() } else { format!("\n\n{}", waits.join("\n")) }, if x.tried.is_empty() { String::new() } else { format!("\n\nRuns {}; tried {}", x.applied, x.tried) });
                 items.push(
-                    Item::new(tone, vec![(ch.depth[i] + 1).to_string(), label(c, &x.id).replacen(&format!("{} ", x.id.0), "", 1), x.id.0.clone(), word, why_of(ch, nodes, i), if x.applied.is_empty() { "-".into() } else { x.applied.clone() }, if x.tried.is_empty() { "-".into() } else { x.tried.clone() }, ago(now, x.since)])
+                    Item::new(tone, vec![(ch.depth[i] + 1).to_string(), label(c, &x.id).replacen(&format!("{} ", x.id.0), "", 1), x.id.0.clone(), word, said, if x.applied.is_empty() { "-".into() } else { x.applied.clone() }, if x.tried.is_empty() { "-".into() } else { x.tried.clone() }, ago(now, x.since)])
                         .tip(tip)
                         .go(go_of(c, &x.id)),
                 );
@@ -487,9 +548,7 @@ impl KubedogApp {
                 self.scope_note(ui, &c, false);
             }
         }
-        if !stops.is_empty() {
-            go = table(ui, &format!("Where it stopped ({})", stops.len()), "fix these first: what waits behind them follows by itself", &[("Stopped at", 0.24), ("Why", 0.3), ("Waits behind it", 0.22), ("Runs", 0.12), ("Tried", 0.12)], &stops, 40, "").or(go);
-        }
+        go = attention_card(ui, "flux", "Where it stopped", "fix these first: what waits behind them follows by itself", &stops, None).or(go);
         self.bad_switch(ui);
         let items = self.op_filter(items);
         let none = KINDS.iter().find_map(|k| self.op_missing(k.1).filter(|_| [KS, HR].contains(&k.1))).unwrap_or("None.".into());
@@ -616,5 +675,52 @@ mod tests {
         assert_eq!(headline(&[], &[St::Ready, St::Working]).0, Tone::Info);
         let sus = src("x", ok());
         assert_eq!(headline(&[(&sus, 0, false)], &[St::Suspended]), (Tone::Warning, "Stopped at GitRepository flux-system/x".into()));
+    }
+
+    #[test]
+    fn a_stop_is_explained_in_words() {
+        let ok = || ready("True", "", "");
+        let git = |reason: &str, msg: &str| src("shop", ready("False", reason, msg));
+        // The source can't log in.
+        let nodes = vec![git("GitOperationFailed", "failed to checkout and determine revision: unable to clone 'https://git.example.com/shop.git': authentication required"), node_of("Kustomization", &ks("flux-system", "infra", "shop", &[], ready("False", "ArtifactFailed", "Source artifact not found, retrying in 30s")))];
+        let c = chain(&nodes, &|_, _| true);
+        let a = causes_of(&c, &nodes, 0);
+        assert_eq!((a[0].title.as_str(), a[0].tone), ("Flux can't log in to the source", Tone::Danger));
+        assert!(a[0].said.contains("authentication required") && a[0].todo.contains("secretRef"));
+        // What waits behind it says the source has nothing yet.
+        assert_eq!(causes_of(&c, &nodes, 1)[0].title, "The source has no artifact yet");
+        // A build that fails.
+        let nodes = vec![src("shop", ok()), node_of("Kustomization", &ks("flux-system", "apps", "shop", &[], ready("False", "BuildFailed", "kustomize build failed: accumulating resources: no such file or directory")))];
+        let c = chain(&nodes, &|_, _| true);
+        assert_eq!(causes_of(&c, &nodes, 1)[0].title, "Kustomize can't build the folder");
+        assert!(causes_of(&c, &nodes, 0).is_empty());
+        // A Helm release that gave up: the reason is in Ready, Stalled says it stopped.
+        let mut hr = json!({"metadata": {"namespace": "web", "name": "shop"}, "spec": {"chart": {"spec": {"chart": "shop", "sourceRef": {"kind": "HelmRepository", "name": "charts"}}}},
+            "status": {"conditions": [{"type": "Ready", "status": "False", "reason": "InstallFailed", "message": "Helm install failed for release web/shop with chart shop@1.4.0: timed out waiting for the condition"}, {"type": "Stalled", "status": "True", "reason": "InstallFailed", "message": "Failed to install after 3 attempt(s)"}]}});
+        let nodes = vec![node_of("HelmRelease", &hr)];
+        let c = chain(&nodes, &|_, _| false);
+        let a = causes_of(&c, &nodes, 0);
+        assert_eq!(a[0].title, "The release didn't become ready in time");
+        assert!(a[0].said.contains("timed out waiting"), "{}", a[0].said);
+        assert_eq!(a[1].title, "Flux gave up retrying");
+        // No rule fits: its own words, and still what to do.
+        hr["status"]["conditions"] = json!([{"type": "Ready", "status": "False", "reason": "SomethingNew", "message": "odd"}]);
+        let nodes = vec![node_of("HelmRelease", &hr)];
+        let a = causes_of(&chain(&nodes, &|_, _| false), &nodes, 0);
+        assert_eq!((a[0].title.as_str(), a[0].said.as_str()), ("Not ready: something new", "odd"));
+        assert!(!a[0].todo.is_empty());
+        // Waiting names the one it waits for; a missing need and a suspended one are said.
+        let nodes = vec![src("shop", ok()), node_of("Kustomization", &ks("flux-system", "infra", "shop", &[], ready("False", "BuildFailed", "x"))), node_of("Kustomization", &ks("flux-system", "apps", "shop", &["infra"], ready("False", "DependencyNotReady", "")))];
+        let c = chain(&nodes, &|_, _| true);
+        let w = causes_of(&c, &nodes, 2);
+        assert_eq!((w[0].title.as_str(), w[0].said.as_str()), ("It waits for something it depends on", "Kustomization flux-system/infra"));
+        let gone = vec![src("shop", ok()), node_of("Kustomization", &ks("flux-system", "apps", "shop", &["gone"], ready("False", "DependencyNotReady", "")))];
+        let c = chain(&gone, &|_, _| true);
+        assert_eq!(causes_of(&c, &gone, 1)[0].title, "Something it depends on isn't there");
+        let mut s = ks("a", "b", "s", &[], ok());
+        s["spec"]["suspend"] = json!(true);
+        let nodes = vec![node_of("Kustomization", &s)];
+        let c = chain(&nodes, &|_, _| false);
+        assert_eq!((causes_of(&c, &nodes, 0)[0].title.as_str(), causes_of(&c, &nodes, 0)[0].tone), ("It is suspended", Tone::Warning));
     }
 }

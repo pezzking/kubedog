@@ -519,7 +519,7 @@ pub(super) fn cause(tone: Tone, title: impl Into<String>, why: impl Into<String>
     Cause { tone, title: title.into(), why: why.into(), said: truncate(said.trim(), 280), todo: todo.into() }
 }
 
-fn has(m: &str, any: &[&str]) -> bool {
+pub(super) fn has(m: &str, any: &[&str]) -> bool {
     any.iter().any(|n| m.contains(n))
 }
 
