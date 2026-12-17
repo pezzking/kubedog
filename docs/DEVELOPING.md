@@ -87,6 +87,10 @@ platform-specific.
 | `src/app/vllm.rs` | vLLM model servers: found by image or command, what's asked of their pods after "Look inside" (health, metrics, log tail), the front page and a model's page wired to the app |
 | `src/app/vllm/judge.rs` | vLLM, what decides (no drawing, all tested): log rules and loading progress, what each argument means, quantiles and rates from the readings kept, the verdict and what to do, GPUs per node, KServe and inference-pool links |
 | `src/app/vllm/view.rs` | vLLM, drawing: the cards of the front page, a model's page |
+| `src/app/dex.rs` | Dex login server: found by image or command, the config's file and where it comes from, what's asked after "Look inside", a Secret read only by a click, the front page and a Dex's page wired to the app |
+| `src/app/dex/config.rs` | Dex, the config reader: a mini YAML reader that drops values of secret-looking keys as it parses and gives a typed summary (tested that no secret is kept) |
+| `src/app/dex/judge.rs` | Dex, what decides (no drawing, all tested): log rules and clean-up of lines, readings to figures, keys by id, where the storage is, notes, the verdict and what to do |
+| `src/app/dex/view.rs` | Dex, drawing: the cards of the front page, a Dex's page |
 | `src/app/aido.rs` | Changes an AI's answer proposes (restart, scale), checked and shown as buttons that open the usual dialog |
 | `src/app/security.rs` | Security: findings from the lists (pure checks), namespaces by points, how to fix each kind |
 | `src/app/silo.rs` | Silo and MinIO: health, space, buckets and drives, read from its health addresses and its metrics |
@@ -184,6 +188,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   `KUBEDOG_SHOT_PAGE=deploy` with `KUBEDOG_SHOT_TAB=revisions`
 
 - `KUBEDOG_SHOT_PAGE=escluster|pucluster` with `KUBEDOG_SHOT_OBJ`, `KUBEDOG_SHOT_NS`, and `KUBEDOG_SHOT_LOGIN=1` to log in (reads only)
+- `KUBEDOG_SHOT_PAGE=dex`, or `dexpage` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_DEX=answers.json` (made-up; `{"servers": {"<ns>/<workload>": {"config": "<made-up config text>", "trail": [answer, ...]}}}`; a config there stands for a click on a Secret; a picture never opens a port forward or reads a log for it)
 - `KUBEDOG_SHOT_PAGE=vllm`, or `vllmmodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_VLLM=answers.json` (made-up answers; a picture never opens a port forward or reads a log for it; the file is one answer, or `{"servers": {"<workload name>": {"trail": [answer, ...]}}}` with the readings of each server oldest first, for the charts; the front page shows every server in the file)
 - `KUBEDOG_SHOT_PAGE=op:redis`, or `redismodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the instance's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_REDIS=answers.json` (made-up answers from the exporter: one answer, or `{"servers": {"<instance>": {"trail": [answer, ...]}}}`, oldest first; nothing is asked of a pod)
 - `KUBEDOG_SHOT_PAGE=security`, with `KUBEDOG_SHOT_FIX=1` to open every "How to fix"

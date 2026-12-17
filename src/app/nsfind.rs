@@ -47,7 +47,7 @@ pub(super) fn words(page: &str, before: &[String], now: &[String]) -> String {
 
 /// Whether a page is a superpower's (one that lists things by namespace).
 fn superpower(v: View) -> bool {
-    matches!(v, View::Op(_) | View::Postgres | View::Elastic | View::Pulsar | View::Silo | View::Vllm)
+    matches!(v, View::Op(_) | View::Postgres | View::Elastic | View::Pulsar | View::Silo | View::Vllm | View::Dex)
 }
 
 impl KubedogApp {
@@ -92,13 +92,15 @@ impl KubedogApp {
             }
             View::Postgres => kinds(&[pg::CRD_CLUSTERS], &mut nss)?,
             View::Elastic => kinds(&[elastic::CRD], &mut nss)?,
-            View::Pulsar | View::Silo | View::Vllm => {
+            View::Pulsar | View::Silo | View::Vllm | View::Dex => {
                 for c in &ctxs {
                     self.lists.get(&Self::list_key(c, Kind::Pods))?.fetched?;
                     if v == View::Pulsar {
                         nss.extend(self.pulsars(c).into_iter().map(|f| f.id.ns));
                     } else if v == View::Vllm {
                         nss.extend(self.vllms(c).into_iter().map(|f| f.id.ns));
+                    } else if v == View::Dex {
+                        nss.extend(self.dexes(c).into_iter().map(|f| f.id.ns));
                     } else {
                         nss.extend(self.silos(c).into_iter().map(|f| f.id.ns));
                     }

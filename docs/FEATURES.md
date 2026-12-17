@@ -630,7 +630,7 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Aqua Security. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
+  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Dex, Aqua Security. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network Lab, Shell
   Pod Hive, Releases and Autoscaling are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
@@ -866,6 +866,37 @@ The short version is in the [README](../README.md). This is the whole list.
     the name of the secret is shown, never what's in it). A config file that is mounted isn't read, so what only
     it says is "not seen", not "off". Off in Settings > Superpowers reads nothing for it, not even the pods. For
     AI: which instances there are, their state word and the headings of Kubedog's own checks; no argument.
+- **Dex** (the OpenID Connect login server, dexidp/dex):
+  - **Front page:** a summary and a card for every Dex: a state (Working, To look at, Partly down, Starting,
+    Down, Broken) as the colour of its edge, the issuer's address, pods ready, the version (the tag of its
+    image), where it keeps its state (memory, PostgreSQL, MySQL, etcd, Kubernetes objects, SQLite) and live
+    figures when its metrics are read. A click opens it.
+  - **A Dex's page:** a verdict in plain words with why and what to do; what its log says (rules of Kubedog's own,
+    names, addresses and tokens taken out); **How much it's used** (requests, sign-ins and tokens a minute,
+    response time, failed and refused, by kind of request, with charts of the readings of this session);
+    **Where it runs** (its pods); **How it's reached** (the service and the ingress or route that carries the
+    issuer's address, or that it's only reached inside the cluster); **How it's set up** from its config file
+    (version, ports, issuer, where it stores, whether it keeps passwords, the gRPC API, how long tokens and keys
+    last), each with a line of what it means; **Who can sign in** (the connectors by kind: LDAP, GitHub, OIDC, SAML
+    and so on, with what is wrong with one, such as LDAP without TLS) and **Apps that sign people in** (the
+    clients, with their redirect addresses and whether they are public); **signing keys** by id only; and
+    the health checks (issuer not https, nothing leads to its issuer, telemetry off, gRPC open, image not pinned,
+    storage that is memory or can't be reached).
+  - **Settings of Dex are read without its secrets.** The config file is read in a mini reader that drops the
+    value of anything that looks like a secret (client secrets, bind passwords, password hashes, keys, tokens) as
+    it parses, so none is ever held, logged, shown, pictured or given to AI; a setting that points at an
+    environment variable shows the name of the variable only. A config in a ConfigMap is read after "Look
+    inside". A config in a **Secret** is read only when you click "Read its settings", one key only, and
+    "Forget what was read" drops what was shown.
+  - **After you allow it ("Look inside")**: `/healthz` and `/metrics` of its ready pods (six at most, through a
+    short-lived port forward, no login), the discovery document and the key ids when Dex isn't served with TLS, the
+    count of clients, connectors and refresh tokens when Dex keeps them as Kubernetes objects (names only), and
+    the last lines of the log of pods that aren't ready, looked through for fixed texts (storage, LDAP bind, TLS
+    trust, issuer, config invalid, redirect, keys, port in use). Without being allowed nothing is read from a pod.
+    Dex is never signed in to and no token is made.
+  Found by pods whose image is `dexidp/dex` (or `bitnami/dex`) or whose command is `dex serve`. Off in Settings >
+  Superpowers reads nothing for it. For AI: how many Dex there are, their state word, the headings of Kubedog's
+  own checks; the issuer's host and the kinds of connectors as values; no client or connector name, no log line.
 - Elasticsearch and Pulsar are read with the login in their own secret, after you allow it per
   cluster. The login is read again for every refresh, passed to curl over a pipe, never shown or
   saved, and only used for GET requests through a short-lived port forward.

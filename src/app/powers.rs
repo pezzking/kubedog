@@ -63,6 +63,7 @@ pub(super) const OWN: &[(&str, &str, &str, View)] = &[
     ("pulsar", "Pulsar", "pods that run Pulsar", View::Pulsar),
     ("silo", "Silo", "pods that run Silo or MinIO", View::Silo),
     ("vllm", "vLLM", "pods that run vLLM", View::Vllm),
+    ("dex", "Dex", "pods that run Dex", View::Dex),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -148,6 +149,7 @@ impl KubedogApp {
             "pulsar" => self.has_pulsar(),
             "silo" => self.has_silo(),
             "vllm" => self.has_vllm(),
+            "dex" => self.has_dex(),
             _ => {
                 let Some(i) = op_index(id) else { return false };
                 let gpu = id == "gpu" && self.active.iter().any(|c| self.refs(c, Kind::Nodes, "").unwrap_or_default().iter().any(|n| !opinfra::gpus(&n["status"]["allocatable"]).is_empty()));

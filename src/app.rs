@@ -23,6 +23,7 @@ mod pulsar;
 mod silo;
 mod vllm;
 mod redis;
+mod dex;
 mod hive;
 mod grafana;
 mod aqua;
@@ -177,6 +178,8 @@ enum View {
     Silo,
     /// vLLM: servers for large language models.
     Vllm,
+    /// Dex: the OpenID Connect login server.
+    Dex,
     /// Per workload: its image, when it rolled out, what manages it, its commit.
     Releases,
     /// Per workload what scales it, in words; node pools against their ceiling.
@@ -648,6 +651,7 @@ pub struct KubedogApp {
     vllm_sel: Option<pg::PgId>,
     /// The Redis or Valkey instance open on the Redis superpower's page.
     redis_sel: Option<pg::PgId>,
+    dex: dex::Dex,
     hive: hive::Hive,
     pod: pod::PodPage,
     grafana: grafana::Grafana,
@@ -830,6 +834,7 @@ impl KubedogApp {
             silo_sel: None,
             vllm_sel: None,
             redis_sel: None,
+            dex: dex::Dex::default(),
             hive: hive::Hive::default(),
             pod: pod::PodPage::default(),
             grafana: grafana::Grafana::default(),
@@ -1400,6 +1405,7 @@ impl KubedogApp {
             View::PortForwards | View::Helm | View::Settings | View::Custom(_) => vec![],
             View::Postgres | View::Elastic | View::Pulsar | View::Silo => vec![Kind::Pods],
             View::Vllm => self.vllm_kinds(),
+            View::Dex => self.dex_kinds(),
             View::Releases => self.releases_kinds(),
             View::Autoscaling => self.scaling_kinds(),
             View::Hive => vec![Kind::Pods, Kind::Events, Kind::ResourceQuotas],
@@ -1453,6 +1459,7 @@ impl KubedogApp {
         self.refresh_pulsar(force);
         self.refresh_silo(force);
         self.refresh_vllm(force);
+        self.refresh_dex(force);
         self.refresh_releases(force);
         self.refresh_scaling(force);
         self.refresh_grafana(force);
@@ -2879,6 +2886,7 @@ fn view_from_name(name: &str) -> Option<View> {
         View::Pulsar,
         View::Silo,
         View::Vllm,
+        View::Dex,
         View::Releases,
         View::Autoscaling,
         View::Hive,
@@ -4579,6 +4587,7 @@ impl KubedogApp {
             View::Pulsar => self.pu_sel.as_ref().map(|s| format!("{s:?}")),
             View::Silo => self.silo_sel.as_ref().map(|s| format!("{s:?}")),
             View::Vllm => self.vllm_sel.as_ref().map(|s| format!("{s:?}")),
+            View::Dex => self.dex.sel.as_ref().map(|s| format!("{s:?}")),
             View::Observatory => self.grafana.sel.as_ref().map(|s| format!("{s:?}")),
             View::Proxmox => self.proxmox.sel.as_ref().map(|s| format!("{s:?}")),
             View::Aqua => self.aqua.sel.as_ref().map(|s| format!("{s:?}")),
@@ -4601,6 +4610,7 @@ impl KubedogApp {
             View::Pulsar => self.pu_sel = None,
             View::Silo => self.silo_sel = None,
             View::Vllm => self.vllm_sel = None,
+            View::Dex => self.dex.sel = None,
             View::Observatory => self.grafana.sel = None,
             View::Proxmox => self.proxmox.sel = None,
             View::Aqua => self.aqua.sel = None,
@@ -8080,6 +8090,7 @@ impl KubedogApp {
                         "pulsar" | "pucluster" => View::Pulsar,
                         "silo" | "silocluster" => View::Silo,
                         "vllm" | "vllmmodel" => View::Vllm,
+                        "dex" | "dexpage" => View::Dex,
                         "releases" => View::Releases,
                         "autoscaling" => View::Autoscaling,
                         "hive" => View::Hive,
@@ -8169,6 +8180,12 @@ impl KubedogApp {
             if self.connected && page == "redismodel" && self.redis_sel.is_none() {
                 if let Some(ctx) = self.active.first().cloned() {
                     self.redis_sel = Some(pg::PgId { ctx, ns: self.ns_filter.clone().unwrap_or_default(), name: std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default() });
+                    self.refresh_current(true);
+                }
+            }
+            if self.connected && page == "dexpage" && self.dex.sel.is_none() {
+                if let Some(ctx) = self.active.first().cloned() {
+                    self.dex.sel = Some(pg::PgId { ctx, ns: self.ns_filter.clone().unwrap_or_default(), name: std::env::var("KUBEDOG_SHOT_OBJ").unwrap_or_default() });
                     self.refresh_current(true);
                 }
             }
@@ -8378,6 +8395,7 @@ impl KubedogApp {
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("silo") | Some("silocluster")) && !self.silo_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("vllm") | Some("vllmmodel")) && !self.vllm_ready());
         let data_ready = data_ready && !(matches!(page.as_deref(), Some("op:redis") | Some("redismodel")) && !self.redis_ready());
+        let data_ready = data_ready && !(matches!(page.as_deref(), Some("dex") | Some("dexpage")) && !self.dex_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("security") && !self.security_ready() && elapsed < Duration::from_secs(20));
         let data_ready = data_ready && !(page.as_deref() == Some("hive") && !self.hive_ready());
         let data_ready = data_ready && !(page.as_deref() == Some("releases") && !self.releases_ready() && elapsed < Duration::from_secs(20));
@@ -8680,6 +8698,7 @@ impl eframe::App for KubedogApp {
                             View::Pulsar => self.pulsar_view(ui),
                             View::Silo => self.silo_view(ui),
                             View::Vllm => self.vllm_view(ui),
+                            View::Dex => self.dex_view(ui),
                             View::Releases => self.releases_view(ui),
                             View::Autoscaling => self.scaling_view(ui),
                             View::Hive => self.hive_view(ui),

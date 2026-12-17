@@ -127,6 +127,7 @@ impl KubedogApp {
             View::Silo => sub(&self.silo_sel, "S3 storage"),
             View::Vllm => sub(&self.vllm_sel, "vLLM model server"),
             View::Op(_) if self.redis_sel.is_some() && powers::power_of(self.view) == Some("redis") => sub(&self.redis_sel, "Redis instance"),
+            View::Dex => sub(&self.dex.sel, "Dex"),
             View::Incident => self.incident.sel.as_ref().filter(|_| self.incident.tab == 1).map(|s| format!("Why is {} {} broken", s.kind.singular(), s.name)),
             _ => None,
         };
@@ -148,6 +149,7 @@ impl KubedogApp {
             View::Pulsar => "Pulsar".into(),
             View::Silo => "Silo".into(),
             View::Vllm => "vLLM".into(),
+            View::Dex => "Dex".into(),
             View::Hive => "Pod Hive".into(),
             View::Observatory => "Nodes from Grafana".into(),
             View::Proxmox => "Proxmox".into(),
@@ -195,6 +197,7 @@ impl KubedogApp {
             View::Silo => if self.silo_sel.is_some() { "this S3 storage".into() } else { "S3 storage".into() },
             View::Vllm => if self.vllm_sel.is_some() { "this model server".into() } else { "model servers".into() },
             View::Needs => "these things that need a look".into(),
+            View::Dex => if self.dex.sel.is_some() { "this Dex".into() } else { "Dex".into() },
             View::Hive => "these pods".into(),
             View::Observatory => "these nodes".into(),
             View::Proxmox => "these nodes".into(),
@@ -337,6 +340,16 @@ impl KubedogApp {
                     f.ctxs = vec![id.ctx.clone()];
                 }
                 self.pods_near(&mut f, self.redis_sel.clone());
+            }
+            // Which Dex there is and what Kubedog's own checks say; its issuer and the kinds of its connectors are values.
+            View::Dex => {
+                for (value, t) in self.dex_facts(&shown) {
+                    f.add(if value { Class::Value } else { Class::State }, t, None);
+                }
+                if let Some(id) = &self.dex.sel {
+                    f.ctxs = vec![id.ctx.clone()];
+                }
+                self.pods_near(&mut f, self.dex.sel.clone());
             }
             View::Hive => self.hungry_facts(&mut f),
             // What Aqua says stays out, as Grafana's figures do: only the pods, as Kubedog reads them.
