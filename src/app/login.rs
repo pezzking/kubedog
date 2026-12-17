@@ -199,6 +199,8 @@ pub(super) struct Served {
     pub data: Option<Value>,
     /// (when, counter or rate, another)
     pub hist: std::collections::VecDeque<(i64, f64, f64)>,
+    /// Every answer kept with its time (vLLM's charts and its recent latencies come from these).
+    pub trail: Vec<(i64, Value)>,
 }
 
 impl KubedogApp {
@@ -256,6 +258,12 @@ impl KubedogApp {
                 s.hist.push_back((kube::now_secs(), a, b));
                 while s.hist.len() > 180 {
                     s.hist.pop_front();
+                }
+                if key.starts_with("vllm|") {
+                    s.trail.push((kube::now_secs(), v.clone()));
+                    while s.trail.len() > vllm::TRAIL {
+                        s.trail.remove(0);
+                    }
                 }
                 s.error = None;
                 s.data = Some(v);

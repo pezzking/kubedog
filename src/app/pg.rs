@@ -1563,14 +1563,13 @@ pub(super) fn stream(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, col: Color
     }
 }
 
-/// A small filled line chart; hovering shows a value.
-pub(super) fn spark(ui: &mut Ui, vals: &[f64], h: f32, col: Color32, fmt: impl Fn(f64) -> String) {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+/// A small filled line chart in a given box, without text (oldest left, the newest point marked).
+pub(super) fn spark_in(ui: &Ui, r: egui::Rect, vals: &[f64], max: f64, col: Color32) {
     let p = ui.painter();
-    let max = vals.iter().cloned().fold(0.0, f64::max).max(1e-9) * 1.15;
+    let max = max.max(1e-9);
     p.hline(r.x_range(), r.bottom(), Stroke::new(1.0, BORDER_SUBTLE()));
     let n = vals.len();
-    let at = |i: usize| egui::pos2(if n < 2 { r.right() } else { r.left() + r.width() * i as f32 / (n - 1) as f32 }, r.bottom() - r.height() * (vals[i] / max) as f32);
+    let at = |i: usize| egui::pos2(if n < 2 { r.right() } else { r.left() + r.width() * i as f32 / (n - 1) as f32 }, r.bottom() - r.height() * (vals[i] / max).clamp(0.0, 1.0) as f32);
     let mut mesh = egui::Mesh::default();
     for i in 0..n.saturating_sub(1) {
         let base = mesh.vertices.len() as u32;
@@ -1589,7 +1588,17 @@ pub(super) fn spark(ui: &mut Ui, vals: &[f64], h: f32, col: Color32, fmt: impl F
     if n > 0 {
         p.circle_filled(at(n - 1), 3.0, col);
     }
-    p.text(r.right_top(), egui::Align2::RIGHT_TOP, format!("peak {}", fmt(vals.iter().cloned().fold(0.0, f64::max))), FontId::proportional(z(10.5)), TEXT_PLACEHOLDER());
+}
+
+/// A small filled line chart; hovering shows a value.
+pub(super) fn spark(ui: &mut Ui, vals: &[f64], h: f32, col: Color32, fmt: impl Fn(f64) -> String) {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+    let peak = vals.iter().cloned().fold(0.0, f64::max);
+    spark_in(ui, r, vals, peak.max(1e-9) * 1.15, col);
+    let p = ui.painter();
+    let n = vals.len();
+    let at = |i: usize| egui::pos2(if n < 2 { r.right() } else { r.left() + r.width() * i as f32 / (n - 1) as f32 }, r.bottom() - r.height() * (vals[i] / (peak.max(1e-9) * 1.15)) as f32);
+    p.text(r.right_top(), egui::Align2::RIGHT_TOP, format!("peak {}", fmt(peak)), FontId::proportional(z(10.5)), TEXT_PLACEHOLDER());
     if let (Some(pos), true) = (resp.hover_pos(), n > 0) {
         let i = (((pos.x - r.left()) / r.width()) * (n.max(2) - 1) as f32).round().clamp(0.0, (n - 1) as f32) as usize;
         p.vline(at(i).x, r.y_range(), Stroke::new(1.0, TEXT_PLACEHOLDER()));

@@ -276,8 +276,13 @@ impl Hold {
 impl KubedogApp {
     /// The ways in to a service of the open pod's namespace.
     pub(super) fn entries_to(&self, ctx: &str, ns: &str, service: &str) -> Vec<Entry> {
+        self.entries_among(ctx, ns, service, &self.pod.routes)
+    }
+
+    /// The same, with routes read by someone else (the vLLM page reads its own).
+    pub(super) fn entries_among(&self, ctx: &str, ns: &str, service: &str, routes: &[Entry]) -> Vec<Entry> {
         let mut out: Vec<Entry> = self.items_in(ctx, Kind::Ingresses, ns).unwrap_or_default().iter().flat_map(pick_ingress).collect();
-        out.extend(self.pod.routes.iter().cloned());
+        out.extend(routes.iter().cloned());
         out.retain(|e| e.service == service);
         // The same address twice (several paths of one host) is one way in per path.
         let mut seen = HashSet::new();
@@ -288,12 +293,16 @@ impl KubedogApp {
     /// The ways in from outside to a pod: (service, way in) for every service that sends it traffic. None while
     /// the services aren't read (or may not be).
     pub(super) fn ways_in(&self, sel: &Selected, o: &Value) -> Option<Vec<(String, Entry)>> {
+        self.ways_in_with(sel, o, &self.pod.routes)
+    }
+
+    pub(super) fn ways_in_with(&self, sel: &Selected, o: &Value, routes: &[Entry]) -> Option<Vec<(String, Entry)>> {
         let labels = &o["metadata"]["labels"];
         let mut out = vec![];
         for s in self.refs(&sel.ctx, Kind::Services, &sel.ns)? {
             if s["spec"]["selector"].as_object().map(|m| !m.is_empty()).unwrap_or(false) && podnet::selector_matches(&s["spec"]["selector"], labels) {
                 let name = s["metadata"]["name"].as_str().unwrap_or("").to_string();
-                out.extend(self.entries_to(&sel.ctx, &sel.ns, &name).into_iter().map(|e| (name.clone(), e)));
+                out.extend(self.entries_among(&sel.ctx, &sel.ns, &name, routes).into_iter().map(|e| (name.clone(), e)));
             }
         }
         Some(out)

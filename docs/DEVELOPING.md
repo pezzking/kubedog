@@ -81,7 +81,9 @@ platform-specific.
 | `src/app/aqua.rs` | The Aqua Security option: its settings (certificates as for Grafana), the login and token, image names matched to Aqua's registries, the page per namespace and an image's vulnerabilities |
 | `src/app/login.rs` | Reading from services with the login in their secret (port forward + curl), the Superpowers sidebar section |
 | `src/app/elastic.rs`, `src/app/pulsar.rs` | The Elasticsearch and Pulsar pages |
-| `src/app/vllm.rs` | vLLM model servers: found by image or command, checks from the pods, health and metrics after "Look inside", fixed rules for its log |
+| `src/app/vllm.rs` | vLLM model servers: found by image or command, what's asked of their pods after "Look inside" (health, metrics, log tail), the front page and a model's page wired to the app |
+| `src/app/vllm/judge.rs` | vLLM, what decides (no drawing, all tested): log rules and loading progress, what each argument means, quantiles and rates from the readings kept, the verdict and what to do, GPUs per node, KServe and inference-pool links |
+| `src/app/vllm/view.rs` | vLLM, drawing: the cards of the front page, a model's page |
 | `src/app/aido.rs` | Changes an AI's answer proposes (restart, scale), checked and shown as buttons that open the usual dialog |
 | `src/app/security.rs` | Security: findings from the lists (pure checks), namespaces by points, how to fix each kind |
 | `src/app/silo.rs` | Silo and MinIO: health, space, buckets and drives, read from its health addresses and its metrics |
@@ -174,7 +176,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   `KUBEDOG_SHOT_PAGE=deploy` with `KUBEDOG_SHOT_TAB=revisions`
 
 - `KUBEDOG_SHOT_PAGE=escluster|pucluster` with `KUBEDOG_SHOT_OBJ`, `KUBEDOG_SHOT_NS`, and `KUBEDOG_SHOT_LOGIN=1` to log in (reads only)
-- `KUBEDOG_SHOT_PAGE=vllm`, or `vllmmodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_VLLM=answers.json` (made-up answers; a picture never opens a port forward or reads a log for it)
+- `KUBEDOG_SHOT_PAGE=vllm`, or `vllmmodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_VLLM=answers.json` (made-up answers; a picture never opens a port forward or reads a log for it; the file is one answer, or `{"servers": {"<workload name>": {"trail": [answer, ...]}}}` with the readings of each server oldest first, for the charts; the front page shows every server in the file)
 - `KUBEDOG_SHOT_PAGE=security`, with `KUBEDOG_SHOT_FIX=1` to open every "How to fix"
 - `KUBEDOG_SHOT_PAGE=observatory` with `KUBEDOG_SHOT_GRAFANA=answers.json` (made-up answers, nothing is asked)
 - `KUBEDOG_SHOT_PAGE=aqua` with `KUBEDOG_SHOT_AQUA=answers.json` (made-up answers: `registries`, `images` by image reference, `vulns` by image reference; nothing is asked) and an Aqua console in `KUBEDOG_SHOT_PREFS` (`{"aqua":{"<context>":{"url":"https://aqua.example.com","user":"viewer"}}}`); `aquaimage` with `KUBEDOG_SHOT_OBJ=<image>` opens that image's vulnerabilities; `KUBEDOG_SHOT_SETTINGS=special` with `KUBEDOG_SHOT_AQUA_FORM=1` opens its form in Settings

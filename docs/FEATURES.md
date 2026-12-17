@@ -709,24 +709,56 @@ The short version is in the [README](../README.md). This is the whole list.
   running pods are left out; a list that can't be read is named, and nothing is said about it. Not looked at:
   known vulnerabilities of images, the nodes themselves, results of scanners in the cluster. Off in Settings >
   Superpowers reads nothing for it.
-- **vLLM** (servers for large language models): per model server its heading (`example/tiny-llm: 2 of 3 ready`),
-  its pods with their node and state (a click opens the pod), how it's set up from its arguments (model, port, GPUs
-  a pod asks for, longest input, share of GPU memory, tensor parallel size, where its Hugging Face token comes
-  from, how long a pod has to start before its probe has it restarted), and why it's broken:
-  - from the pods alone: pods that can't be placed on a node (with the GPUs each asks for), killed for the node's
-    memory, an image that can't be pulled, `--tensor-parallel-size` larger than the GPUs a pod asks for, and a
-    liveness probe that may restart it while the model still loads;
-  - after you allow it for that server ("Look inside"): health and metrics of its ready pods (six at most) through
-    a short-lived port forward, without a login: requests running and waiting, how full the KV cache is, tokens
-    written and read a second, the time to the first token and to the whole answer (half within, 95% within), and
-    warnings when requests wait or the cache is full. And the last 300 lines of the log of pods that keep failing
-    (two at most), looked through for fixed texts only: out of GPU memory, an input length that doesn't fit the
-    cache, a download Hugging Face refused (token), a full disk, a model that isn't found. The matching line is
-    shown with what usually helps.
+- **vLLM** (servers for large language models):
+  - **Front page:** a summary (servers and how they stand, requests running and waiting, tokens a second, GPUs
+    held) and a card for every model server: its name, a state (Serving, Near its limit, Over its limit, Idle,
+    Starting, Waiting for a GPU, Partly down, Broken) as the colour of its edge, the model, pods ready, GPUs held
+    and their kind (from the nodes' `nvidia.com/gpu.product` label, "2 × A100 80GB") and the vLLM version (the
+    tag of its image), three live figures with small charts (requests running and waiting, tokens a second, time
+    to the first token) and a KV cache bar. A server that isn't asked (see below), is starting, can't be placed or
+    is broken says where it stands instead, with what to do. A click opens it.
+  - **A model's page:** first a verdict in plain words, such as "Serving 14 requests, 3 waiting, cache 82% full:
+    near its limit", why, and what to do (waiting with a full cache: another replica, or a lower
+    `--max-num-seqs`, a higher `--gpu-memory-utilization`, a lower `--max-model-len`; requests paused to make room
+    lately: more cache or more GPUs; waiting while the cache has room: `--max-num-seqs` or a replica; a slow first
+    token: prefix caching). While it starts, how far it has come (downloading, loading the weights "3 of 8 files",
+    compiling, CUDA graphs) from the log. Then **Load**: requests, tokens written and read a second, KV cache
+    (and how many tokens it holds), time to the first token, between tokens and for the whole answer (half
+    within, 95% and 99% within; of the last five minutes when they were counted, else since it started), time
+    waiting in line, prefix cache hits, and requests paused to make room, each with a chart of the readings of
+    this session. **Where it runs:** a table of its pods with the node, the GPU there (kind, and how many of the
+    node's are free), state, restarts, requests and cache of each pod; a click opens the pod, and a pod that can't
+    be placed says why in words (the GPU superpower's reading of the scheduler). **How it's set up:** the model
+    (and the weights when it's served under another name), version, GPUs a pod asks for and every argument that
+    matters, each with one line of what it means here (longest request in tokens and words, share of GPU memory,
+    GPUs per copy, quantization, number type, cache type, requests at once, prefix caching, chunked prefill, LoRA
+    adapters by name, speculative decoding, tool calls and so on), where its Hugging Face token comes from and how
+    long a pod has to start. **How it's reached:** the services in front of it with the OpenAI-style address
+    inside the cluster (a click copies it), and the ingresses and routes that lead to it from outside (a click
+    opens it in the browser, copies it or opens the ingress, route or service), or that it's only reached inside
+    the cluster. **Around it**, only when the cluster has the kinds: KServe `InferenceService` and
+    `LLMInferenceService` that run it (ready or not and why, their address, the `ServingRuntime` they name), an
+    inference pool (Gateway API Inference Extension) that sends requests to its pods, and the labels llm-d and
+    AIBrix put on pods; a click opens the object. Kubedog only reads these. Then the health checks.
+  - **Why it doesn't start**, from the pods alone: pods that can't be placed on a node (with the GPUs each asks
+    for), killed for the node's memory, an image that can't be pulled, `--tensor-parallel-size` (times the
+    pipeline size) larger than the GPUs a pod asks for, an image that isn't pinned (`latest`), and a liveness
+    probe that may restart it while the model still loads.
+  - **After you allow it for that server ("Look inside")**: health and metrics of its ready pods (six at most)
+    through a short-lived port forward, without a login. And the last 300 lines of the log of pods that aren't
+    ready (two at most), looked through for fixed texts only, never a line that carries a request: out of GPU
+    memory, GPU memory taken by something else, a longest input that doesn't fit the cache or is more than the
+    model allows, more GPUs asked for than a pod has, a model that can't be split in that many parts, shared
+    memory too small, a download Hugging Face refused (token), a full disk, a model that isn't found, an
+    architecture this version doesn't know, a driver that doesn't match the image's CUDA, no GPU in the pod, NCCL
+    trouble, bfloat16 on a GPU too old for it, a port in use, an unknown quantization; the matching line is shown
+    with what usually helps. The progress of loading is read from the same lines (numbers only). Without being
+    allowed nothing is read from a pod.
   Found by pods whose image is `vllm-openai` (or another `vllm-…` image) or whose command is `vllm serve` or the
   API server's module; a router in front of them isn't one. Old and new names of its metrics are read; what a
-  version doesn't give says "not known". Prompts, answers and the API key are never read. For AI: which servers
-  there are and the headings of Kubedog's own checks; no log line and no argument.
+  version doesn't give says "not known". Prompts, answers and the API key are never read. Off in Settings >
+  Superpowers reads nothing for it. For AI: which servers there are, their state word and the headings of
+  Kubedog's own checks; the model's name as a value; no log line and no argument.
 - Elasticsearch and Pulsar are read with the login in their own secret, after you allow it per
   cluster. The login is read again for every refresh, passed to curl over a pipe, never shown or
   saved, and only used for GET requests through a short-lived port forward.

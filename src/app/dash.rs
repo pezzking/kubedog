@@ -5,7 +5,7 @@ use super::pg::label_at;
 use super::*;
 
 /// Sweep of a ring chart: (fraction, colour) segments around a circle.
-fn ring(ui: &mut Ui, size: f32, thickness: f32, segments: &[(f32, Color32)], center_text: &str, sub: &str) {
+pub(super) fn ring(ui: &mut Ui, size: f32, thickness: f32, segments: &[(f32, Color32)], center_text: &str, sub: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
     let c = rect.center();
     let r = size / 2.0 - thickness / 2.0 - 1.0;
