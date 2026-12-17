@@ -229,6 +229,11 @@ impl KubedogApp {
 
     pub(super) fn op_view(&mut self, ui: &mut Ui, i: u8) {
         let Some(op) = OPS.get(i as usize) else { return };
+        // Monitoring has the Nodes (Grafana) tab too: its page is drawn there, and says when both are off.
+        if op.id == "prom" {
+            self.monitoring_view(ui);
+            return;
+        }
         if self.power_off(op.id) {
             self.header(ui, false, None, false);
             ui.add_space(30.0);
@@ -267,7 +272,6 @@ impl KubedogApp {
                 "keda" => self.keda_page(ui),
                 "ceph" => self.ceph_page(ui),
                 "gpu" => self.gpu_page(ui),
-                "prom" => self.prom_page(ui),
                 "gateways" => self.gateways_page(ui),
                 "backups" => self.backups_page(ui),
                 "flux" => self.flux_page(ui, op),

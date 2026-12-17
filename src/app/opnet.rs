@@ -206,9 +206,51 @@ impl KubedogApp {
         });
     }
 
-    pub(super) fn prom_page(&mut self, ui: &mut Ui) -> Option<Go> {
+    /// The Alerts tab of Monitoring: what each Alertmanager says fires.
+    pub(super) fn prom_alerts(&mut self, ui: &mut Ui) -> Option<Go> {
         let mut go = None;
         let managers: Vec<(String, String)> = self.op_items("alertmanagers.monitoring.coreos.com").into_iter().map(|(c, o)| (c.to_string(), ns_of(o).to_string())).collect();
+        if managers.is_empty() {
+            card(ui, |ui| {
+                panel(ui, "Firing alerts", "");
+                said(ui, &self.op_missing("alertmanagers.monitoring.coreos.com").unwrap_or("No Alertmanager found, so there is nobody to ask which alerts fire.".into()), TEXT_MUTED());
+            });
+            return None;
+        }
+        let mut read: Option<(String, String)> = None;
+        for (c, ns) in &managers {
+            let key = format!("alerts|{c}|{ns}");
+            match self.powers.answers.get(&key) {
+                None if std::env::var("KUBEDOG_SHOT_ALERTS").is_ok() => read = Some((c.clone(), ns.clone())),
+                None => card(ui, |ui| {
+                    panel(ui, "Firing alerts", "");
+                    said(ui, &format!("Kubedog can ask the Alertmanager in {ns} which alerts fire, through the cluster's API with your own account. Nothing is changed by it."), TEXT_MUTED());
+                    ui.add_space(4.0);
+                    if button(ui, "Ask it", true, false) {
+                        read = Some((c.clone(), ns.clone()));
+                    }
+                }),
+                Some(None) => said(ui, "Reading alerts…", TEXT_SUBTLE()),
+                Some(Some(Err(e))) => card(ui, |ui| {
+                    panel(ui, "Firing alerts", "");
+                    said(ui, &format!("The Alertmanager in {ns} didn't answer: {}. Some, such as OpenShift's own, only answer with a login of their own.", truncate(e, 200)), WARNING());
+                    if button(ui, "Ask again", false, false) {
+                        read = Some((c.clone(), ns.clone()));
+                    }
+                }),
+                Some(Some(Ok(v))) => go = self.alerts_card(ui, c, ns, v).or(go),
+            }
+            ui.add_space(10.0);
+        }
+        if let Some((c, ns)) = read {
+            self.read_alerts(&c, &ns, true);
+        }
+        go
+    }
+
+    /// The Prometheus tab of Monitoring: the servers, the monitors and the rules (the firing alerts are the Alerts tab).
+    pub(super) fn prom_page(&mut self, ui: &mut Ui) -> Option<Go> {
+        let mut go = None;
         // Monitors that find nothing.
         let mut monitors: Vec<Item> = vec![];
         for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
@@ -243,35 +285,6 @@ impl KubedogApp {
             }
         }
         let all: Vec<Item> = monitors.iter().chain(&servers).map(|i| Item::new(i.tone, i.cells.clone())).collect();
-        // Alerts.
-        let mut read: Option<(String, String)> = None;
-        for (c, ns) in &managers {
-            let key = format!("alerts|{c}|{ns}");
-            match self.powers.answers.get(&key) {
-                None if std::env::var("KUBEDOG_SHOT_ALERTS").is_ok() => read = Some((c.clone(), ns.clone())),
-                None => card(ui, |ui| {
-                    panel(ui, "Firing alerts", "");
-                    said(ui, &format!("Kubedog can ask the Alertmanager in {ns} which alerts fire, through the cluster's API with your own account. Nothing is changed by it."), TEXT_MUTED());
-                    ui.add_space(4.0);
-                    if button(ui, "Ask it", true, false) {
-                        read = Some((c.clone(), ns.clone()));
-                    }
-                }),
-                Some(None) => said(ui, "Reading alerts…", TEXT_SUBTLE()),
-                Some(Some(Err(e))) => card(ui, |ui| {
-                    panel(ui, "Firing alerts", "");
-                    said(ui, &format!("The Alertmanager in {ns} didn't answer: {}. Some, such as OpenShift's own, only answer with a login of their own.", truncate(e, 200)), WARNING());
-                    if button(ui, "Ask again", false, false) {
-                        read = Some((c.clone(), ns.clone()));
-                    }
-                }),
-                Some(Some(Ok(v))) => go = self.alerts_card(ui, c, ns, v).or(go),
-            }
-            ui.add_space(10.0);
-        }
-        if let Some((c, ns)) = read {
-            self.read_alerts(&c, &ns, true);
-        }
         face::show(ui, &summary(&all, "part"), Side::None);
         ui.add_space(10.0);
         self.bad_switch(ui);

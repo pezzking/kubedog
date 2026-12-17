@@ -115,7 +115,8 @@ platform-specific.
 | `src/app/readiness.rs` | Readiness: Upgrade, Drain, Expiry, Efficiency, Old config |
 | `src/app/upgrade.rs` | Readiness > Upgrade: the ready-to-upgrade checks (old APIs, budgets, nodes, certificates) and the one answer |
 | `src/app/certwhy.rs` | Certificates: why one is stuck (request, order, challenge, issuer) with what to do, and what uses its secret |
-| `src/app/alerts.rs` | Monitoring: firing alerts by the workload they're about, what each means and what to do |
+| `src/app/alerts.rs` | Monitoring > Alerts: firing alerts by the workload they're about, what each means and what to do |
+| `src/app/monitoring.rs` | Monitoring: one sidebar entry and one page with the tabs Alerts, Prometheus (`opnet.rs`) and Nodes (`grafana.rs`); which tabs there are (`prom`, `grafana` switches), the old pages as their tabs, search and favourites |
 | `src/app/nodeloss.rs` | Readiness > Drain: can the cluster lose any one node, apps with all pods on one node |
 | `src/app/efficiency.rs` | Readiness > Efficiency: CPU and memory in use, reserved but idle, never reserved; namespaces by what they don't use; suggestions only from a day in Prometheus |
 | `src/app/gpuwait.rs` | GPU page: why a pod or device claim waits for a GPU (none left or none fits), device claims, slices and classes |
@@ -185,7 +186,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=pods|deployments|nodes|node|detail|logs|yaml|settings|...`
 - `KUBEDOG_SHOT_CTXS=all|name,name` opens several clusters; `KUBEDOG_SHOT_ASIDE=name,name` puts some of them aside (tick box off in the sidebar)
 - `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ`, `KUBEDOG_SHOT_THEME`, `KUBEDOG_SHOT_ACCENT`, `KUBEDOG_SHOT_SYSTEM=light|dark`, `KUBEDOG_SHOT_SIZE=WxH`
-- `KUBEDOG_SHOT_UPGRADE=1` (Readiness > Upgrade as if "Check for old APIs in use" and "Look at TLS secrets too" were pressed; reads only), `KUBEDOG_SHOT_ALERTS=1` (the Prometheus page as if "Ask it" were pressed)
+- `KUBEDOG_SHOT_UPGRADE=1` (Readiness > Upgrade as if "Check for old APIs in use" and "Look at TLS secrets too" were pressed; reads only), `KUBEDOG_SHOT_ALERTS=1` (Monitoring > Alerts as if "Ask it" were pressed)
 - `KUBEDOG_SHOT_PREFS=<json>` (sample settings, kept in memory only)
 - `KUBEDOG_SHOT_TERMS=n` (n made-up sessions in the terminal at the bottom; `KUBEDOG_SHOT_TERMSIDE=1` shows them side by side)
 - `KUBEDOG_SHOT_DEMO=1` (the sample cluster: with `KUBEDOG_KUBECTL=/nonexistent` nothing of your own is read)
@@ -199,7 +200,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=vllm`, or `vllmmodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the workload's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_VLLM=answers.json` (made-up answers; a picture never opens a port forward or reads a log for it; the file is one answer, or `{"servers": {"<workload name>": {"trail": [answer, ...]}}}` with the readings of each server oldest first, for the charts; the front page shows every server in the file)
 - `KUBEDOG_SHOT_PAGE=op:redis`, or `redismodel` with `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ` (the instance's name), `KUBEDOG_SHOT_LOGIN=1` and `KUBEDOG_SHOT_REDIS=answers.json` (made-up answers from the exporter: one answer, or `{"servers": {"<instance>": {"trail": [answer, ...]}}}`, oldest first; nothing is asked of a pod)
 - `KUBEDOG_SHOT_PAGE=security` (Findings), `access`, `aqua` (Images, below) or `op:policies`: the tabs of Security; `security` takes `KUBEDOG_SHOT_FIX=1` to open every "How to fix"
-- `KUBEDOG_SHOT_PAGE=observatory` with `KUBEDOG_SHOT_GRAFANA=answers.json` (made-up answers, nothing is asked)
+- `KUBEDOG_SHOT_PAGE=monitoring` with `KUBEDOG_SHOT_TAB=alerts|prometheus|nodes` (or 0..2) shows one tab of Monitoring; `observatory` is the Nodes tab (with `KUBEDOG_SHOT_GRAFANA=answers.json`, made-up answers, nothing is asked) and `op:prom` the Alerts tab
 - `KUBEDOG_SHOT_PAGE=aqua` with `KUBEDOG_SHOT_AQUA=answers.json` (made-up answers: `registries`, `images` by image reference, `vulns` by image reference; nothing is asked) and an Aqua console in `KUBEDOG_SHOT_PREFS` (`{"aqua":{"<context>":{"url":"https://aqua.example.com","user":"viewer"}}}`); `aquaimage` with `KUBEDOG_SHOT_OBJ=<image>` opens that image's vulnerabilities; `KUBEDOG_SHOT_SETTINGS=special` with `KUBEDOG_SHOT_AQUA_FORM=1` opens its form in Settings
 - `KUBEDOG_SHOT_PAGE=proxmox` with `KUBEDOG_SHOT_PROXMOX=answers.json` (made-up answers, nothing is asked)
 - `KUBEDOG_SHOT_PICK=name,name` or `failed` ticks rows; `KUBEDOG_SHOT_UNLOCK=1` shows confirmations (nothing is ever run)

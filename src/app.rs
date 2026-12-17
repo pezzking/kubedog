@@ -49,6 +49,7 @@ mod opinfra;
 mod gpuwait;
 mod opnet;
 mod alerts;
+mod monitoring;
 mod look;
 mod opbackup;
 mod incident;
@@ -8202,6 +8203,8 @@ impl KubedogApp {
                         "redismodel" => powers::op_index("redis").map(View::Op).unwrap_or(View::Helm),
                         p if p.starts_with("op:") => powers::op_index(&p[3..]).map(View::Op).unwrap_or(View::Helm),
                         "observatory" => View::Observatory,
+                        // The merged page: KUBEDOG_SHOT_TAB=alerts|prometheus|nodes chooses the tab.
+                        "monitoring" => self.mon_entry().unwrap_or(View::Observatory),
                         "proxmox" => View::Proxmox,
                         "aqua" | "aquaimage" => View::Aqua,
                         "netlab" => View::NetLab,
@@ -8803,7 +8806,7 @@ impl eframe::App for KubedogApp {
                             View::Releases => self.releases_view(ui),
                             View::Autoscaling => self.scaling_view(ui),
                             View::Hive => self.hive_view(ui),
-                            View::Observatory => self.observatory_view(ui),
+                            View::Observatory => self.monitoring_view(ui),
                             View::Proxmox => self.proxmox_view(ui),
                             View::Aqua => self.aqua_view(ui),
                             View::NetLab => self.netlab_view(ui),

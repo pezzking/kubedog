@@ -387,7 +387,14 @@ The short version is in the [README](../README.md). This is the whole list.
     and Gateway API gateways whose TLS names the certificate's secret ("not known" while they're unread). The
     request, order and challenge lists are read only once a certificate isn't well, so a healthy cluster reads no
     more than before. Not covered: the solver's own pods, workloads that mount the secret, OpenShift routes, Istio gateways.
-  - **Monitoring: firing alerts first.** On the Prometheus page, the alerts the Alertmanager gives (asked for after
+  - **Monitoring** (one entry in the sidebar, one page with tabs; it shows when the Prometheus Operator is found or a
+    Grafana is set up): **Alerts** (the firing alerts, below), **Prometheus** (the servers, what each monitor selects, the
+    rules) and **Nodes** (the nodes as a Grafana sees them, see "Nodes from a Grafana"). The switches in Settings >
+    Superpowers are still `Alerts and Prometheus` (the Prometheus Operator's) and `Nodes (Grafana)`: a tab whose
+    source isn't found, or is Off, isn't shown, and a cluster with a Grafana and no Prometheus Operator gets Monitoring with
+    only Nodes. The old names (a saved last page, a favourite, ⌘K, a link from another page, the AI's page name) land on the
+    right tab.
+  - **Monitoring, Alerts tab: firing alerts first.** The alerts the Alertmanager gives (asked for after
     a click, as before, through the cluster's API with your own account) are grouped by what each is about, read
     from its labels (the pod's workload, or the deployment, stateful set, daemon set, cron job, job, autoscaler,
     volume claim, node, service or namespace it names; else "the cluster itself"), the worst first. Each alert
@@ -665,9 +672,11 @@ The short version is in the [README](../README.md). This is the whole list.
     channels that trusted the shared ones use this computer's own again (the import says how many), so a file never
     decides which certificates a kept address is sent under.
 - **Settings > Sidebar:** the order of the menu on the left, by dragging or with arrows.
-- **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it.
+- **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it. Where several pages were made one (Monitoring), the
+  merged superpower is a heading and the switches of its tabs sit indented under it, with the same ids as before, so what was
+  chosen earlier still holds.
 - **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Postgres, Elasticsearch, Pulsar, Silo, vLLM, Dex. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
+  Monitoring, Postgres, Elasticsearch, Pulsar, Silo, vLLM, Dex. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
   Pod Hive, Releases and Autoscaling are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
@@ -676,7 +685,7 @@ The short version is in the [README](../README.md). This is the whole list.
   everything that needs no cluster-wide right works: custom kinds are found without reading their
   definitions, nodes are shown as seen from your pods, Helm is read per namespace, and pages say what
   the account can't read.
-- **Nodes from a Grafana (optional, per cluster):** for accounts that may not read nodes, and for history.
+- **Nodes from a Grafana (optional, per cluster; the Nodes tab of Monitoring):** for accounts that may not read nodes, and for history.
   Cards per node, what needs a look, a heat timeline up to 7 days, and a page per node. Once Grafana shows a
   cluster's nodes, the notice that your account can't list nodes is no longer shown for that cluster. Set it up in
   Settings > Special monitoring: address, login, data source (Prometheus with node exporter figures), and your own

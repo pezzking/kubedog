@@ -311,7 +311,7 @@ impl KubedogApp {
         }
         for (view, label) in self.power_pages() {
             let more = nav_new(view, self.companion_new());
-            if self.nav_fav(ui, (network::same_entry(self.view, view) || (roomtabs::is_room(view) && roomtabs::is_room(self.view)) || secpage::page_of(self.view) == secpage::page_of(view)) && self.selected.is_none(), view, label, label, more.as_deref()) {
+            if self.nav_fav(ui, (network::same_entry(self.view, view) || (roomtabs::is_room(view) && roomtabs::is_room(self.view)) || secpage::page_of(self.view) == secpage::page_of(view) || self.mon_on(view)) && self.selected.is_none(), view, label, label, more.as_deref()) {
                 self.powers.sel = None;
                 self.incident.sel = None;
                 self.pg_sel = None;

@@ -6,6 +6,8 @@ enum Hit {
     Page(View),
     Object(Selected),
     Custom(crds::CustomSel),
+    /// A tab of Monitoring.
+    Mon(monitoring::Tab),
 }
 
 impl KubedogApp {
@@ -52,7 +54,7 @@ impl KubedogApp {
             (View::StorageUsage, "Storage Usage".into()),
             (View::Settings, "Settings".into()),
         ];
-        pages.extend(self.power_pages().into_iter().map(|(v, l)| (v, l.to_string())));
+        pages.extend(self.power_pages().into_iter().filter(|p| !monitoring::is_page(p.0)).map(|(v, l)| (v, l.to_string())));
         pages.extend(self.net_search_pages());
         pages.extend(self.room_search_pages());
         pages.extend(self.security_search());
@@ -61,6 +63,11 @@ impl KubedogApp {
         for (v, label) in pages {
             if let Some(s) = score(&label) {
                 out.push((s, Hit::Page(v), label, "page".into()));
+            }
+        }
+        for (t, label) in self.mon_search() {
+            if let Some(s) = score(&label) {
+                out.push((s, Hit::Mon(t), label, "page".into()));
             }
         }
         // Objects.
@@ -165,6 +172,7 @@ impl KubedogApp {
             match hits.into_iter().nth(i).map(|h| h.0) {
                 Some(Hit::Page(View::Custom(c))) => self.open_custom(c),
                 Some(Hit::Page(v)) => self.navigate(v, None),
+                Some(Hit::Mon(t)) => self.mon_open(t),
                 Some(Hit::Object(s)) => self.navigate(View::Resource(s.kind), Some(s)),
                 Some(Hit::Custom(s)) => {
                     let i = s.idx;

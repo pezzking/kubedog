@@ -1104,8 +1104,8 @@ impl KubedogApp {
         });
     }
 
-    pub(super) fn observatory_view(&mut self, ui: &mut Ui) {
-        self.header(ui, false, Some("Nodes from Grafana".into()), true);
+    /// The Nodes tab of Monitoring (its page and tabs are in monitoring.rs).
+    pub(super) fn observatory_tab(&mut self, ui: &mut Ui) {
         let ctxs: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c) && self.grafana_conf(c).is_some()).cloned().collect();
         self.page_scroll().show(ui, |ui| {
             for c in &ctxs {

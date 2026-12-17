@@ -132,6 +132,8 @@ pub(super) struct Powers {
     pub asked_at: HashMap<String, Instant>,
     /// Argo CD's page: the chips, the grouping, the rows opened by hand.
     pub argo: argoview::ArgoUi,
+    /// Monitoring's Prometheus tab is open (else Alerts, the one it opens on).
+    pub mon_prom: bool,
     /// The Needs a look page: the filter and what was gathered.
     pub needs: attention::NeedsUi,
     /// Ceph's used bytes over time, per cluster.
@@ -189,12 +191,19 @@ impl KubedogApp {
     /// The pages in the sidebar and in search, in order.
     pub(super) fn power_pages(&self) -> Vec<(View, &'static str)> {
         let mut v: Vec<(View, &'static str)> = vec![];
-        for o in OWN.iter().filter(|o| self.power_shown(o.0)) {
+        for o in OWN.iter().filter(|o| self.power_shown(o.0) && o.0 != "grafana") {
             v.push((o.3, o.1));
         }
         // Needs a look, the Incident Room and the Ai Agent are tabs of one entry (roomtabs.rs).
         self.room_merge(&mut v);
-        v.extend(OPS.iter().enumerate().filter(|(_, o)| self.power_shown(o.id)).map(|(i, o)| (View::Op(i as u8), o.label)));
+        for (i, o) in OPS.iter().enumerate() {
+            if o.id == "prom" {
+                // Monitoring: one entry for its tabs (Alerts, Prometheus, and the Nodes of a Grafana).
+                v.extend(self.mon_entry().map(|e| (e, "Monitoring")));
+            } else if self.power_shown(o.id) {
+                v.push((View::Op(i as u8), o.label));
+            }
+        }
         // Security's tabs (Findings, Access, Images, Policies) are one entry.
         self.security_fold(network::merge_pages(v))
     }
@@ -426,7 +435,14 @@ impl KubedogApp {
         let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" }))).collect());
         let list: Vec<(&str, &str, String)> = tabs_under(&list.iter().map(|l| l.0).collect::<Vec<_>>()).into_iter().map(|i| list[i].clone()).collect();
         // Security's tabs (Images, Policies) sit under it, indented.
-        let list = secpage::tabs_under_security(list);
+        let mut list = secpage::tabs_under_security(list);
+        // Monitoring is one superpower with the switches of its tabs under it: Alerts and Prometheus, and the Nodes of a Grafana.
+        if let (Some(g), Some(p)) = (list.iter().position(|l| l.0 == "grafana"), list.iter().position(|l| l.0 == "prom")) {
+            let g = list.remove(g);
+            let p = list.iter().position(|l| l.0 == "prom").unwrap_or(p);
+            list.insert(p + 1, g);
+            list.insert(p, ("monitoring", "Monitoring", String::new()));
+        }
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (j, (id, label, finds)) in list.iter().enumerate() {
@@ -440,11 +456,23 @@ impl KubedogApp {
                 if j > 0 {
                     ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, BORDER_SUBTLE()));
                 }
+                // The merged superpower itself has no switch: the switches of its tabs are the rows under it.
+                if *id == "monitoring" {
+                    ui.painter().circle_filled(egui::pos2(r.left() + u(6.0), r.center().y), u(4.5), if self.mon_entry().is_some() { SUCCESS() } else { BORDER_DEFAULT() });
+                    pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(20.0), r.center().y), label, 14.0, TEXT_DEFAULT(), u(220.0));
+                    pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), "the alerts, Prometheus and the nodes: one page with a tab for each, switched here", 12.0, TEXT_PLACEHOLDER(), (r.width() - u(250.0) - u(20.0)).max(10.0));
+                    continue;
+                }
+                let (label, left) = match *id {
+                    "prom" => ("Alerts and Prometheus", u(18.0)),
+                    "grafana" => ("Nodes (Grafana)", u(18.0)),
+                    _ => (label, 0.0),
+                };
                 let found = self.power_found(id);
                 let choice = self.power_choice(id);
                 let shown = self.power_shown(id);
-                ui.painter().circle_filled(egui::pos2(r.left() + indent + u(6.0), r.center().y), u(4.5), if shown { SUCCESS() } else { BORDER_DEFAULT() });
-                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + indent + u(20.0), r.center().y), label, 14.0, if choice == Choice::Off { TEXT_SUBTLE() } else { TEXT_DEFAULT() }, u(220.0) - indent);
+                ui.painter().circle_filled(egui::pos2(r.left() + (indent + left) + u(6.0), r.center().y), u(4.5), if shown { SUCCESS() } else { BORDER_DEFAULT() });
+                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + (indent + left) + u(20.0), r.center().y), label, 14.0, if choice == Choice::Off { TEXT_SUBTLE() } else { TEXT_DEFAULT() }, u(220.0) - (indent + left));
                 let words = if *finds == "always there" {
                     String::new()
                 } else if found {
@@ -503,7 +531,7 @@ impl KubedogApp {
             }
         });
         if let Some((id, c)) = change {
-            let ids: Vec<String> = if id.is_empty() { list.iter().map(|l| l.0.to_string()).collect() } else { vec![id] };
+            let ids: Vec<String> = if id.is_empty() { list.iter().filter(|l| l.0 != "monitoring").map(|l| l.0.to_string()).collect() } else { vec![id] };
             for id in ids {
                 match c {
                     Choice::Auto => self.prefs.powers.remove(&id),
