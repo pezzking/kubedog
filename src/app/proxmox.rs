@@ -689,7 +689,11 @@ impl KubedogApp {
         let b = c.binding();
         let i = self.prefs.proxmox.iter().position(|x| x == c).unwrap_or(0);
         card(ui, |ui| {
-            panel(ui, &c.label(), &c.url);
+            panel(ui, &c.label(), "");
+            if !c.url.is_empty() {
+                link::address(ui, &c.url, &c.url, true, link::Style::new(11.5).plain(TEXT_PLACEHOLDER()));
+                ui.add_space(4.0);
+            }
             if let Some(e) = self.proxmox.state.get(&b).and_then(|s| s.fail.clone()) {
                 said(ui, &e, WARNING());
             } else if c.keep && self.proxmox.asked_key.contains(&b) {

@@ -380,14 +380,11 @@ impl KubedogApp {
                         let scheme = if h.tls { "https" } else { "http" };
                         if h.host.is_empty() {
                             ui.label(RichText::new("any host").size(z(14.5)).strong().color(TEXT_DEFAULT())).on_hover_text("Rules without a host, and default backends: for every name that reaches the controller.");
-                        } else if resources::plain_host(&h.host) {
-                            let url = format!("{scheme}://{}", h.host);
-                            let l = ui.add(egui::Label::new(RichText::new(&url).size(z(14.5)).strong().color(PRIMARY_TEXT())).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if l.on_hover_text(format!("Open {url} in the browser")).clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                            }
                         } else {
-                            ui.label(RichText::new(format!("{scheme}://{}", h.host)).size(z(14.5)).strong().color(TEXT_DEFAULT())).on_hover_text("A wildcard: there is no one address to open.");
+                            // One that can be opened is a link; a wildcard is text. Either has the copy icon.
+                            let url = format!("{scheme}://{}", h.host);
+                            let plain = resources::plain_host(&h.host);
+                            link::show(ui, &link::Addr::new(&url, &url).open(plain.then_some(url.as_str())).why(if plain { "" } else { "A wildcard: there is no one address to open." }), link::Style::new(14.5));
                         }
                         let at = if many_ctx { [ctx_label(&h.ctx), h.at.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ") } else { h.at.clone() };
                         ui.label(RichText::new(at).size(z(12.5)).color(TEXT_SUBTLE()));
@@ -407,12 +404,19 @@ impl KubedogApp {
                         let (r, resp) = line(ui, u(27.0), true);
                         let (x, wd, y) = (r.left() + u(14.0), r.width() - u(14.0), r.center().y);
                         label_at(ui, ui.painter(), egui::pos2(r.left(), y), "└", 12.5, TEXT_PLACEHOLDER(), u(12.0));
-                        label_at(ui, ui.painter(), egui::pos2(x, y), &w.rule.path, 13.0, TEXT_DEFAULT(), wd * 0.2);
+                        // The address of the rule, when it can be written as one (not a pattern, not a rule for every host).
+                        let whole = format!("{}://{}{}", if h.tls { "https" } else { "http" }, h.host, w.rule.path);
+                        let mut copied = false;
+                        if resources::plain_host(&h.host) && podxray::plain_path(&w.rule.path) {
+                            copied = link::text_icon_at(ui, resp.id.with("copy"), x, y, &w.rule.path, 13.0, TEXT_DEFAULT(), wd * 0.2, &whole, &whole);
+                        } else {
+                            label_at(ui, ui.painter(), egui::pos2(x, y), &w.rule.path, 13.0, TEXT_DEFAULT(), wd * 0.2);
+                        }
                         label_at(ui, ui.painter(), egui::pos2(x + wd * 0.22, y), &format!("→ service {}{}", w.rule.service, if w.rule.port.is_empty() { String::new() } else { format!(" :{}", w.rule.port) }), 13.0, TEXT_MUTED(), wd * 0.26);
                         label_at(ui, ui.painter(), egui::pos2(x + wd * 0.5, y), &w.state.1, 13.0, if w.state.0 == Tone::Muted { TEXT_SUBTLE() } else { tone_color(w.state.0) }, wd * 0.2);
                         let (from, col) = if w.twins.is_empty() { (format!("ingress {}/{}", w.ns, w.ingress), TEXT_SUBTLE()) } else { (format!("ingress {}/{}: same host and path as {}", w.ns, w.ingress, w.twins.join(", ")), WARNING()) };
                         label_at(ui, ui.painter(), egui::pos2(x + wd * 0.72, y), &from, 12.5, col, wd * 0.28);
-                        if resp.on_hover_text(format!("{}{}\n→ service {}: {}\n{from}\nClick for the ingress", h.host, w.rule.path, w.rule.service, w.state.1)).clicked() {
+                        if resp.on_hover_text(format!("{}{}\n→ service {}: {}\n{from}\nClick for the ingress", h.host, w.rule.path, w.rule.service, w.state.1)).clicked() && !copied {
                             open = Some(Selected { ctx: h.ctx.clone(), kind: Kind::Ingresses, ns: w.ns.clone(), name: w.ingress.clone() });
                         }
                     }

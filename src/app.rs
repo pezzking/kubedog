@@ -7,6 +7,8 @@ use crate::logparse::{self, Level};
 mod clusters;
 mod bycluster;
 mod ingress;
+mod link;
+mod endpoints;
 mod netpol;
 mod settings;
 mod nodeview;
@@ -5600,25 +5602,32 @@ impl KubedogApp {
                                     return;
                                 }
                                 let n = links.len();
+                                let st = link::Style::new(14.0).plain(TEXT_MUTED());
                                 for (i, h) in links.iter().enumerate() {
-                                    let shown = if i + 1 < n { format!("{},", h.text) } else { h.text.clone() };
-                                    match &h.url {
-                                        Some(url) => {
-                                            let l = ui.add(egui::Label::new(RichText::new(shown).color(PRIMARY_TEXT()).size(z(14.0))).truncate().selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                            if l.hovered() {
-                                                let y = l.rect.bottom() - 1.0;
-                                                ui.painter().hline(l.rect.x_range(), y, Stroke::new(1.0, PRIMARY_TEXT()));
-                                            }
-                                            let tip = if n > 3 { format!("Open {url} in the browser\n\nAll hosts: {}", truncate(&c.text, 600)) } else { format!("Open {url} in the browser") };
-                                            if l.on_hover_text(tip).clicked() {
-                                                link_click = true;
-                                                ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
-                                            }
-                                        }
-                                        None => {
-                                            let why = if h.host.is_empty() { "A rule for every host: there is no one address to open." } else { "A wildcard: there is no one address to open." };
-                                            ui.add(egui::Label::new(RichText::new(shown).color(TEXT_MUTED()).size(z(14.0))).truncate().selectable(false)).on_hover_text(why);
-                                        }
+                                    // Each host has its icon, which stays in the cell; hosts that don't fit are in the tip.
+                                    if i > 0 && ui.available_width() < u(90.0) {
+                                        break;
+                                    }
+                                    if h.host.is_empty() {
+                                        ui.add(egui::Label::new(RichText::new(&h.text).color(TEXT_MUTED()).size(z(14.0))).truncate().selectable(false)).on_hover_text("A rule for every host: there is no one address to open.");
+                                        continue;
+                                    }
+                                    let all = if n > 1 { format!("All hosts: {}", truncate(&c.text, 600)) } else { String::new() };
+                                    let out = link::show(ui, &link::Addr::new(&h.text, &h.text).open(h.url.as_deref()).why(if h.url.is_some() { all.as_str() } else { "A wildcard: there is no one address to open." }), st);
+                                    link_click |= out.any();
+                                }
+                            }
+                            "Ports" if kind == Kind::Services => {
+                                // The icon copies the in-cluster address of the first port.
+                                let o = self.lists.get(&Self::list_key(ctx, kind)).and_then(|x| x.items.iter().find(|o| o["metadata"]["name"].as_str() == Some(&r.name) && o["metadata"]["namespace"].as_str() == Some(&r.ns)));
+                                match o.and_then(endpoints::first) {
+                                    Some((addr, tip)) => {
+                                        let shown = if c.text.is_empty() { "-" } else { c.text.as_str() };
+                                        let out = link::show(ui, &link::Addr::new(shown, &addr).more(&tip), link::Style::new(14.0).plain(if shown == "-" { TEXT_SUBTLE() } else { tone_color(c.tone) }));
+                                        link_click |= out.any();
+                                    }
+                                    None => {
+                                        ui.add(egui::Label::new(RichText::new(&c.text).color(TEXT_SUBTLE()).size(z(14.0))).truncate().selectable(false));
                                     }
                                 }
                             }
@@ -6359,7 +6368,9 @@ impl KubedogApp {
                             _ => DANGER(),
                         };
                         ui.label(RichText::new("●").color(col));
-                        ui.label(RichText::new(format!("localhost:{}", pf.local)).strong().color(TEXT_DEFAULT()));
+                        // A forward that runs opens in the browser, as its button does; the icon copies the address either way.
+                        let url = format!("http://localhost:{}", pf.local);
+                        link::address(ui, &format!("localhost:{}", pf.local), &url, pf.child.is_some() || pf.status == "Active", link::Style::new(13.5).plain(TEXT_DEFAULT()));
                         ui.label(RichText::new("→").color(TEXT_SUBTLE()));
                         ui.label(RichText::new(format!("{}:{}", pf.target, pf.remote)).color(TEXT_MUTED()));
                         ui.label(RichText::new(format!("{} · {}", pf.ns, ctx_label(&pf.ctx))).color(TEXT_PLACEHOLDER()).size(z(12.0)));
@@ -8180,6 +8191,15 @@ impl KubedogApp {
                         "servicemap" => View::ServiceMap,
                         "storage" => View::StorageUsage,
                         "settings" => View::Settings,
+                        "forwards" => {
+                            // Made-up forwards, none started (KUBEDOG_SHOT_PAGE=forwards).
+                            if self.port_forwards.is_empty() {
+                                for (i, (target, local, remote, status)) in [("pod/web-7d9c-aaaaa", 8080u16, 8080u16, "Active"), ("service/api", 9090, 9090, "Stopped")].into_iter().enumerate() {
+                                    self.port_forwards.push(PortForward { id: 9000 + i as u64, ctx: "prod-eu".into(), ns: "shop".into(), target: target.into(), local, remote, child: None, status: status.into(), output: vec![], open_browser: false });
+                                }
+                            }
+                            View::PortForwards
+                        }
                         "pvcs" => View::Resource(Kind::PersistentVolumeClaims),
                         "ingresses" | "ingressdetail" => View::Resource(Kind::Ingresses),
                         "netpol" => View::Resource(Kind::NetworkPolicies),

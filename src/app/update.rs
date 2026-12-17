@@ -709,6 +709,8 @@ impl KubedogApp {
                             if button(ui, "Open the download page", true, false) {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(PAGE));
                             }
+                            // Its address, for a computer whose browser is somewhere else.
+                            link::address(ui, PAGE, PAGE, true, link::Style::new(12.5));
                         }
                     }
                     ui.add_space(6.0);

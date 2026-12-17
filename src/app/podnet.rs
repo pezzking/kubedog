@@ -130,9 +130,8 @@ impl KubedogApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(22.0);
                     let dns = format!("{name}.{}.svc.cluster.local", sel.ns);
-                    if ui.add(egui::Label::new(RichText::new(&dns).monospace().size(z(12.0)).color(TEXT_MUTED())).sense(Sense::click())).on_hover_text("Click to copy").clicked() {
-                        ui.ctx().copy_text(dns.clone());
-                    }
+                    // Its name inside the cluster: text with the copy icon.
+                    link::address(ui, &dns, &dns, false, link::Style::new(12.0).mono().plain(TEXT_MUTED()));
                 });
                 for p in s["spec"]["ports"].as_array().into_iter().flatten() {
                     ui.horizontal(|ui| {
@@ -158,6 +157,7 @@ impl KubedogApp {
                             }
                             ui.label(RichText::new(format!("route {}", e.name)).size(z(12.0)).color(TEXT_SUBTLE()));
                         }
+                        link::copy_icon(ui, 13.5, &e.url(), &e.url());
                         if !e.taken {
                             ui.label(RichText::new("not taken on yet").size(z(12.0)).color(WARNING()));
                         }

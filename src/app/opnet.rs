@@ -151,7 +151,9 @@ impl KubedogApp {
                 };
                 let g = match d.kind { "Ingress" => Some(obj(&d.ctx, Kind::Ingresses, &d.ns, &d.name)), "HTTPRoute" => self.crd_index("httproutes.gateway.networking.k8s.io").map(|idx| Go::Custom(crds::CustomSel { ctx: d.ctx.clone(), idx, ns: d.ns.clone(), name: d.name.clone() })), _ => Some(obj(&d.ctx, Kind::Services, &d.ns, &d.service)) };
                 let twin = if clash.contains(&i) { format!("\nalso served by: {}", doors.iter().enumerate().filter(|(j, x)| *j != i && x.ctx == d.ctx && x.host == d.host && x.path == d.path).map(|(_, x)| format!("{} {}/{}", x.kind, x.ns, x.name)).collect::<Vec<_>>().join(", ")) } else { String::new() };
-                Item::new(t, vec![format!("{}{}", if d.host.is_empty() { "(no host)" } else { &d.host }, if d.path == "/" { "" } else { &d.path }), w.clone(), format!("{} {}", d.kind, d.name), format!("{}{}", if many_ctx { format!("{} · ", ctx_label(&d.ctx)) } else { String::new() }, d.ns), d.service.clone(), if d.tls { "TLS".into() } else { "plain HTTP".into() }]).tip(format!("{}{}\n{w}{twin}", d.host, d.path)).go(g)
+                let item = Item::new(t, vec![format!("{}{}", if d.host.is_empty() { "(no host)" } else { &d.host }, if d.path == "/" { "" } else { &d.path }), w.clone(), format!("{} {}", d.kind, d.name), format!("{}{}", if many_ctx { format!("{} · ", ctx_label(&d.ctx)) } else { String::new() }, d.ns), d.service.clone(), if d.tls { "TLS".into() } else { "plain HTTP".into() }]).tip(format!("{}{}\n{w}{twin}", d.host, d.path)).go(g);
+                // The address, as people type it; not for a rule that is for every host.
+                if d.host.is_empty() || d.host == "any host" { item } else { item.copy(0, format!("{}://{}{}", if d.tls { "https" } else { "http" }, d.host, d.path), "") }
             })
             .collect();
         let mut f = summary(&items, "address");

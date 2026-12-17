@@ -543,10 +543,8 @@ fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     if !addr.is_empty() {
-                        let a = ui.add(egui::Label::new(RichText::new(addr).size(z(15.0)).color(PRIMARY_TEXT())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if a.on_hover_text("Click to copy").clicked() {
-                            ui.ctx().copy_text(addr.clone());
-                        }
+                        // An address inside the cluster: it doesn't open from this computer, so text with the copy icon.
+                        link::address(ui, addr, addr, false, link::Style::new(15.0).plain(PRIMARY_TEXT()));
                         ui.add_space(u(10.0));
                     }
                     let s = ui.add(egui::Label::new(RichText::new(format!("service {name}, port {ports}")).size(z(12.0)).color(TEXT_SUBTLE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -574,6 +572,8 @@ fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
                     let col = if e.taken { PRIMARY_TEXT() } else { WARNING() };
                     let addr = format!("{}{}", if e.tls { "https://" } else { "http://" }, e.address());
                     let r = ui.add(egui::Label::new(RichText::new(addr).size(z(15.0)).color(col)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.add_space(u(4.0));
+                    link::copy_icon(ui, 15.0, &e.url(), &e.url());
                     ui.add_space(u(10.0));
                     let mut via = format!("{} {}, service {svc}", e.kind(), e.name);
                     if !e.taken {

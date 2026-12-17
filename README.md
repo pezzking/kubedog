@@ -32,6 +32,7 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
   from the cluster (the last 100 lines up to everything) as a file in Downloads.
 - **Filter with chips:** type `namespace:shop status:crash restarts:>3 label:app=web` in a list's filter and each
   becomes a chip, with namespaces, nodes, statuses and labels offered as you type.
+- **Copy any address:** a small copy icon sits next to every address Kubedog shows (ingress hosts, port forwards, Grafana, runbooks and more), and the address stays a link that opens in your browser; a service's page lists its endpoints, one per port, each with its own icon.
 - **Lists that keep up by themselves:** a page's lists are read once and then follow the cluster's changes, and
   rows show while a big list is still arriving.
 - **Works without internet.** Nothing is downloaded after installing and there are no statistics. At every start and every four hours it asks github.com for the newest version number; it stops by itself where there's no internet, and an Air-gapped switch makes it never ask (and keeps the Ai Agent to Slack, Mattermost and Email).

@@ -274,12 +274,21 @@ pub(super) fn top(ui: &mut Ui, m: &Model, acts: &mut Acts) {
             }
         });
     });
-    let line = match &m.cfg {
-        Some(c) if !c.issuer.is_empty() => format!("Issuer {}", c.issuer),
-        Some(_) => "Its config names no issuer".to_string(),
-        None => "Its settings aren't read yet".to_string(),
-    };
-    ui.label(RichText::new(line).size(z(13.5)).color(TEXT_MUTED()));
+    match &m.cfg {
+        Some(c) if !c.issuer.is_empty() => {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = u(5.0);
+                ui.label(RichText::new("Issuer").size(z(13.5)).color(TEXT_MUTED()));
+                link::address(ui, &c.issuer, &c.issuer, false, link::Style::new(13.5).plain(TEXT_MUTED()));
+            });
+        }
+        Some(_) => {
+            ui.label(RichText::new("Its config names no issuer").size(z(13.5)).color(TEXT_MUTED()));
+        }
+        None => {
+            ui.label(RichText::new("Its settings aren't read yet").size(z(13.5)).color(TEXT_MUTED()));
+        }
+    }
 }
 
 /// Everything under the top line.
@@ -514,6 +523,23 @@ fn setting_row(ui: &mut Ui, label: &str, value: &str, meaning: &str) {
     ui.add_space(7.0);
 }
 
+/// A setting that is an address: with its copy icon (an issuer isn't a page to open).
+fn address_row(ui: &mut Ui, label: &str, value: &str, meaning: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(z(13.0)).color(TEXT_MUTED()));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !value.is_empty() {
+                link::copy_icon(ui, 13.0, value, "");
+            }
+            ui.add(egui::Label::new(RichText::new(value).size(z(13.0)).strong().color(TEXT_DEFAULT())).truncate());
+        });
+    });
+    if !meaning.is_empty() {
+        ui.add(egui::Label::new(RichText::new(meaning).size(z(11.5)).color(TEXT_SUBTLE())).wrap());
+    }
+    ui.add_space(7.0);
+}
+
 fn setup(ui: &mut Ui, m: &Model, acts: &mut Acts) {
     let f = &m.f;
     pg::panel(ui, "How it's set up", "from its config file, secrets left out");
@@ -534,7 +560,7 @@ fn setup(ui: &mut Ui, m: &Model, acts: &mut Acts) {
         ui.add(egui::Label::new(RichText::new(why).size(z(12.5)).color(TEXT_SUBTLE())).wrap());
         return;
     };
-    setting_row(ui, "Issuer", &c.issuer, "The address apps use to find Dex and to check its tokens: it has to be exactly what they are told.");
+    address_row(ui, "Issuer", &c.issuer, "The address apps use to find Dex and to check its tokens: it has to be exactly what they are told.");
     if let Some(w) = &m.storage {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Storage").size(z(13.0)).color(TEXT_MUTED()));
@@ -633,7 +659,9 @@ fn clients(ui: &mut Ui, m: &Model) {
     for a in &c.clients {
         let name = if !a.name.is_empty() { a.name.clone() } else { a.id.clone() };
         let back = if a.redirects.is_empty() { "none listed".to_string() } else { a.redirects.join(" · ") };
-        items.push(ops::Item::new(Tone::Normal, vec![name, if a.public { "Public: no secret".to_string() } else { "Has a secret".to_string() }, back]));
+        let it = ops::Item::new(Tone::Normal, vec![name, if a.public { "Public: no secret".to_string() } else { "Has a secret".to_string() }, back]);
+        // The addresses the app sends people back to: all of them, one to a line.
+        items.push(if a.redirects.is_empty() { it } else { it.copy(2, a.redirects.join("\n"), if a.redirects.len() > 1 { format!("all {} addresses, one to a line", a.redirects.len()) } else { String::new() }) });
     }
     ops::table(ui, "Apps that sign people in", "from its config; apps added through its API aren't listed", &[("App", 1.6), ("Kind", 1.5), ("Sends people back to", 5.0)], &items, 30, "None.");
 }
@@ -655,10 +683,8 @@ fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
             for (name, addr, ports) in list.iter().take(6) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    let a = ui.add(egui::Label::new(RichText::new(addr).size(z(15.0)).color(PRIMARY_TEXT())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if a.on_hover_text("Click to copy").clicked() {
-                        ui.ctx().copy_text(addr.clone());
-                    }
+                    // An address inside the cluster: it doesn't open from this computer, so text with the copy icon.
+                    link::address(ui, addr, addr, false, link::Style::new(15.0).plain(PRIMARY_TEXT()));
                     ui.add_space(u(10.0));
                     let s = ui.add(egui::Label::new(RichText::new(format!("service {name}, port {ports}")).size(z(12.0)).color(TEXT_SUBTLE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if s.on_hover_text("Open the service").clicked() {
@@ -685,6 +711,8 @@ fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
                     let col = if e.taken { PRIMARY_TEXT() } else { WARNING() };
                     let addr = format!("{}{}", if e.tls { "https://" } else { "http://" }, e.address());
                     let r = ui.add(egui::Label::new(RichText::new(addr).size(z(15.0)).color(col)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.add_space(u(4.0));
+                    link::copy_icon(ui, 15.0, &e.url(), &e.url());
                     ui.add_space(u(10.0));
                     let mut via = format!("{} {}, service {svc}", e.kind(), e.name);
                     if !e.taken {

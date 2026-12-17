@@ -679,7 +679,12 @@ impl KubedogApp {
                             ctx_mark(ui.painter(), r, &c.name);
                             ui.vertical(|ui| {
                                 ui.add(egui::Label::new(RichText::new(ctx_label(&c.name)).size(z(19.0)).strong().color(TEXT_DEFAULT())).truncate());
-                                ui.label(RichText::new(&c.server).size(z(12.5)).color(TEXT_SUBTLE()));
+                                if c.server.is_empty() {
+                                    ui.label(RichText::new(&c.server).size(z(12.5)).color(TEXT_SUBTLE()));
+                                } else {
+                                    // The cluster's API address: not a page to open, so text with the copy icon.
+                                    link::address(ui, &c.server, &c.server, false, link::Style::new(12.5).plain(TEXT_SUBTLE()));
+                                }
                             });
                         });
                         ui.add_space(10.0);

@@ -263,11 +263,9 @@ impl KubedogApp {
                         }
                         let todo = known.map(|k| k.1).unwrap_or("Open what it is about and read its events and logs; the alert's own text says what was measured.");
                         ui.add(egui::Label::new(RichText::new(format!("What to do: {todo}")).size(z(12.5)).color(PRIMARY_TEXT())).wrap());
-                        if a.runbook.starts_with("https://") || a.runbook.starts_with("http://") {
-                            // Only a click opens it; nothing is asked of the address before.
-                            if ui.add(egui::Label::new(RichText::new("Runbook").size(z(12.5)).color(PRIMARY_TEXT())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Opens {} in the browser", a.runbook)).clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(&a.runbook));
-                            }
+                        if link::is_web(&a.runbook) {
+                            // Only a click opens it; nothing is asked of the address before. Its icon copies the address.
+                            link::show(ui, &link::Addr::new("Runbook", &a.runbook).open(Some(&a.runbook)).more(&a.runbook), link::Style::new(12.5));
                         }
                         ui.add_space(4.0);
                     }

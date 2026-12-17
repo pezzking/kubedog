@@ -80,13 +80,6 @@ fn group_hint(red: usize, amber: usize) -> String {
     }
 }
 
-fn open_web(ui: &Ui, url: &str) {
-    // Only a click gets here; nothing is asked of the address before.
-    if url.starts_with("https://") || url.starts_with("http://") {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-    }
-}
-
 /// A line "label  value" in a card; the value wraps.
 fn kv(ui: &mut Ui, label: &str, value: &str, col: Color32) {
     ui.horizontal_top(|ui| {
@@ -98,17 +91,18 @@ fn kv(ui: &mut Ui, label: &str, value: &str, col: Color32) {
     });
 }
 
-/// A web address in a card: opened in the browser on a click.
+/// An address in a card: a web address is opened in the browser on a click; the copy icon follows it.
 fn kv_link(ui: &mut Ui, label: &str, url: &str) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(egui::vec2(u(130.0), u(20.0)), Layout::left_to_right(Align::Min), |ui| {
             ui.set_min_width(u(130.0));
             ui.label(RichText::new(label).size(z(12.5)).color(TEXT_SUBTLE()));
         });
-        let web = url.starts_with("https://") || url.starts_with("http://");
-        let r = ui.add(egui::Label::new(RichText::new(url).size(z(13.0)).color(if web { PRIMARY_TEXT() } else { TEXT_DEFAULT() })).truncate().sense(if web { Sense::click() } else { Sense::hover() }));
-        if web && r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Opens {url} in the browser")).clicked() {
-            open_web(ui, url);
+        // A web address is opened on a click (nothing is asked of it before); any other is text. Both can be copied.
+        if url.is_empty() {
+            ui.label(RichText::new("-").size(z(13.0)).color(TEXT_DEFAULT()));
+        } else {
+            link::show(ui, &link::Addr::new(url, url).open(Some(url)), link::Style::new(13.0));
         }
     });
 }

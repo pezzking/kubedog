@@ -1250,12 +1250,19 @@ impl KubedogApp {
                 let (d, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
                 ui.painter().circle_filled(d.center(), 3.5, context_color(ctx));
                 ui.label(RichText::new(ctx_label(ctx)).size(z(14.5)).color(TEXT_DEFAULT())).on_hover_text(ctx);
-                let state = match &set {
-                    None => "Aqua off".to_string(),
-                    Some(c) if c.url.is_empty() => "Aqua not filled in yet".into(),
-                    Some(c) => format!("Aqua at {}", c.url),
-                };
-                ui.label(RichText::new(state).size(z(12.5)).color(TEXT_SUBTLE()));
+                match &set {
+                    None => {
+                        ui.label(RichText::new("Aqua off").size(z(12.5)).color(TEXT_SUBTLE()));
+                    }
+                    Some(c) if c.url.is_empty() => {
+                        ui.label(RichText::new("Aqua not filled in yet").size(z(12.5)).color(TEXT_SUBTLE()));
+                    }
+                    // Its address: a click opens it in the browser, the icon copies it.
+                    Some(c) => {
+                        ui.label(RichText::new("Aqua at").size(z(12.5)).color(TEXT_SUBTLE()));
+                        link::address(ui, &c.url, &c.url, true, link::Style::new(12.5));
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if button(ui, if open { "Close" } else if set.is_some() { "Change" } else { "Use Aqua" }, false, false) {
                         self.aqua.open = if open { None } else { Some(ctx.to_string()) };

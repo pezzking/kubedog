@@ -237,6 +237,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=releases` shows the Releases page
 - `KUBEDOG_SHOT_PAGE=readiness` with `KUBEDOG_SHOT_TAB=0..4` (before the tabs for access and security moved to Security it was 0..6; 3 is Efficiency: with a Grafana in `KUBEDOG_SHOT_PREFS` and `KUBEDOG_SHOT_GRAFANA=answers.json`, its `day` part holds made-up answers for the past day (`cpu`, `mem`, `first`); 4 is Old config; it waits for the config maps' times)
 - `KUBEDOG_SHOT_PAGE=autoscaling` shows the Autoscaling page (it waits for the HPAs, KEDA's and Karpenter's lists and the cluster autoscaler's status); add `KUBEDOG_SHOT_TAB=keda` for the KEDA tab (`KUBEDOG_SHOT_PAGE=keda` or `op:keda` opens it too)
+- `KUBEDOG_SHOT_PAGE=forwards` shows the Port forwards page with two made-up forwards (none is started)
 - `KUBEDOG_SHOT_PAGE=list:<Kind>` (as the code names it: `list:CronJobs`, `list:PersistentVolumes`) shows the list of any kind
 - `KUBEDOG_SHOT_PAGE=agent` with `KUBEDOG_SHOT_TAB=cases|did|channels|work` (or 0, 1, 2, 3) shows the Ai Agent page;
   `KUBEDOG_SHOT_CASES=1` makes up four cases (and lines for What it did) in the first open cluster, on any page;

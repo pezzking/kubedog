@@ -710,6 +710,8 @@ impl KubedogApp {
                             let col = if e.taken { PRIMARY_TEXT() } else { WARNING() };
                             let addr = format!("{}{}", if e.tls { "https://" } else { "http://" }, e.address());
                             let r = ui.add(egui::Label::new(RichText::new(&addr).size(z(16.0)).color(col)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            ui.add_space(u(4.0));
+                            link::copy_icon(ui, 16.0, &e.url(), &e.url());
                             ui.add_space(u(12.0));
                             let mut via = format!("{} {}, service {svc}", e.kind(), e.name);
                             if !e.taken {

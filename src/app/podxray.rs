@@ -52,7 +52,7 @@ impl Entry {
 
 use crate::resources::{ingress_tls, plain_host};
 
-fn plain_path(p: &str) -> bool {
+pub(super) fn plain_path(p: &str) -> bool {
     p.starts_with('/') && p.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.~".contains(c))
 }
 
@@ -427,12 +427,19 @@ impl KubedogApp {
             p.rect_stroke(body, CornerRadius::same(26), Stroke::new(1.6, tone_color(look.tone).gamma_multiply(0.7)), egui::StrokeKind::Inside);
             let place = |i: usize, n: usize, col: (f32, f32)| egui::Rect::from_min_size(egui::pos2(col.0, mid_y - n as f32 * step / 2.0 + i as f32 * step + 4.0), egui::vec2(col.1, box_h));
             let rim = |i: usize, n: usize, x: f32| egui::pos2(x, body.top() + body.height() * (i as f32 + 1.0) / (n as f32 + 1.0));
-            let small = |ui: &mut Ui, r: egui::Rect, name: &str, sub: &str, col: Color32, id: (&str, usize), click: bool, tip: &str| -> egui::Response {
+            // `copy` is an address the box shows: its copy icon sits at the end of its first line (`copied` says it was clicked).
+            let copied = std::cell::Cell::new(false);
+            let small = |ui: &mut Ui, r: egui::Rect, name: &str, sub: &str, col: Color32, id: (&str, usize), click: bool, tip: &str, copy: Option<&str>| -> egui::Response {
                 let resp = ui.interact(r, ui.id().with(("xray", id)), if click { Sense::click() } else { Sense::hover() });
                 let p = ui.painter();
                 p.rect_filled(r, CornerRadius::same(8), if click && resp.hovered() { BG_HOVER() } else { BG_CARD() });
                 p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, if click && resp.hovered() { col } else { col.gamma_multiply(0.6) }), egui::StrokeKind::Inside);
-                label_at(ui, p, egui::pos2(r.left() + 10.0, r.top() + r.height() * 0.31), name, 12.0, if click { PRIMARY_TEXT() } else { TEXT_MUTED() }, r.width() - 20.0);
+                let y = r.top() + r.height() * 0.31;
+                match copy {
+                    Some(c) => copied.set(link::text_icon_at(ui, ui.id().with(("xray-copy", id)), r.left() + 10.0, y, name, 12.0, if click { PRIMARY_TEXT() } else { TEXT_MUTED() }, r.width() - 20.0, c, c)),
+                    None => label_at(ui, ui.painter(), egui::pos2(r.left() + 10.0, y), name, 12.0, if click { PRIMARY_TEXT() } else { TEXT_MUTED() }, r.width() - 20.0),
+                }
+                let p = ui.painter();
                 label_at(ui, p, egui::pos2(r.left() + 10.0, r.top() + r.height() * 0.68), sub, 10.5, TEXT_SUBTLE(), r.width() - 20.0);
                 let resp = if click { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                 resp.on_hover_text(tip)
@@ -446,15 +453,18 @@ impl KubedogApp {
                     stream(&p, r.right_center(), door.left_center(), cc, time * 0.35 + i as f32 * 0.21, if e.taken && ready { 2 } else { 0 }, e.taken);
                     let sub = format!("{} {}{}", e.kind(), e.name, if e.taken { "" } else { ", not taken on yet" });
                     let tip = format!("{}\n{sub}\n{}", e.address(), match e.way { Way::Ingress => "Click to open the ingress", Way::Route => "Click for what you can do with it", Way::Http => "Click to open the route" });
-                    let resp = small(ui, r, &e.address(), &sub, cc, ("in", i), true, &tip);
+                    let url = e.url();
+                    let resp = small(ui, r, &e.address(), &sub, cc, ("in", i), true, &tip, Some(&url));
+                    // The icon took the click: the box doesn't also open what it leads to.
+                    let hit_copy = copied.replace(false);
                     match e.way {
                         Way::Ingress => {
-                            if resp.clicked() {
+                            if resp.clicked() && !hit_copy {
                                 go = Some(Go::Object(obj(Kind::Ingresses, &e.name)));
                             }
                         }
                         Way::Http => {
-                            if resp.clicked() {
+                            if resp.clicked() && !hit_copy {
                                 if let Some(idx) = self.crd_index("httproutes.gateway.networking.k8s.io") {
                                     go = Some(Go::Custom(crds::CustomSel { ctx: sel.ctx.clone(), idx, ns: sel.ns.clone(), name: e.name.clone() }));
                                 }
@@ -496,7 +506,7 @@ impl KubedogApp {
                 stream(&p, r.right_center(), rim(i, doors.len(), body.left()), col, time * 0.35 + i as f32 * 0.27, if ready { 2 } else { 0 }, ready);
                 // Without room for the ways in, they're in the tip.
                 let tip = format!("{name}{}", ways.iter().map(|e| format!("\n{} {}: {}", e.kind(), e.name, e.address())).collect::<String>());
-                if small(ui, r, name, &format!("service, port {ports}"), col, ("door", i), true, &tip).clicked() {
+                if small(ui, r, name, &format!("service, port {ports}"), col, ("door", i), true, &tip, None).clicked() {
                     go = Some(Go::Object(obj(Kind::Services, name)));
                 }
             }
@@ -516,7 +526,7 @@ impl KubedogApp {
                     Act::List(l) => format!("{}\nClick to choose", l.iter().take(12).map(|x| x.0.as_str()).collect::<Vec<_>>().join("\n")),
                     _ => hold.name.clone(),
                 };
-                let resp = small(ui, r, &hold.name, &hold.sub, cc, ("hold", i), !matches!(hold.act, Act::None), &tip);
+                let resp = small(ui, r, &hold.name, &hold.sub, cc, ("hold", i), !matches!(hold.act, Act::None), &tip, None);
                 match &hold.act {
                     Act::None => {}
                     Act::Go(s) => {

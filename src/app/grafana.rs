@@ -1122,7 +1122,7 @@ impl KubedogApp {
         if self.grafana_secret(ctx).is_none() {
             card(ui, |ui| {
                 ui.label(RichText::new(format!("Nodes of {} from Grafana", ctx_label(ctx))).size(z(15.0)).strong().color(TEXT_DEFAULT()));
-                ui.label(RichText::new(&conf.url).size(z(12.5)).color(TEXT_SUBTLE()));
+                link::address(ui, &conf.url, &conf.url, true, link::Style::new(12.5));
                 ui.add_space(6.0);
                 self.grafana_login_row(ui, ctx);
             });
@@ -1134,7 +1134,8 @@ impl KubedogApp {
             ui.painter().circle_filled(d.center(), 3.5, context_color(ctx));
             ui.label(RichText::new(ctx_label(ctx)).size(z(14.0)).color(TEXT_DEFAULT()));
             let host = conf.url.split("://").nth(1).unwrap_or(&conf.url);
-            ui.label(RichText::new(format!("whole nodes, from Grafana at {host}")).size(z(12.0)).color(TEXT_SUBTLE()));
+            ui.label(RichText::new("whole nodes, from Grafana at").size(z(12.0)).color(TEXT_SUBTLE()));
+            link::show(ui, &link::Addr::new(host, &conf.url).open(Some(&conf.url)), link::Style::new(12.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 out = button(ui, "Log out", false, false);
                 ui.label(RichText::new(if conf.token { "reading with a token".to_string() } else { format!("reading as {}", conf.user) }).size(z(12.0)).color(TEXT_SUBTLE()));
@@ -1486,12 +1487,18 @@ impl KubedogApp {
                 let (d, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
                 ui.painter().circle_filled(d.center(), 3.5, context_color(ctx));
                 ui.label(RichText::new(ctx_label(ctx)).size(z(14.5)).color(TEXT_DEFAULT())).on_hover_text(ctx);
-                let state = match &set {
-                    None => "off".to_string(),
-                    Some(c) if c.url.is_empty() => "not filled in yet".into(),
-                    Some(c) => c.url.clone(),
-                };
-                ui.label(RichText::new(state).size(z(12.5)).color(TEXT_SUBTLE()));
+                match &set {
+                    None => {
+                        ui.label(RichText::new("off").size(z(12.5)).color(TEXT_SUBTLE()));
+                    }
+                    Some(c) if c.url.is_empty() => {
+                        ui.label(RichText::new("not filled in yet").size(z(12.5)).color(TEXT_SUBTLE()));
+                    }
+                    // Its address: a click opens it in the browser, the icon copies it.
+                    Some(c) => {
+                        link::address(ui, &c.url, &c.url, true, link::Style::new(12.5));
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if button(ui, if open { "Close" } else if set.is_some() { "Change" } else { "Use a Grafana" }, false, false) {
                         self.grafana.open = if open { None } else { Some(ctx.to_string()) };

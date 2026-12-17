@@ -906,10 +906,6 @@ impl KubedogApp {
             PgClick::Restart(n, primary) => self.pg_restart(id, Some(&n), primary),
             PgClick::Psql(replica) => self.pg_psql(id, replica),
             PgClick::Cluster => self.open_pg(id.clone()),
-            PgClick::Copy(t) => {
-                self.egui_ctx.copy_text(t);
-                self.toast("Copied".into(), false);
-            }
             PgClick::Service(n) => self.navigate(View::Resource(Kind::Services), Some(Selected { ctx: id.ctx.clone(), kind: Kind::Services, ns: id.ns.clone(), name: n })),
         }
     }
@@ -1249,14 +1245,14 @@ impl KubedogApp {
     }
 
     fn pg_connect(&self, ui: &mut Ui, id: &PgId, c: &Value, act: &mut Vec<PgClick>) {
-        panel(ui, "Connect", "click an address to copy it");
+        panel(ui, "Connect", "copy an address");
         let base = c["status"]["writeService"].as_str().map(|s| s.trim_end_matches("-rw").to_string()).unwrap_or_else(|| id.name.clone());
         for (svc, what, note) in [(format!("{base}-rw"), "Read and write", "the primary"), (format!("{base}-ro"), "Read only", "the replicas"), (format!("{base}-r"), "Read", "any instance")] {
-            address(ui, what, note, &format!("{svc}.{}.svc:5432", id.ns), act);
+            address(ui, what, note, &format!("{svc}.{}.svc:5432", id.ns));
         }
         for pl in self.pg_owned(id, CRD_POOLERS) {
             let n = pl["metadata"]["name"].as_str().unwrap_or("");
-            address(ui, "Pooler", pl["spec"]["pgbouncer"]["poolMode"].as_str().unwrap_or("pgbouncer"), &format!("{n}.{}.svc:5432", id.ns), act);
+            address(ui, "Pooler", pl["spec"]["pgbouncer"]["poolMode"].as_str().unwrap_or("pgbouncer"), &format!("{n}.{}.svc:5432", id.ns));
         }
         ui.add_space(6.0);
         if self.kubectl.cnpg.is_some() {
@@ -1393,7 +1389,6 @@ enum PgClick {
     Restart(String, bool),
     Psql(bool),
     Cluster,
-    Copy(String),
     Service(String),
 }
 
@@ -1478,16 +1473,14 @@ pub(super) fn label_at(ui: &Ui, p: &egui::Painter, pos: egui::Pos2, text: &str, 
     p.galley(pos - egui::vec2(0.0, g.size().y / 2.0), g, col);
 }
 
-fn address(ui: &mut Ui, what: &str, note: &str, addr: &str, act: &mut Vec<PgClick>) {
+fn address(ui: &mut Ui, what: &str, note: &str, addr: &str) {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(egui::vec2(z(112.0), u(22.0)), Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_width(z(112.0));
             ui.label(RichText::new(what).size(z(12.5)).color(TEXT_MUTED())).on_hover_text(note);
         });
-        let r = ui.add(egui::Label::new(RichText::new(addr).monospace().size(z(12.0)).color(PRIMARY_TEXT())).truncate().sense(Sense::click()));
-        if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{note}: click to copy")).clicked() {
-            act.push(PgClick::Copy(addr.to_string()));
-        }
+        // Inside the cluster: it doesn't open from this computer, so text with the copy icon.
+        link::show(ui, &link::Addr::new(addr, addr).more(note), link::Style::new(12.0).mono().plain(PRIMARY_TEXT()));
     });
 }
 

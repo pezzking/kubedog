@@ -98,6 +98,22 @@ The short version is in the [README](../README.md). This is the whole list.
   - A pod's age is bright yellow while it's written in seconds and a soft, pale yellow while in minutes; from hours on it's plain.
   - An ingress's hosts are shown as addresses (`https://shop.example.com` when the ingress has a certificate for the host,
     `http://` when not); a click opens the page in your browser. A wildcard or a rule for every host is shown, not linked.
+  - **Copy icons:** next to every address Kubedog shows there is a small copy icon (drawn, not a font glyph; it stays
+    visible when a long address is cut, and the tip has the whole). A click copies the full address (the tip says
+    "Copied" for a moment); the address itself stays a link that opens in the browser when it can be opened (`http`
+    or `https`, not a wildcard, a pattern or TLS passed through). Seen in: the ingress list and page (a path copies
+    `scheme://host/path`), routes and HTTPRoutes (OpenShift Route host, HTTPRoute hostnames), Network > Ways in, the
+    ways in of a pod, an X-ray and the pages of Dex, vLLM, Redis and Postgres, port forwards (`localhost:port`), Argo CD
+    (its links, the repo column), alert runbooks, the Grafana, Aqua and Proxmox addresses (page and Settings), the update page,
+    Releases and Aqua links (a cell with a link or a repo address). Copying is local: nothing is asked of the cluster, and
+    only addresses already on screen are copied, never a secret.
+  - **Services** have a copy icon on the Ports column (it copies `name.namespace.svc:port` of the first port; the tip
+    lists it) and an **Endpoints** card on the service's page: one block per port with the in-cluster name
+    (`name.namespace.svc.cluster.local:port`, "if the cluster's domain is cluster.local") and the short one, the Cluster IP
+    (`headless: one address per pod` for a headless service), the node port (`<node InternalIP>:nodePort` when the nodes
+    were already read, else "any node's address:nodePort"), the load balancer's address or "waiting for an address", the
+    external IPs, and for ExternalName the external name. A load balancer address of a web-looking port
+    (http, https, web, 80, 443, 8080, 8443) is also a link; the in-cluster ones only copy.
   - **Ingresses** also say what answers behind them (**Backends**: `3 of 3 pods ready`, `service docs not found`, `no pods`,
     or `not known` when the services or endpoints can't be read), from the lists of services and endpoints. **Check**
     (the Answer column) asks the ingress's addresses from this computer when you click it, with the Network Lab's test:

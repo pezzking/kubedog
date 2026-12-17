@@ -17,11 +17,14 @@ pub(super) struct Item {
     pub go: Option<Go>,
     /// A cell that's a web address (its column, the address): opened in the browser on a click, and only then.
     pub link: Option<(usize, String)>,
+    /// A cell that's an address to copy (its column, what is copied, what the tip adds): the copy icon follows its text.
+    /// A cell that is a link gets the icon too, copying its address.
+    pub copy: Option<(usize, String, String)>,
 }
 
 impl Item {
     pub fn new(tone: Tone, cells: Vec<String>) -> Item {
-        Item { tone, cells, tip: String::new(), go: None, link: None }
+        Item { tone, cells, tip: String::new(), go: None, link: None, copy: None }
     }
     pub fn tip(mut self, t: impl Into<String>) -> Item {
         self.tip = t.into();
@@ -33,6 +36,10 @@ impl Item {
     }
     pub fn link(mut self, col: usize, url: Option<String>) -> Item {
         self.link = url.map(|u| (col, u));
+        self
+    }
+    pub fn copy(mut self, col: usize, text: impl Into<String>, tip: impl Into<String>) -> Item {
+        self.copy = Some((col, text.into(), tip.into()));
         self
     }
     pub fn bad(&self) -> bool {
@@ -123,29 +130,39 @@ pub(super) fn table(ui: &mut Ui, title: &str, hint: &str, heads: &[(&str, f32)],
             let (r, resp) = line(ui, u(28.0), it.go.is_some());
             ui.painter().circle_filled(egui::pos2(r.left() + u(5.0), r.center().y), u(4.5), if matches!(it.tone, Tone::Muted | Tone::Normal) { TEXT_PLACEHOLDER() } else { tone_color(it.tone) });
             let mut on_link = None;
+            let mut copied = false;
             for (i, c) in it.cells.iter().enumerate().take(heads.len()) {
                 let (x, w) = col(r, i);
                 if let Some((_, url)) = it.link.as_ref().filter(|l| l.0 == i) {
-                    let g = ui.painter().layout_no_wrap(fit(ui, &c.replace('\n', " "), w - 8.0, z(12.5)), FontId::proportional(z(12.5)), PRIMARY_TEXT());
+                    // The address is opened on a click; its copy icon follows the text.
+                    let room = link::icon_width(12.5) + u(3.0);
+                    let g = ui.painter().layout_no_wrap(fit(ui, &c.replace('\n', " "), (w - 8.0 - room).max(u(24.0)), z(12.5)), FontId::proportional(z(12.5)), PRIMARY_TEXT());
                     let cell = egui::Rect::from_min_size(egui::pos2(x, r.center().y - g.size().y / 2.0), g.size());
                     let over = resp.hover_pos().is_some_and(|p| cell.contains(p));
                     if over {
-                        ui.painter().line_segment([cell.left_bottom(), cell.right_bottom()], Stroke::new(1.0, PRIMARY_TEXT()));
+                        ui.painter().hline(cell.x_range(), cell.bottom() - 1.0, Stroke::new(1.0, PRIMARY_TEXT()));
                         on_link = Some(url.clone());
                     }
+                    let gw = g.size().x;
                     ui.painter().galley(cell.min, g, PRIMARY_TEXT());
+                    copied |= link::copy_icon_at(ui, resp.id.with(("copy", i)), egui::pos2(x + gw + u(3.0) + link::icon_width(12.5) / 2.0, r.center().y), 12.5, url, url).clicked();
                     continue;
                 }
                 let cc = if i == 0 { if it.go.is_some() { PRIMARY_TEXT() } else { TEXT_DEFAULT() } } else if i == 1 && it.bad() { tone_color(it.tone) } else { TEXT_MUTED() };
-                label_at(ui, ui.painter(), egui::pos2(x, r.center().y), &c.replace('\n', " "), if i == 0 { 13.0 } else { 12.5 }, cc, w - 8.0);
+                let text = c.replace('\n', " ");
+                if let Some((_, what, tip)) = it.copy.as_ref().filter(|x| x.0 == i) {
+                    copied |= link::text_icon_at(ui, resp.id.with(("copy", i)), x, r.center().y, &text, if i == 0 { 13.0 } else { 12.5 }, cc, w - 8.0, what, tip);
+                } else {
+                    label_at(ui, ui.painter(), egui::pos2(x, r.center().y), &text, if i == 0 { 13.0 } else { 12.5 }, cc, w - 8.0);
+                }
             }
             let tip = if it.tip.is_empty() { it.cells.join("\n") } else { it.tip.clone() };
             if let Some(url) = on_link {
                 // Nothing is asked of the address before this click.
-                if resp.on_hover_text(format!("Opens {url} in the browser")).clicked() {
+                if resp.on_hover_text(format!("Opens {url} in the browser")).clicked() && !copied {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
-            } else if resp.on_hover_text(truncate(&tip, 1200)).clicked() {
+            } else if resp.on_hover_text(truncate(&tip, 1200)).clicked() && !copied {
                 go = it.go.clone();
             }
         }

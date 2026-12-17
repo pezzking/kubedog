@@ -218,11 +218,17 @@ struct Row_ {
     end: String,
     tip: String,
     to: Option<Selected>,
+    /// The name is an address: its copy icon follows it, copying this.
+    copy: Option<String>,
 }
 
 impl Row_ {
     fn new(name: impl Into<String>, col: Color32) -> Row_ {
-        Row_ { col, name: name.into(), mid: String::new(), end: String::new(), tip: String::new(), to: None }
+        Row_ { col, name: name.into(), mid: String::new(), end: String::new(), tip: String::new(), to: None, copy: None }
+    }
+    fn copy(mut self, t: impl Into<String>) -> Row_ {
+        self.copy = Some(t.into());
+        self
     }
     fn mid(mut self, t: impl Into<String>) -> Row_ {
         self.mid = t.into();
@@ -263,12 +269,17 @@ fn rows(ui: &mut Ui, title: &str, hint: &str, list: &[Row_], none: &str, max: us
             let left = r.left() + u(18.0);
             let room = r.right() - ew - 14.0 - left;
             let nw = if x.mid.is_empty() { room } else { nw_all.min(room * 0.7) };
-            label_at(ui, ui.painter(), egui::pos2(left, r.center().y), &x.name, 13.0, if x.to.is_some() { PRIMARY_TEXT() } else { TEXT_DEFAULT() }, (nw - 8.0).max(10.0));
+            let name_col = if x.to.is_some() { PRIMARY_TEXT() } else { TEXT_DEFAULT() };
+            let mut copied = false;
+            match &x.copy {
+                Some(c) => copied = link::text_icon_at(ui, resp.id.with("copy"), left, r.center().y, &x.name, 13.0, name_col, (nw - 8.0).max(10.0), c, c),
+                None => label_at(ui, ui.painter(), egui::pos2(left, r.center().y), &x.name, 13.0, name_col, (nw - 8.0).max(10.0)),
+            }
             if !x.mid.is_empty() {
                 label_at(ui, ui.painter(), egui::pos2(left + nw + 14.0, r.center().y), &x.mid, 12.5, TEXT_MUTED(), (room - nw - 14.0).max(10.0));
             }
             let tip = if x.tip.is_empty() { format!("{}\n{} {}", x.name, x.mid, x.end) } else { x.tip.clone() };
-            if resp.on_hover_text(tip.trim().to_string()).clicked() {
+            if resp.on_hover_text(tip.trim().to_string()).clicked() && !copied {
                 *open = x.to.clone();
             }
         }
@@ -890,19 +901,22 @@ impl KubedogApp {
                     }
                     ui.add_space(10.0);
                     let l: Vec<Row_> = self.entries_to(&sel.ctx, &sel.ns, &sel.name).into_iter().map(|e| {
-                        let r = Row_::new(e.address(), if e.taken { INFO() } else { WARNING() }).mid(format!("{} {}", if e.way == podxray::Way::Ingress { "ingress" } else { "route" }, e.name)).end(if e.tls { "TLS" } else { "plain HTTP" });
+                        let r = Row_::new(e.address(), if e.taken { INFO() } else { WARNING() }).mid(format!("{} {}", if e.way == podxray::Way::Ingress { "ingress" } else { "route" }, e.name)).end(if e.tls { "TLS" } else { "plain HTTP" }).copy(e.url());
                         if e.way == podxray::Way::Ingress { r.to(lk(Kind::Ingresses, &e.name)) } else { r }
                     }).collect();
                     if !l.is_empty() {
                         rows(ui, "Exposed by", "", &l, "", 12, &mut open);
                     }
                 }
+                self.endpoints_card(ui, sel, o);
                 let l: Vec<Row_> = spec["ports"].as_array().into_iter().flatten().map(|p| {
                     let proto = p["protocol"].as_str().unwrap_or("TCP");
                     Row_::new(format!("{}{}", p["name"].as_str().map(|n| format!("{n}  ")).unwrap_or_default(), p["port"]), INFO()).mid(format!("→ target port {}", any(&p["targetPort"]))).end(format!("{proto}{}", p["nodePort"].as_i64().map(|n| format!(", node port {n}")).unwrap_or_default()))
                 }).collect();
                 rows(ui, "Ports", "", &l, "None.", 20, &mut open);
             }
+            // An external name has no pods and no ports of its own: its name is what there is to copy.
+            Kind::Services => self.endpoints_card(ui, sel, o),
             Kind::Ingresses => {
                 let e = podxray::pick_ingress(o);
                 let l: Vec<Row_> = e.iter().map(|x| {
@@ -915,7 +929,9 @@ impl KubedogApp {
                         (_, Some((r, n))) => (if r < n { WARNING() } else { SUCCESS() }, format!("{r} of {} ready", many(n as i64, "pod"))),
                         _ => (TEXT_SUBTLE(), String::new()),
                     };
-                    Row_::new(x.address(), col).mid(format!("→ service {}{}", x.service, if port.is_empty() { String::new() } else { format!(", port {port}") })).end(end).to(lk(Kind::Services, &x.service))
+                    let r = Row_::new(x.address(), col).mid(format!("→ service {}{}", x.service, if port.is_empty() { String::new() } else { format!(", port {port}") })).end(end).to(lk(Kind::Services, &x.service));
+                    // An address, unless it's a pattern or a rule for every host.
+                    if x.plain { r.copy(x.url()) } else { r }
                 }).collect();
                 rows(ui, "Rules", "host and path to service; click for the service", &l, "No rules.", 30, &mut open);
                 let mut hosts: Vec<&podxray::Entry> = vec![];

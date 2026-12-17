@@ -542,10 +542,8 @@ fn reached(ui: &mut Ui, m: &Model, acts: &mut Acts) {
             for s in list.iter().take(6) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    let a = ui.add(egui::Label::new(RichText::new(&s.address).size(z(15.0)).color(PRIMARY_TEXT())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if a.on_hover_text("Click to copy").clicked() {
-                        ui.ctx().copy_text(s.address.clone());
-                    }
+                    // An address inside the cluster: it doesn't open from this computer, so text with the copy icon.
+                    link::address(ui, &s.address, &s.address, false, link::Style::new(15.0).plain(PRIMARY_TEXT()));
                     ui.add_space(u(10.0));
                     let what = format!("service {}{}", s.name, if s.headless { ", headless" } else { "" });
                     let t = ui.add(egui::Label::new(RichText::new(what).size(z(12.0)).color(TEXT_SUBTLE())).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);

@@ -247,6 +247,18 @@ pub(super) fn cell_of(o: &Value, c: &PCol) -> (String, Tone) {
     (text, tone)
 }
 
+/// What the copy icon of a cell copies, for a cell that is an address Kubedog already shows: a repository's address, an
+/// OpenShift route's host as people open it, a gateway route's host names.
+pub(super) fn copy_of(key: &str, o: &Value, c: &PCol) -> Option<String> {
+    let first = || json_path(o, &c.path).first().map(plain).filter(|s| !s.is_empty());
+    match (key, c.ty.as_str(), c.name.to_ascii_lowercase().as_str()) {
+        (_, "repo", _) => first(),
+        ("routes.route.openshift.io", _, "host") => super::podxray::pick_route(o).into_iter().find(|e| e.plain).map(|e| e.url()).or_else(first),
+        ("httproutes.gateway.networking.k8s.io", _, "hostnames") => Some(json_path(o, &c.path).into_iter().flat_map(|v| match v { Value::Array(a) => a, v => vec![v] }).map(|v| plain(&v)).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")).filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
 /// Status words in colour: good green, in-between amber, bad red.
 pub(super) fn value_tone(v: &str) -> Tone {
     match v {
@@ -318,6 +330,8 @@ pub(super) struct CRow {
     ns: String,
     name: String,
     cells: Vec<(String, Tone)>,
+    /// What the copy icon of each cell copies; None where the cell isn't an address.
+    copies: Vec<Option<String>>,
     age: String,
     age_secs: f64,
 }
@@ -520,7 +534,8 @@ impl KubedogApp {
                             continue;
                         }
                         let ts = o["metadata"]["creationTimestamp"].as_str().unwrap_or("");
-                        rows.push(CRow { ctx: c.clone(), ns, name, cells, age: kube::age(ts), age_secs: kube::age_secs(ts) as f64 });
+                        let copies = cols.iter().map(|pc| copy_of(&k.key, o, pc)).collect();
+                        rows.push(CRow { ctx: c.clone(), ns, name, cells, copies, age: kube::age(ts), age_secs: kube::age_secs(ts) as f64 });
                     }
                 }
                 None => loading = true,
@@ -588,6 +603,7 @@ impl KubedogApp {
         headers.push(("Age".into(), usize::MAX));
         let mut clicked: Option<CustomSel> = None;
         let mut bin: Option<CustomSel> = None;
+        let mut link_click = false;
         let mut pick_row: Option<(picks::Key3, bool)> = None;
         let mut pick_rects: Vec<(egui::Rect, usize)> = vec![];
         let mut head: Option<egui::Rect> = None;
@@ -661,11 +677,19 @@ impl KubedogApp {
                             bin = Some(CustomSel { ctx: r.ctx.clone(), idx, ns: r.ns.clone(), name: r.name.clone() });
                         }
                     });
-                    for (t, tone) in &r.cells {
+                    for (ci, (t, tone)) in r.cells.iter().enumerate() {
                         row.col(|ui| {
                             cell_line(ui, line);
                             let col = if t == "-" { TEXT_SUBTLE() } else { tone_color(*tone) };
-                            ui.add(egui::Label::new(RichText::new(t).color(col).size(z(14.0))).truncate().selectable(false));
+                            match r.copies.get(ci).and_then(|c| c.as_ref()).filter(|_| t != "-") {
+                                // An address: the copy icon follows it, and stays in the cell.
+                                Some(c) => {
+                                    link_click |= link::show(ui, &link::Addr::new(t, c), link::Style::new(14.0).plain(col)).any();
+                                }
+                                None => {
+                                    ui.add(egui::Label::new(RichText::new(t).color(col).size(z(14.0))).truncate().selectable(false));
+                                }
+                            }
                         });
                     }
                     row.col(|ui| {
@@ -673,7 +697,7 @@ impl KubedogApp {
                         ui.label(RichText::new(&r.age).color(TEXT_DEFAULT()).size(z(14.0)));
                     });
                     pick_rects.push((row.response().rect, at));
-                    if (row.response().clicked() || name_hit) && bin.is_none() {
+                    if (row.response().clicked() || name_hit) && bin.is_none() && !link_click {
                         let m = row.response().ctx.input(|i| i.modifiers);
                         if m.command || m.shift {
                             pick_row = Some(((r.ctx.clone(), r.ns.clone(), r.name.clone()), m.shift));
@@ -1029,6 +1053,29 @@ impl KubedogApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cells_that_are_addresses_have_what_to_copy() {
+        let pc = |name: &str, path: &str, ty: &str| PCol { name: name.into(), path: path.into(), ty: ty.into(), priority: 0 };
+        let app = serde_json::json!({"spec": {"source": {"repoURL": "https://git.example.com/shop/web.git"}}});
+        // What is shown has no https://: the whole address is what is copied.
+        assert_eq!(copy_of("applications.argoproj.io", &app, &pc("Repository", ".spec.source.repoURL", "repo")).as_deref(), Some("https://git.example.com/shop/web.git"));
+        assert_eq!(copy_of("applications.argoproj.io", &serde_json::json!({}), &pc("Repository", ".spec.source.repoURL", "repo")), None);
+        assert_eq!(copy_of("applications.argoproj.io", &app, &pc("Project", ".spec.project", "string")), None);
+        // An OpenShift route: its host as people open it (https for a route with TLS), a pattern as shown.
+        let route = serde_json::json!({"metadata": {"name": "web"}, "spec": {"host": "shop.example.com", "path": "/app", "tls": {"termination": "edge"}, "to": {"kind": "Service", "name": "web"}}, "status": {"ingress": [{"host": "shop.example.com"}]}});
+        let host = pc("Host", ".status.ingress[0].host", "string");
+        assert_eq!(copy_of("routes.route.openshift.io", &route, &host).as_deref(), Some("https://shop.example.com/app"));
+        let wild = serde_json::json!({"metadata": {"name": "web"}, "spec": {"host": "x.example.com", "wildcardPolicy": "Subdomain", "to": {"kind": "Service", "name": "web"}}, "status": {"ingress": [{"host": "x.example.com"}]}});
+        assert_eq!(copy_of("routes.route.openshift.io", &wild, &host).as_deref(), Some("x.example.com"));
+        // A gateway route: its host names, one to a line.
+        let http = serde_json::json!({"spec": {"hostnames": ["shop.example.com", "www.example.com"]}});
+        assert_eq!(copy_of("httproutes.gateway.networking.k8s.io", &http, &pc("Hostnames", ".spec.hostnames", "string")).as_deref(), Some("shop.example.com\nwww.example.com"));
+        assert_eq!(copy_of("httproutes.gateway.networking.k8s.io", &serde_json::json!({"spec": {}}), &pc("Hostnames", ".spec.hostnames", "string")), None);
+        // Other kinds' columns are left alone.
+        assert_eq!(copy_of("certificates.cert-manager.io", &http, &pc("Host", ".spec.hostnames", "string")), None);
+    }
+
     #[test]
     fn kinds_without_definitions() {
         let text = "pods po v1 true Pod\ndeployments deploy apps/v1 true Deployment\nclusters postgresql.cnpg.io/v1 true Cluster\nelasticsearches es elasticsearch.k8s.elastic.co/v1 true Elasticsearch\ngatewayclasses gc gateway.networking.k8s.io/v1 false GatewayClass\nerror: x";
