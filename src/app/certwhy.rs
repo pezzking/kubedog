@@ -78,7 +78,7 @@ pub(super) fn explain(msg: &str) -> Option<(&'static str, &'static str, &'static
         return Some(("The authority got a wrong answer", "It fetched the challenge address and got something else than the token: another server (an old address in DNS), or a redirect to another page.", "Check where the name points in DNS (an old address is the usual cause) and that /.well-known/acme-challenge/ reaches the solver."));
     }
     // DNS-01.
-    if has(m, &["no matching zone", "could not find the start of authority", "zone not found", "no hosted zone", "could not find zone", "no zone found", "hosted zone"]) {
+    if (m.contains("zone") && m.contains("not found")) || has(m, &["no matching zone", "could not find the start of authority", "zone not found", "no hosted zone", "could not find zone", "no zone found", "hosted zone"]) {
         return Some(("The DNS zone isn't found", "cert-manager looks for the zone that holds the name in your DNS account and finds none: a wrong zone or domain in the solver, another account, or a private zone.", "Check the zone, domain or hostedZoneID settings of the issuer's dns01 solver, and that its account can see the zone."));
     }
     if has(m, &["accessdenied", "access denied", "not authorized to perform", "unauthorizedoperation", "invalid credentials", "authfailure", "signaturedoesnotmatch", "security token included in the request is invalid", "expiredtoken", "invalid api token", "invalid api key", "403 forbidden", "code 403", "status 403", "401 unauthorized", "code 401"]) && !m.contains("vault") {
@@ -581,6 +581,7 @@ mod tests {
         assert_eq!(t("error from provider: AccessDenied: User is not authorized to perform: route53:ChangeResourceRecordSets"), Some("The DNS provider refuses cert-manager's login"));
         assert_eq!(t("could not find the start of authority for _acme-challenge.shop.example.com"), Some("The DNS zone isn't found"));
         assert_eq!(t("Error presenting challenge: no matching zone found"), Some("The DNS zone isn't found"));
+        assert_eq!(t("Error presenting challenge: Cloudflare API error: zone example.com not found"), Some("The DNS zone isn't found"));
         assert_eq!(t("acme: error code 400 \"urn:ietf:params:acme:error:dns\" \"DNS problem: NXDOMAIN looking up A for shop.example.com\""), Some("The name isn't in DNS"));
         assert_eq!(t("Timeout during connect (likely firewall problem)"), Some("The authority can't reach the cluster on port 80"));
         assert_eq!(t("Failed to register ACME account: 400 urn:ietf:params:acme:error:invalidEmail"), Some("Signing up with the authority failed"));

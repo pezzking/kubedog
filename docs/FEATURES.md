@@ -321,6 +321,17 @@ The short version is in the [README](../README.md). This is the whole list.
     than a day of readings, it says "needs a day of history from Prometheus" and suggests nothing (before, a
     suggestion came after about ten minutes of Kubedog's own readings). Where only some namespaces are read, it says
     so, and what's never reserved isn't known; where nodes can't be read, neither.
+  - **Ready to upgrade?** The top of the Upgrade tab gives one answer per cluster, made of five checks, each with
+    what it found, why it matters and what to do, the worst first: *old APIs* (from the API server's own counters,
+    read only after a click on "Check for old APIs in use"; one that goes in the next release is red, a later one
+    yellow), *drains* (budgets that allow no pod to go now, told apart as "fewer healthy pods than it needs" and
+    "so strict that none may ever go"; Postgres clusters of CloudNativePG, which move their primary first, don't
+    count), *nodes* (the answer of "Can it lose a node?" below), *certificates* (cert-manager's, and the TLS secrets
+    once "Look at TLS secrets too" is pressed: only the public certificate is read, never a key; expired, under a week
+    left, or stuck with under 30 days is red; under 30 days with nothing to renew it is yellow) and *other things*
+    (the rows of the table below: nodes behind, webhooks without an answer, old custom kinds). A check that wasn't
+    made says so and offers the button; the head says "Not ready: N of M checks fail", "Nearly ready", "Nothing in the
+    way so far, but N checks haven't been made" or "Ready". Off in Settings > Superpowers (Readiness) reads nothing.
   - **Can it lose a node?** At the top of the Drain tab, one sentence for the whole cluster: each ready node is taken
     away in turn and its pods are put on the others by what they ask for (cpu, memory, number of pods), taints, node
     selectors, required node affinity and pods that must keep apart from their own app. Then the nodes that can't be
@@ -341,6 +352,24 @@ The short version is in the [README](../README.md). This is the whole list.
   Prometheus, gateways and routes, GPUs, backups (Velero, Kasten), Flux as a chain, Flagger's canaries;
   Strimzi, Redis, MongoDB, RabbitMQ, Tekton, Kyverno and Gatekeeper, Crossplane, Longhorn, MetalLB and Keycloak by their own columns
   and conditions. They appear by themselves when a cluster has them.
+  - **Certificates: why one is stuck, and what uses it.** A card lists the certificates that need a look, the worst
+    first. For each: its request, order and challenge as cert-manager made them, and the issuer, read as one chain
+    and said in plain words with what to do: the issuer isn't there or isn't ready, a request nobody approved or
+    that was denied, a challenge that fails (HTTP-01 answered 404, a redirect or a server error; DNS-01 with a
+    zone not found, a refused login or a record that doesn't show up; the authority's rate limit, CAA, a name it
+    refuses), a missing secret or key pair, Vault refusing, and the wait between tries (an hour, doubling, up to 32
+    hours, with the `cmctl renew` that asks at once). The table gains "Why" in these words and "Used by": the ingresses
+    and Gateway API gateways whose TLS names the certificate's secret ("not known" while they're unread). The
+    request, order and challenge lists are read only once a certificate isn't well, so a healthy cluster reads no
+    more than before. Not covered: the solver's own pods, workloads that mount the secret, OpenShift routes, Istio gateways.
+  - **Monitoring: firing alerts first.** On the Prometheus page, the alerts the Alertmanager gives (asked for after
+    a click, as before, through the cluster's API with your own account) are grouped by what each is about, read
+    from its labels (the pod's workload, or the deployment, stateful set, daemon set, cron job, job, autoscaler,
+    volume claim, node, service or namespace it names; else "the cluster itself"), the worst first. Each alert
+    has its level, since when, what it means and what to do in plain words for the usual kits (Kubernetes mixin,
+    node exporter, cert-manager, Alertmanager, Prometheus, etcd), the alert's own text, and a Runbook link that only
+    opens on a click. Clicking a group opens the workload. The alerts that fire on purpose (Watchdog) are named
+    apart. Silences aren't read.
   - **GPUs: why something waits.** On the GPU page, pods that ask for a GPU (`nvidia.com/gpu`, MIG slices,
     `amd.com/gpu` and the like) and aren't placed, and device claims (dynamic resource allocation) not given their
     devices, each with a verdict: *none left* (the GPUs it may use are all taken) or *none fits* (no node has that

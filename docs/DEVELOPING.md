@@ -102,6 +102,9 @@ platform-specific.
 | `src/app/split.rs` | Logs of 2 to 4 ticked pods on one page: the division, the shared controls, merged and in step by time |
 | `src/app/splitshell.rs` | Shells in 2 to 4 pods on one page, each with its own input |
 | `src/app/readiness.rs` | Readiness |
+| `src/app/upgrade.rs` | Readiness > Upgrade: the ready-to-upgrade checks (old APIs, budgets, nodes, certificates) and the one answer |
+| `src/app/certwhy.rs` | Certificates: why one is stuck (request, order, challenge, issuer) with what to do, and what uses its secret |
+| `src/app/alerts.rs` | Monitoring: firing alerts by the workload they're about, what each means and what to do |
 | `src/app/nodeloss.rs` | Readiness > Drain: can the cluster lose any one node, apps with all pods on one node |
 | `src/app/efficiency.rs` | Readiness > Efficiency: CPU and memory in use, reserved but idle, never reserved; namespaces by what they don't use; suggestions only from a day in Prometheus |
 | `src/app/gpuwait.rs` | GPU page: why a pod or device claim waits for a GPU (none left or none fits), device claims, slices and classes |
@@ -168,6 +171,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 
 - `KUBEDOG_SHOT_PAGE=pods|deployments|nodes|node|detail|logs|yaml|settings|...`
 - `KUBEDOG_SHOT_CTXS`, `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ`, `KUBEDOG_SHOT_THEME`, `KUBEDOG_SHOT_ACCENT`, `KUBEDOG_SHOT_SYSTEM=light|dark`, `KUBEDOG_SHOT_SIZE=WxH`
+- `KUBEDOG_SHOT_UPGRADE=1` (Readiness > Upgrade as if "Check for old APIs in use" and "Look at TLS secrets too" were pressed; reads only), `KUBEDOG_SHOT_ALERTS=1` (the Prometheus page as if "Ask it" were pressed)
 - `KUBEDOG_SHOT_PREFS=<json>` (sample settings, kept in memory only)
 - `KUBEDOG_SHOT_TERMS=n` (n made-up sessions in the terminal at the bottom; `KUBEDOG_SHOT_TERMSIDE=1` shows them side by side)
 - `KUBEDOG_SHOT_DEMO=1` (the sample cluster: with `KUBEDOG_KUBECTL=/nonexistent` nothing of your own is read)

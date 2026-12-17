@@ -240,7 +240,7 @@ impl KubedogApp {
                 };
                 let (rect, resp) = line(ui, u(24.0), target.is_some());
                 ui.painter().circle_filled(egui::pos2(rect.left() + u(5.0), rect.center().y), u(4.5), col);
-                let rw = (rect.width() * 0.3).min(u(240.0));
+                let rw = (rect.width() * if rect.width() < u(560.0) { 0.5 } else { 0.3 }).min(u(260.0));
                 label_at(ui, ui.painter(), egui::pos2(rect.left() + u(18.0), rect.center().y), &name, 13.5, TEXT_DEFAULT(), rect.width() - rw - u(40.0));
                 label_at(ui, ui.painter(), egui::pos2(rect.right() - rw, rect.center().y), &format!("{kind} · {}", many_alerts(g.alerts.len())), 12.0, col, rw);
                 if target.is_some() && resp.on_hover_text(format!("Open {name}")).clicked() {

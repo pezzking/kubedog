@@ -67,7 +67,7 @@ where it is looked after. The Incident Room opens on the same kind of list for w
 | | |
 |---|---|
 | ![Incident Room](docs/images/incident.png) **Incident Room:** what changed, why it's broken, errors in logs, can A reach B, comparing clusters and drift from Git; its Ai Agent watches and reports. | ![Pod Hive](docs/images/hive.png) **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit, with what's close to the edge and what asks for far more than it uses. |
-| ![Readiness](docs/images/readiness.png) **Readiness:** before an upgrade or a drain: what stands in the way, whether the cluster can lose a node, pods running old config, what expires, who may do what, what's used, reserved and wasted (with requests suggested from a day of Prometheus history). | ![Network Lab](docs/images/netlab.png) **Network Lab:** is the network well, from what the cluster says itself, with tests from this computer or from a pod, and a look at packets. |
+| ![Readiness](docs/images/readiness.png) **Readiness:** before an upgrade or a drain: one "ready to upgrade?" answer (old APIs, budgets that hold up a drain, nodes that can't be lost, certificates near the end, each with what to do), what stands in the way, whether the cluster can lose a node, pods running old config, what expires, who may do what, what's used, reserved and wasted (with requests suggested from a day of Prometheus history). | ![Network Lab](docs/images/netlab.png) **Network Lab:** is the network well, from what the cluster says itself, with tests from this computer or from a pod, and a look at packets. |
 
 ![Shell](docs/images/shell.png)
 
@@ -79,8 +79,8 @@ Found by themselves when a cluster has them:
 - **Argo CD** (what needs a look and why, with what to do; the tree of what an app made and its pods; will it put a drift back by itself; apps of apps; ApplicationSets), **Flux** (where a deploy stopped, and what waits behind it), **Flagger** canaries (traffic moved, the check that failed) and Tekton
 - **OpenShift:** updates, known risks and what's in the way; and when your login has ended, a Log in button that opens the sign-in in your browser (`oc login --web`)
 - **Postgres** (CloudNativePG), **Elasticsearch** (ECK, with the operator's licence), **Pulsar**, **Silo/MinIO** (S3 storage) and **vLLM** (model servers as cards with live load and a plain-words verdict, GPUs, settings explained, why one doesn't start, KServe and inference pools)
-- External Secrets and Vault, cert-manager, KEDA, Kyverno and Gatekeeper, Crossplane
-- Rook Ceph and Longhorn, Velero and Kasten backups, Prometheus, GPUs, gateways and routes
+- External Secrets and Vault, **cert-manager** (why a certificate is stuck, from its request, order and challenge, with what to do, and what uses it), KEDA, Kyverno and Gatekeeper, Crossplane
+- Rook Ceph and Longhorn, Velero and Kasten backups, Prometheus (firing alerts by the workload they're about, with what to do), GPUs, gateways and routes
 - Strimzi, Redis, MongoDB, RabbitMQ, MetalLB and Keycloak
 - **Releases** (always there): per workload its image, when it rolled out, what manages it and its Git commit
 - **Autoscaling** (always there): per workload what its HPA or KEDA says in words (at its maximum, can't read its metric, scaled to zero), and how far each node pool can still grow (cluster autoscaler, Karpenter)
