@@ -264,17 +264,14 @@ impl KubedogApp {
                 0 => {
                     let a = ["--context", &c, "version", "-o", "json", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect::<Vec<_>>();
                     self.ask(&format!("version|{c}"), 600, force, move |k| k.run(&a));
+                    // The certificates cert-manager made are part of the upgrade verdict.
+                    if !self.power_off("certs") {
+                        self.read_custom("certificates.cert-manager.io", 120, force);
+                    }
                 }
                 2 => {
-                    let ctx = c.clone();
-                    let (reach, seen) = (self.reach(&c), self.namespaces.get(&c).cloned().unwrap_or_default());
                     self.read_custom("certificates.cert-manager.io", 120, force);
-                    self.ask(&format!("tls|{c}"), 600, force, move |k| {
-                        // Only certificates are asked for, never keys.
-                        let t = reach.each(k, &ctx, true, &seen, |ns| scope::get_args(&ctx, "secrets", ns, &["--field-selector", "type=kubernetes.io/tls", "-o", "go-template={{range .items}}{{.metadata.namespace}}{{\"\\t\"}}{{.metadata.name}}{{\"\\t\"}}{{index .data \"tls.crt\"}}{{\"\\n\"}}{{end}}"]))?.concat();
-                        let l: Vec<Value> = t.lines().filter_map(|l| { let f: Vec<&str> = l.split('\t').collect(); let c = certs::cert_from_secret_b64(f.get(2)?).ok()?; Some(serde_json::json!({"ns": f[0], "name": f[1], "end": c.not_after, "start": c.not_before, "issuer": c.issuer, "subject": c.subject})) }).collect();
-                        Ok(Value::Array(l).to_string())
-                    });
+                    self.ask_tls(&c, force);
                 }
                 4 => {
                     let ctx = c.clone();
@@ -348,8 +345,10 @@ impl KubedogApp {
         let mut go = None;
         let mut items: Vec<Item> = vec![];
         let mut versions: Vec<String> = vec![];
-        let mut ask_apis: Option<String> = None;
-        for c in self.active.clone().iter().filter(|c| self.ctx_shown(c)) {
+        let mut checks: Vec<(String, String, Vec<upgrade::Check>)> = vec![];
+        let shown: Vec<String> = self.active.iter().filter(|c| self.ctx_shown(c)).cloned().collect();
+        for c in &shown {
+            let start = items.len();
             let pre = if self.active.len() > 1 { format!("{} · ", ctx_label(c)) } else { String::new() };
             let ver = match self.answer(&format!("version|{c}")) { Some(Ok(v)) => text(&v["serverVersion"]["gitVersion"]), _ => String::new() };
             let minor = |v: &str| v.trim_start_matches('v').split('.').nth(1).and_then(|m| m.parse::<i64>().ok());
@@ -411,7 +410,13 @@ impl KubedogApp {
             // APIs in use that will go: the server counts them itself.
             let key = format!("apis|{c}");
             match self.powers.answers.get(&key) {
-                None => ask_apis = Some(c.clone()),
+                None => {
+                    // A picture of this page can show the answers as if the buttons were pressed (reads only).
+                    if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_UPGRADE").is_ok() {
+                        self.ask_apis(c);
+                        self.ask_tls(c, false);
+                    }
+                }
                 Some(Some(Ok(v))) => {
                     for a in v.as_array().into_iter().flatten() {
                         let gone = text(&a["removed"]);
@@ -421,20 +426,31 @@ impl KubedogApp {
                 Some(Some(Err(e))) => items.push(Item::new(Tone::Muted, vec!["Old APIs".into(), format!("{pre}not known"), truncate(e, 200)])),
                 _ => {}
             }
+            let rows: Vec<(Tone, String)> = items[start..].iter().map(|i| (i.tone, i.cells[0].clone())).collect();
+            let list = self.upgrade_checks(c, &rows);
+            checks.push((c.clone(), versions.last().cloned().unwrap_or_default(), list));
         }
-        let bad = items.iter().filter(|i| i.tone == Tone::Danger).count();
-        let warn = items.iter().filter(|i| i.tone == Tone::Warning).count();
         let gone = self.not_read(&[Kind::Nodes, Kind::PodDisruptionBudgets, Kind::MutatingWebhooks, Kind::ValidatingWebhooks, Kind::Deployments]);
-        face::show(ui, &Face { tone: if bad > 0 { Tone::Danger } else if warn > 0 { Tone::Warning } else { Tone::Success }, head: if bad > 0 { format!("{} in the way of an upgrade", many(bad as i64, "thing")) } else if warn > 0 { format!("{} to look at first", many(warn as i64, "thing")) } else { "Nothing in the way that Kubedog can see".into() }, sub: if versions.is_empty() { "reading the version…".into() } else { versions.join(", ") }, notes: if gone.is_empty() { vec![] } else { vec![format!("Not looked at: {}.", gone.join("; "))] }, pills: vec![], facts: vec![] }, Side::None);
-        ui.add_space(8.0);
-        if let Some(c) = ask_apis {
-            ui.horizontal(|ui| {
-                if button(ui, "Check for old APIs in use", true, false) {
-                    let args = powers::raw_args(&c, "/metrics");
-                    self.ask(&format!("apis|{c}"), 0, true, move |k| Ok(Value::Array(old_apis(&k.run(&args)?)).to_string()));
-                }
-                said(ui, "reads the API server's own counters; needs wide rights and takes a moment", TEXT_PLACEHOLDER());
-            });
+        let mut asked = upgrade::Act::None;
+        for (c, sub, list) in &checks {
+            let (tone, head) = upgrade::verdict(list);
+            let pre = if self.active.len() > 1 { format!("{}: ", ctx_label(c)) } else { String::new() };
+            face::show(ui, &Face { tone, head: format!("{pre}{head}"), sub: if sub.is_empty() { "reading the version…".into() } else { sub.clone() }, notes: if gone.is_empty() { vec![] } else { vec![format!("Not looked at: {}.", gone.join("; "))] }, pills: vec![], facts: vec![] }, Side::None);
+            ui.add_space(8.0);
+            let a = self.checks_card(ui, list);
+            if a != upgrade::Act::None {
+                asked = a;
+            }
+            ui.add_space(10.0);
+        }
+        match asked {
+            upgrade::Act::Tab(n, _) => {
+                self.ready.tab = n;
+                self.refresh_current(false);
+            }
+            upgrade::Act::Apis(c) => self.ask_apis(&c),
+            upgrade::Act::Tls(c) => self.ask_tls(&c, true),
+            upgrade::Act::None => {}
         }
         self.bad_switch(ui);
         let mut items = self.op_filter(items);

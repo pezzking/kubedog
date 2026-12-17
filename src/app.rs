@@ -54,6 +54,7 @@ mod compare;
 mod readiness;
 mod efficiency;
 mod nodeloss;
+mod upgrade;
 mod oldconfig;
 mod security;
 mod aifacts;
