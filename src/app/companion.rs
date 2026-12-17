@@ -454,17 +454,30 @@ impl KubedogApp {
             }
             None => {
                 self.prefs.ai.watch.remove(ctx);
-                self.companion.started.remove(ctx);
-                self.companion.started_kinds.retain(|k| k.0 != ctx);
-                self.companion.last_look.remove(ctx);
-                self.companion.sights.retain(|k, _| k.0 != ctx);
-                self.companion.cases.retain(|c| c.sel.ctx != ctx);
+                self.companion_forget(ctx);
             }
         }
-        if how != Some("ai") && self.companion.chat.as_ref().map(|c| c.facts.ctxs.iter().any(|x| x == ctx)).unwrap_or(false) {
-            self.companion.chat = None;
+        if how != Some("ai") {
+            self.companion_stop_chat(ctx);
         }
         self.save();
+    }
+
+    /// What was seen of a cluster, and its cases, are dropped (its watching stops, or it is put aside): when it
+    /// is watched again its first look counts everything as old.
+    pub(super) fn companion_forget(&mut self, ctx: &str) {
+        self.companion.started.remove(ctx);
+        self.companion.started_kinds.retain(|k| k.0 != ctx);
+        self.companion.last_look.remove(ctx);
+        self.companion.sights.retain(|k, _| k.0 != ctx);
+        self.companion.cases.retain(|c| c.sel.ctx != ctx);
+    }
+
+    /// The AI's look at a problem in this cluster ends.
+    pub(super) fn companion_stop_chat(&mut self, ctx: &str) {
+        if self.companion.chat.as_ref().map(|c| c.facts.ctxs.iter().any(|x| x == ctx)).unwrap_or(false) {
+            self.companion.chat = None;
+        }
     }
 }
 

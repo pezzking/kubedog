@@ -52,6 +52,7 @@ mod alerts;
 mod look;
 mod opbackup;
 mod incident;
+mod aside;
 mod attention;
 mod detect;
 mod loghunt;
@@ -510,6 +511,9 @@ pub struct KubedogApp {
     contexts: Vec<ContextInfo>,
     contexts_error: Option<String>,
     connected: bool,
+    /// Open clusters put aside with the tick box in the sidebar: their rows stay, nothing of them is read or shown.
+    /// `active` holds only the ticked ones, so everything that walks the open clusters sees just those.
+    aside: Vec<String>,
     current_context: Option<String>,
     file_errors: Option<String>,
     add_file_path: String,
@@ -732,6 +736,7 @@ impl KubedogApp {
             contexts: vec![],
             contexts_error: None,
             connected: false,
+            aside: vec![],
             current_context: None,
             file_errors: None,
             add_file_path: String::new(),
@@ -1617,13 +1622,16 @@ impl KubedogApp {
                             // A cluster that can't be reached shows its error on the page; the
                             // context button in the sidebar goes back to the start page.
                             if !self.startup_done && (self.screenshot.is_none() || resume_test) && self.prefs.startup == "reconnect" && !self.picker.is_empty() {
-                                self.connect();
+                                let aside = self.prefs.contexts_aside.clone();
+                                self.connect_with(&aside);
                             }
                             self.startup_done = true;
                         }
                         Err(e) => self.contexts_error = Some(e),
                     }
                 }
+                // A cluster put aside in the sidebar: what was still on its way is dropped.
+                Msg::List { ref key, .. } | Msg::ListEarly { ref key, .. } if self.key_is_aside(key) => {}
                 Msg::List { key, result, rows, how } => {
                     let kind = kind_from_key(&key);
                     let ctx = key.split('|').nth(1).unwrap_or("").to_string();
@@ -2311,6 +2319,7 @@ impl KubedogApp {
         self.demo = false;
         self.contexts.clear();
         self.active.clear();
+        self.aside.clear();
         self.split = None;
         self.picker.clear();
         self.lists.retain(|k, _| !k.contains("demo-cluster"));
@@ -2370,6 +2379,21 @@ impl KubedogApp {
 }
 
 // ---------------- rows ----------------
+
+/// The tick box of a cluster row: filled with a tick when the cluster is in use, an empty frame when it is put
+/// aside; dim when it can't be unticked (the last one in use).
+fn tick_box(p: &egui::Painter, r: egui::Rect, ticked: bool, fixed: bool, hover: bool) {
+    let round = CornerRadius::same(3);
+    if ticked {
+        let fill = if fixed { tint().primary.gamma_multiply(0.45) } else { tint().primary };
+        p.rect_filled(r, round, fill);
+        let (w, c) = (r.width(), r.center());
+        let line = Stroke::new((w * 0.14).max(1.4), tint().primary_text);
+        p.add(egui::Shape::line(vec![c + egui::vec2(-w * 0.26, 0.0), c + egui::vec2(-w * 0.07, w * 0.2), c + egui::vec2(w * 0.27, -w * 0.2)], line));
+    } else {
+        p.rect_stroke(r, round, Stroke::new(1.2, if hover { TEXT_MUTED() } else { TEXT_SUBTLE() }), egui::StrokeKind::Inside);
+    }
+}
 
 /// A padlock, drawn (no font's lock reads well this small): closed, or with its shackle swung open.
 fn padlock(p: &egui::Painter, c: egui::Pos2, h: f32, locked: bool, colour: Color32) {
@@ -2969,6 +2993,8 @@ fn prefs_path() -> Option<std::path::PathBuf> {
 #[derive(Clone)]
 pub(crate) struct Prefs {
     contexts: Vec<String>,
+    /// Of `contexts`, the ones put aside in the sidebar (unticked): they come back unticked after a restart.
+    contexts_aside: Vec<String>,
     starred_namespaces: Vec<String>,
     /// "builtin" (the default), "Terminal", "iTerm", "Ghostty", "Warp", "WezTerm", "kitty", "Tabby", "Alacritty"
     terminal: String,
@@ -3164,6 +3190,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             contexts: vec![],
+            contexts_aside: vec![],
             starred_namespaces: vec![],
             terminal: "builtin".into(),
             terminal_chosen: false,
@@ -3252,6 +3279,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
     let terminal_chosen = v["terminal_chosen"].as_bool().unwrap_or(false);
     Prefs {
         contexts: strs("contexts"),
+        contexts_aside: strs("contexts_aside"),
         starred_namespaces: strs("starred_namespaces"),
         // The built-in terminal is the default until a terminal is chosen in Settings.
         terminal: if terminal_chosen { v["terminal"].as_str().map(String::from).unwrap_or(d.terminal) } else { d.terminal },
@@ -3415,6 +3443,7 @@ fn save_prefs(p: &Prefs) {
 fn prefs_to_json(p: &Prefs) -> Value {
     serde_json::json!({
         "contexts": p.contexts,
+        "contexts_aside": p.contexts_aside,
         "starred_namespaces": p.starred_namespaces,
         "terminal": p.terminal,
         "terminal_chosen": p.terminal_chosen,
@@ -4252,6 +4281,11 @@ impl KubedogApp {
     }
 
     fn connect(&mut self) {
+        self.connect_with(&[]);
+    }
+
+    /// Open the clusters chosen on the start page; `aside` of them start unticked (put aside), as last time.
+    fn connect_with(&mut self, aside: &[String]) {
         let mut chosen: Vec<String> = self
             .contexts
             .iter()
@@ -4287,14 +4321,18 @@ impl KubedogApp {
             b.sort();
             !a.is_empty() && a == b
         };
-        self.active = chosen;
+        // The open set is kept whole (what the start page shows as "last used"), with which of them were put aside.
+        let open = chosen.clone();
+        let (ticked, put_aside) = aside::split_chosen(chosen, aside);
+        self.active = ticked;
+        self.aside = put_aside;
         self.split_keep_clusters();
         self.connected = true;
         self.start_settings = false;
         // Changes allowed from the start, unless Settings protects the cluster. (Also in a picture, which never
         // changes anything whatever the lock says; not with demo data, whose actions are off.)
         if !self.demo {
-            for c in &self.active {
+            for c in &open {
                 if starts_unlocked(&self.prefs, c) {
                     self.unlocked.insert(c.clone());
                 } else {
@@ -4303,7 +4341,8 @@ impl KubedogApp {
             }
         }
         if self.screenshot.is_none() {
-            self.prefs.contexts = self.active.clone();
+            self.prefs.contexts = open;
+            self.prefs.contexts_aside = self.aside.clone();
             self.save();
         }
         self.view = first_page_view(&self.prefs.first_page);
@@ -4351,7 +4390,7 @@ impl KubedogApp {
             self.split = None;
         }
         self.connected = false;
-        self.picker = self.active.iter().cloned().collect();
+        self.picker = self.active.iter().chain(self.aside.iter()).cloned().collect();
     }
 
     // ---------------- sidebar ----------------
@@ -4388,7 +4427,13 @@ impl KubedogApp {
             ui.add_space(6.0);
         }
         // Connected context(s); click to go back to the context picker.
-        let label = if self.active.len() == 1 { ctx_label(&self.active[0]) } else { format!("{} clusters", self.active.len()) };
+        let label = if self.aside.is_empty() && self.active.len() == 1 {
+            ctx_label(&self.active[0])
+        } else if self.aside.is_empty() {
+            format!("{} clusters", self.active.len())
+        } else {
+            format!("{} of {} clusters", self.active.len(), self.active.len() + self.aside.len())
+        };
         let all_locked = self.active.iter().all(|c| !self.unlocked.contains(c));
         ui.horizontal(|ui| {
             // The name takes what the padlock leaves: together they are exactly as wide as the sidebar.
@@ -4401,7 +4446,7 @@ impl KubedogApp {
             ctx_mark(ui.painter(), icon, self.active.first().map(|s| s.as_str()).unwrap_or(""));
             let g = ui.painter().layout_no_wrap(fit(ui, &label, r.width() - 40.0, z(15.0)), FontId::proportional(z(15.0)), TEXT_DEFAULT());
             ui.painter().galley(r.left_center() + egui::vec2(34.0, -g.size().y / 2.0), g, TEXT_DEFAULT());
-            if resp.on_hover_text(format!("{}\nClick to switch contexts", self.active.join("\n"))).clicked() {
+            if resp.on_hover_text(format!("{}\nClick to switch contexts", self.open_rows().iter().map(|c| if self.aside.contains(c) { format!("{c} (put aside)") } else { c.clone() }).collect::<Vec<_>>().join("\n"))).clicked() {
                 self.disconnect();
             }
             let (spot, lock) = ui.allocate_exact_size(egui::vec2(lock_w, z(18.0)), Sense::click());
@@ -4424,27 +4469,64 @@ impl KubedogApp {
             }
         });
         // Several clusters: one row each in its colour (the same colour marks its rows in every list).
-        // Clicking one shows only that cluster; clicking it again shows them all.
-        if self.active.len() > 1 {
+        // Clicking one shows only that cluster; clicking it again shows them all. The tick box before the padlock
+        // puts a cluster aside (nothing of it is read or shown, the row stays greyed) and takes it back.
+        if self.has_rows() {
             ui.add_space(2.0);
-            for c in self.active.clone() {
-                let on = self.ns_ctx.as_deref() == Some(c.as_str());
+            let last = !aside::may_put_aside(self.active.len());
+            let mut tick: Option<(String, bool)> = None;
+            for c in self.open_rows() {
+                let off = self.aside.contains(&c);
+                let on = !off && self.ns_ctx.as_deref() == Some(c.as_str());
                 let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(24.0)), Sense::click());
                 let p = ui.painter();
                 if on {
                     p.rect_filled(r, CornerRadius::same(5), BG_SELECTED());
-                } else if resp.hovered() {
+                } else if resp.hovered() && !off {
                     p.rect_filled(r, CornerRadius::same(5), BG_HOVER());
                 }
-                p.rect_filled(egui::Rect::from_min_size(r.left_top() + egui::vec2(10.0, 5.0), egui::vec2(4.0, 14.0)), CornerRadius::same(2), context_color(&c));
-                let locked = !self.unlocked.contains(&c);
-                let g = p.layout_no_wrap(fit(ui, &ctx_label(&c), r.width() - 48.0, z(13.0)), FontId::proportional(z(13.0)), if on { TEXT_DEFAULT() } else { TEXT_MUTED() });
+                let bar = if off { context_color(&c).gamma_multiply(0.5) } else { context_color(&c) };
+                p.rect_filled(egui::Rect::from_min_size(r.left_top() + egui::vec2(10.0, 5.0), egui::vec2(4.0, 14.0)), CornerRadius::same(2), bar);
+                // From the right: the padlock (not for a cluster put aside), then the tick box.
+                let lock_at = r.right_center() - egui::vec2(8.0 + z(5.0), 0.0);
+                let box_r = egui::Rect::from_center_size(lock_at - egui::vec2(z(19.0), 0.0), egui::vec2(z(14.0), z(14.0)));
+                let hit = box_r.expand(u(4.0));
+                let over_box = resp.hover_pos().is_some_and(|q| hit.contains(q));
+                if !off {
+                    let locked = !self.unlocked.contains(&c);
+                    padlock(p, lock_at, z(11.0), locked, if locked { TEXT_PLACEHOLDER() } else { WARNING() });
+                }
+                tick_box(p, box_r, !off, last && !off, over_box);
+                let g = p.layout_no_wrap(fit(ui, &ctx_label(&c), r.width() - 48.0 - z(24.0), z(13.0)), FontId::proportional(z(13.0)), if off { TEXT_SUBTLE() } else if on { TEXT_DEFAULT() } else { TEXT_MUTED() });
                 p.galley(egui::pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, TEXT_MUTED());
-                padlock(&p, r.right_center() - egui::vec2(8.0 + z(5.0), 0.0), z(11.0), locked, if locked { TEXT_PLACEHOLDER() } else { WARNING() });
-                if resp.on_hover_text(format!("{c}\nClick to show only this cluster")).clicked() {
+                let tip = if over_box {
+                    if off {
+                        "Use this cluster".to_string()
+                    } else if last {
+                        "At least one cluster stays in use: tick another one first to put this one aside".to_string()
+                    } else {
+                        "Put this cluster aside: nothing of it is read until it's ticked again".to_string()
+                    }
+                } else if off {
+                    format!("{c}\nPut aside: nothing of it is read until it's ticked again")
+                } else {
+                    format!("{c}\nClick to show only this cluster")
+                };
+                let clicked_box = resp.clicked() && ui.input(|i| i.pointer.interact_pos()).is_some_and(|q| hit.contains(q));
+                let row_clicked = resp.on_hover_text(tip).clicked() && !clicked_box;
+                if clicked_box {
+                    if off {
+                        tick = Some((c.clone(), true));
+                    } else if !last {
+                        tick = Some((c.clone(), false));
+                    }
+                } else if row_clicked && !off {
                     self.ns_filter = None;
                     self.ns_ctx = if on { None } else { Some(c.clone()) };
                 }
+            }
+            if let Some((c, on)) = tick {
+                self.tick_cluster(&c, on);
             }
         }
         ui.add_space(8.0);
@@ -8059,7 +8141,10 @@ impl KubedogApp {
                             }
                         }
                     }
-                    self.connect();
+                    // KUBEDOG_SHOT_ASIDE=a,b: those clusters start put aside (their tick box off), as when they were
+                    // put aside last time.
+                    let aside: Vec<String> = std::env::var("KUBEDOG_SHOT_ASIDE").unwrap_or_default().split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+                    self.connect_with(&aside);
                     // KUBEDOG_SHOT_NS=a or a,b,c (several namespaces at once).
                     let want: Vec<String> = std::env::var("KUBEDOG_SHOT_NS").unwrap_or_default().split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
                     self.set_ns_choice(want);

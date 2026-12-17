@@ -69,6 +69,21 @@ pub(super) struct Room {
     wrong_fold: bool,
 }
 
+impl Room {
+    /// A cluster is put aside: what was seen of it goes, so when it's taken back its first read is a first look
+    /// again (nothing in it counts as new) and nothing of it shows meanwhile.
+    pub(super) fn forget(&mut self, ctx: &str) {
+        self.changes.retain(|c| c.ctx != ctx);
+        self.seen.retain(|k, _| k.0 != ctx);
+        self.started.retain(|k| k.0 != ctx);
+        self.asked.retain(|k, _| k.0 != ctx);
+        if self.sel.as_ref().is_some_and(|s| s.ctx == ctx) {
+            self.sel = None;
+        }
+        self.wrong = None;
+    }
+}
+
 /// Something that is red or amber now, with its likely cause when one is known.
 #[derive(Clone)]
 pub(super) struct Wrong {

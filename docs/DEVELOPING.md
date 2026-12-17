@@ -133,6 +133,7 @@ platform-specific.
 | `src/app/ovntrace.rs` | Network Lab: the path as OVN computes it |
 | `src/app/packets.rs` | Network Lab: the packet decoder, capture files, what went wrong in them, capturing (see `THIRD-PARTY.md`) |
 | `src/app/nethelp.rs` | Network Lab: helpers, their images, limits and settings |
+| `src/app/aside.rs` | the tick box of a cluster row in the sidebar: putting an open cluster aside and taking it back |
 | `src/app/aifacts.rs` | AI: the facts, the filter for secrets, stand-ins for names |
 | `src/app/aiharness.rs` | AI: finding, starting and ending Claude Code and Codex |
 | `src/app/ai.rs`, `aichat.rs` | AI: routing, asking, settings; the panel |
@@ -178,7 +179,8 @@ platform-specific.
 reads from clusters and never saves settings. Environment variables choose what to show:
 
 - `KUBEDOG_SHOT_PAGE=pods|deployments|nodes|node|detail|logs|yaml|settings|...`
-- `KUBEDOG_SHOT_CTXS`, `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ`, `KUBEDOG_SHOT_THEME`, `KUBEDOG_SHOT_ACCENT`, `KUBEDOG_SHOT_SYSTEM=light|dark`, `KUBEDOG_SHOT_SIZE=WxH`
+- `KUBEDOG_SHOT_CTXS=all|name,name` opens several clusters; `KUBEDOG_SHOT_ASIDE=name,name` puts some of them aside (tick box off in the sidebar)
+- `KUBEDOG_SHOT_NS`, `KUBEDOG_SHOT_OBJ`, `KUBEDOG_SHOT_THEME`, `KUBEDOG_SHOT_ACCENT`, `KUBEDOG_SHOT_SYSTEM=light|dark`, `KUBEDOG_SHOT_SIZE=WxH`
 - `KUBEDOG_SHOT_UPGRADE=1` (Readiness > Upgrade as if "Check for old APIs in use" and "Look at TLS secrets too" were pressed; reads only), `KUBEDOG_SHOT_ALERTS=1` (the Prometheus page as if "Ask it" were pressed)
 - `KUBEDOG_SHOT_PREFS=<json>` (sample settings, kept in memory only)
 - `KUBEDOG_SHOT_TERMS=n` (n made-up sessions in the terminal at the bottom; `KUBEDOG_SHOT_TERMSIDE=1` shows them side by side)

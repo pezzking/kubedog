@@ -29,6 +29,15 @@ The short version is in the [README](../README.md). This is the whole list.
     its colour. A cluster whose list wasn't read yet says "reading", one that refused it "not allowed", never 0. A
     click on a cluster shows it alone (the same as "All of shop" in the namespace menu); a click on it again, or on
     All clusters, shows all.
+  - **Put a cluster aside:** with more than one cluster open, each row in the sidebar has a tick box before its padlock.
+    Unticked, the cluster is in use no more: nothing of it is read or watched (its lists and watches stop and are
+    dropped), and it is missing from every list, superpower, Needs a look, the Incident Room, the Ai Agent, search and
+    what is sent to an AI. Its row stays, greyed, with no padlock, so a tick brings it back and it is read like a
+    cluster just opened (the Incident Room and the Ai Agent count what they find as there before, not new). The
+    last cluster in use can't be unticked (its tooltip says why). Unticking the cluster that was shown alone shows all
+    that are ticked. The top of the sidebar says "2 of 3 clusters". Which clusters are ticked is kept with the open
+    set, so after a restart ("Reconnect" at start) the same ones come back ticked and unticked; going back to the
+    start page and opening again ticks all. A picture: `KUBEDOG_SHOT_ASIDE=name,name`.
   - The colour also marks the node cards of Cluster > Overview (each cluster's nodes together), the cluster cards
     under Resource Usage, and the "can't list" notes above a list. Settings > Clusters picks a cluster's colour
     (8 to choose from) and short name.

@@ -16,7 +16,7 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
 - **Every change asks first.** Nothing is scaled, deleted or restarted until you confirm, and the confirmation says
   what will happen and which cluster it acts on. A cluster can be protected (its lock, or Settings > Clusters): then
   it refuses changes until you allow them.
-- **Several clusters side by side**, each with its own colour in every list, in one table with a count per cluster.
+- **Several clusters side by side**, each with its own colour in every list, in one table with a count per cluster. A tick box on each cluster in the sidebar puts one aside (nothing of it is read or shown, its row stays greyed) and takes it back, without going back to the start page.
 - **Up to four pods side by side:** tick 2 or more pods (the last 4 ticked are taken) for their logs on one page (one set of controls, scrolling
   together by time, or merged into one list), or a shell in each. Every shell has its own input: what you type goes
   only to the one you clicked.
