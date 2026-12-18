@@ -71,6 +71,16 @@ fn main() -> eframe::Result<()> {
         persist_window: screenshot.is_none(),
         ..Default::default()
     };
+    // Windows: never probe OpenGL. Some OpenGL drivers crash the program while being asked what they
+    // can do (VMware's vm3dglhelper64.dll, in a virtual machine), before a window is shown. DirectX 12
+    // is on every Windows 10 and 11 and falls back to drawing without a graphics card (WARP).
+    // WGPU_BACKEND (dx12, vulkan, gl) still decides when it is set.
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(new) = &mut options.wgpu_options.wgpu_setup {
+            new.instance_descriptor.backends = windows_backends();
+        }
+    }
     #[cfg(target_os = "macos")]
     if screenshot.is_some() {
         options.event_loop_builder = Some(Box::new(|builder| {
@@ -95,6 +105,22 @@ fn main() -> eframe::Result<()> {
             )))
         }),
     )
+}
+
+/// How Kubedog draws on Windows: DirectX 12 or Vulkan, never OpenGL (see `main`).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_backends() -> eframe::wgpu::Backends {
+    eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::VULKAN
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn windows_never_draws_with_opengl() {
+        let b = super::windows_backends();
+        assert!(!b.contains(eframe::wgpu::Backends::GL));
+        assert!(b.contains(eframe::wgpu::Backends::DX12));
+    }
 }
 
 /// 1440×900, or KUBEDOG_SHOT_SIZE=WxH (a test aid for screenshots of bigger windows).
