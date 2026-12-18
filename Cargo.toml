@@ -1,6 +1,6 @@
 [package]
 name = "kubedog"
-version = "0.20.2"
+version = "0.20.3"
 edition = "2021"
 description = "Kubedog - a desktop Kubernetes client"
 readme = "README.md"
