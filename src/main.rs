@@ -71,14 +71,15 @@ fn main() -> eframe::Result<()> {
         persist_window: screenshot.is_none(),
         ..Default::default()
     };
-    // Windows: never probe OpenGL. Some OpenGL drivers crash the program while being asked what they
-    // can do (VMware's vm3dglhelper64.dll, in a virtual machine), before a window is shown. DirectX 12
-    // is on every Windows 10 and 11 and falls back to drawing without a graphics card (WARP).
-    // WGPU_BACKEND (dx12, vulkan, gl) still decides when it is set.
+    // Windows: ask DirectX 12 and Vulkan first, and OpenGL only when neither offers a way to draw.
+    // Some OpenGL drivers crash the program while merely being asked what they can do (VMware's
+    // vm3dglhelper64.dll, in a virtual machine), and a crash inside a driver can't be caught. DirectX 12
+    // is on every Windows 10 and 11 and works without a graphics card too (WARP), so OpenGL is rarely
+    // needed. WGPU_BACKEND (dx12, vulkan, gl) still decides when it is set.
     #[cfg(target_os = "windows")]
     if std::env::var_os("WGPU_BACKEND").is_none() {
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(new) = &mut options.wgpu_options.wgpu_setup {
-            new.instance_descriptor.backends = windows_backends();
+            new.instance_descriptor.backends = windows_backends(dx12_or_vulkan_found());
         }
     }
     #[cfg(target_os = "macos")]
@@ -107,19 +108,35 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// How Kubedog draws on Windows: DirectX 12 or Vulkan, never OpenGL (see `main`).
+/// How Kubedog draws on Windows: DirectX 12 or Vulkan; OpenGL only when those two found nothing.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn windows_backends() -> eframe::wgpu::Backends {
-    eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::VULKAN
+fn windows_backends(dx12_or_vulkan: bool) -> eframe::wgpu::Backends {
+    use eframe::wgpu::Backends;
+    if dx12_or_vulkan { Backends::DX12 | Backends::VULKAN } else { Backends::DX12 | Backends::VULKAN | Backends::GL }
+}
+
+/// Whether DirectX 12 or Vulkan offers a way to draw (a graphics card or Windows' own WARP). Asks
+/// nothing of OpenGL.
+#[cfg(target_os = "windows")]
+fn dx12_or_vulkan_found() -> bool {
+    use eframe::wgpu;
+    let backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = backends;
+    let instance = wgpu::Instance::new(desc);
+    !pollster::block_on(instance.enumerate_adapters(backends)).is_empty()
 }
 
 #[cfg(test)]
 mod tests {
+    use eframe::wgpu::Backends;
+
     #[test]
-    fn windows_never_draws_with_opengl() {
-        let b = super::windows_backends();
-        assert!(!b.contains(eframe::wgpu::Backends::GL));
-        assert!(b.contains(eframe::wgpu::Backends::DX12));
+    fn windows_asks_opengl_only_when_nothing_else_draws() {
+        let b = super::windows_backends(true);
+        assert!(!b.contains(Backends::GL));
+        assert!(b.contains(Backends::DX12 | Backends::VULKAN));
+        assert!(super::windows_backends(false).contains(Backends::GL | Backends::DX12));
     }
 }
 

@@ -1949,6 +1949,7 @@ dependencies = [
  "keyring",
  "lettre",
  "muda",
+ "pollster",
  "portable-pty",
  "rcgen",
  "ring",
