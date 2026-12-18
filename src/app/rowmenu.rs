@@ -93,6 +93,7 @@ impl KubedogApp {
                 let t = match v {
                     Verb::Restart => format!("Restart all {picked}…{lock}"),
                     Verb::Delete => format!("Delete all {picked}…{lock}"),
+                    Verb::Scale(_) => format!("Scale all {picked}…{lock}"),
                 };
                 if item(ui, &t, *v == Verb::Delete) {
                     put(RowDo::Many(*v));

@@ -460,6 +460,16 @@ enum Dialog {
         sel: Selected,
         replicas: String,
     },
+    /// Several ticked ones of a list in one cluster: each with the replicas it has now, how many of them the
+    /// filter hides, and the number typed.
+    ScaleMany {
+        ctx: String,
+        what: picks::What,
+        noun: String,
+        now: Vec<(picks::Key3, i64)>,
+        hidden: usize,
+        replicas: String,
+    },
     /// More room for a volume claim: what it asks for now, the size typed, whether its storage class lets it grow
     /// (`None`: not known), and how full it is when that's known.
     Resize {
@@ -5557,7 +5567,8 @@ impl KubedogApp {
                                 if has_ai && aichat::explain_icon(ui).on_hover_text("Explain with AI").clicked() {
                                     explain_click = Some(here());
                                 }
-                                for v in can {
+                                // Scaling has no icon of its own on a row: the menu and the bar below the list offer it.
+                                for v in can.iter().filter(|v| !matches!(v, picks::Verb::Scale(_))) {
                                     let bin = *v == picks::Verb::Delete;
                                     let b = if bin { picks::bin_icon(ui).on_hover_text(format!("Delete this {}", kind.singular())) } else { picks::restart_icon(ui).on_hover_text("Restart: its pods are replaced one by one") };
                                     if b.clicked() {
@@ -5840,6 +5851,7 @@ impl KubedogApp {
             match v {
                 picks::Verb::Delete => self.ask_delete(&s),
                 picks::Verb::Restart => self.ask_restart(&s),
+                picks::Verb::Scale(_) => self.row_do(rowmenu::RowDo::Scale(s)),
             }
         } else if let Some(s) = explain_click {
             let f = self.object_facts(&s);
@@ -7503,7 +7515,7 @@ impl KubedogApp {
         let mut d = d;
         let dctx: Option<String> = match &d {
             Dialog::Confirm { action, .. } => Some(action.ctx().to_string()),
-            Dialog::Protected { ctx } => Some(ctx.clone()),
+            Dialog::Protected { ctx } | Dialog::ScaleMany { ctx, .. } => Some(ctx.clone()),
             Dialog::Scale { sel, .. } | Dialog::Resize { sel, .. } | Dialog::Drain { sel, .. } | Dialog::Delete { sel, .. } | Dialog::SaveData { sel, .. } | Dialog::PortForward { sel, .. } => Some(sel.ctx.clone()),
             Dialog::DeleteContext { name, .. } => Some(name.clone()),
             Dialog::NameClusters { .. } => None,
@@ -7574,6 +7586,44 @@ impl KubedogApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.add_enabled(valid.is_some(), egui::Button::new(RichText::new("Scale").color(Color32::WHITE)).fill(PRIMARY())).clicked() {
                                 run = Some(Action::Scale(sel.clone(), valid.unwrap_or(0)));
+                                keep = false;
+                            }
+                            if button(ui, "Cancel", false, false) {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::ScaleMany { ctx, what, noun, now, hidden, replicas } => {
+                        let n = now.len();
+                        ui.label(RichText::new(format!("Scale {}", picks::plural(n, noun))).size(z(16.0)).strong().color(TEXT_DEFAULT()));
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(RichText::new(format!("Each gets the number below. Replicas now: {}.", picks::scale_now(now))).color(TEXT_MUTED())).wrap());
+                        if *hidden > 0 {
+                            ui.add(egui::Label::new(RichText::new(format!("The filter hides {hidden} of them.")).size(z(12.5)).color(WARNING())).wrap());
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Replicas").color(TEXT_MUTED()));
+                            if ui.button("−").clicked() {
+                                let n = replicas.parse::<i64>().unwrap_or(1).saturating_sub(1).max(0);
+                                *replicas = n.to_string();
+                            }
+                            ui.add(egui::TextEdit::singleline(replicas).desired_width(60.0));
+                            if ui.button("+").clicked() {
+                                let n = replicas.parse::<i64>().unwrap_or(0) + 1;
+                                *replicas = n.to_string();
+                            }
+                        });
+                        let valid = replicas.trim().parse::<i64>().ok().filter(|n| *n >= 0);
+                        if valid == Some(0) {
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(RichText::new("At 0 none of their pods run.").size(z(12.5)).color(WARNING())).wrap());
+                        }
+                        ui.add_space(14.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add_enabled(valid.is_some(), egui::Button::new(RichText::new(format!("Scale {n}")).color(Color32::WHITE)).fill(PRIMARY())).clicked() {
+                                let items = now.iter().map(|x| x.0.clone()).collect();
+                                run = Some(Action::Many { ctx: ctx.clone(), what: what.clone(), verb: picks::Verb::Scale(valid.unwrap_or(0)), items });
                                 keep = false;
                             }
                             if button(ui, "Cancel", false, false) {
@@ -8700,6 +8750,13 @@ impl eframe::App for KubedogApp {
         if self.screenshot.is_some() && self.dialog.is_none() && std::env::var("KUBEDOG_SHOT_RESIZE").is_ok() {
             if let Some(sel) = self.selected.clone().filter(|s| s.kind == Kind::PersistentVolumeClaims) {
                 self.dialog = self.resize_dialog(&sel);
+            }
+        }
+        // Test aid: KUBEDOG_SHOT_SCALEMANY=1, with KUBEDOG_SHOT_PICK ticking rows, opens Scale for all of them.
+        if self.screenshot.is_some() && self.dialog.is_none() && !self.shot_opened && self.picks.set.len() > 1 && std::env::var("KUBEDOG_SHOT_SCALEMANY").is_ok() {
+            if let (Some(what), Some(c)) = (self.pick_what(), self.picks.set.keys().next().map(|k| k.0.clone())) {
+                self.shot_opened = true;
+                self.ask_many(&what, picks::Verb::Scale(0), &c);
             }
         }
         self.update_tick();

@@ -34,6 +34,8 @@ pub(super) struct Picks {
 pub(super) enum Verb {
     Delete,
     Restart,
+    /// To this many replicas (in a list or menu, before the number is chosen: 0).
+    Scale(i64),
 }
 
 /// What a list is of.
@@ -64,13 +66,15 @@ impl What {
 pub(super) fn verbs(kind: Kind) -> &'static [Verb] {
     match kind {
         Kind::Nodes | Kind::Namespaces | Kind::CustomResourceDefinitions | Kind::Events | Kind::VolumeAttachments | Kind::CSINodes => &[],
+        k if k.can_restart() && k.can_scale() => &[Verb::Restart, Verb::Scale(0), Verb::Delete],
         k if k.can_restart() => &[Verb::Restart, Verb::Delete],
+        k if k.can_scale() => &[Verb::Scale(0), Verb::Delete],
         _ => &[Verb::Delete],
     }
 }
 
 /// "policy" in the plural.
-fn plural(n: usize, one: &str) -> String {
+pub(super) fn plural(n: usize, one: &str) -> String {
     if n == 1 {
         return format!("1 {one}");
     }
@@ -346,6 +350,17 @@ pub(super) fn restart_words(l: &[(&Key3, Kind, &Value)]) -> (Vec<Key3>, String) 
     (go, out.join("\n"))
 }
 
+/// What the Scale dialog for several starts at: the number they all have, or else the highest.
+pub(super) fn start_replicas(l: &[(Key3, i64)]) -> i64 {
+    l.iter().map(|x| x.1).max().unwrap_or(1)
+}
+
+/// What the Scale dialog for several says they have now: "shop/web: 3, shop/api: 1".
+pub(super) fn scale_now(l: &[(Key3, i64)]) -> String {
+    let names: Vec<String> = l.iter().map(|(k, n)| format!("{}: {n}", if k.1.is_empty() { k.2.clone() } else { format!("{}/{}", k.1, k.2) })).collect();
+    some(&names, 8)
+}
+
 /// The kubectl calls: a namespace at a time, so many names each.
 pub(super) fn calls(verb: Verb, resource: &str, ctx: &str, l: &[Key3]) -> Vec<(usize, Vec<String>)> {
     let mut by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -369,6 +384,11 @@ pub(super) fn calls(verb: Verb, resource: &str, ctx: &str, l: &[Key3]) -> Vec<(u
                 Verb::Restart => {
                     a.extend(["rollout".to_string(), "restart".into()]);
                     a.extend(full);
+                }
+                Verb::Scale(n) => {
+                    a.push("scale".into());
+                    a.extend(full);
+                    a.push(format!("--replicas={n}"));
                 }
             }
             out.push((part.len(), a));
@@ -601,12 +621,13 @@ impl KubedogApp {
                         let clean = verb == Verb::Delete && what == What::Kind(Kind::Pods) && self.picks.set.keys().filter(|k| k.0 == *c).all(|k| self.pick_object(&what, k).map(over).unwrap_or(false));
                         let word = match verb {
                             Verb::Restart => "Restart",
+                            Verb::Scale(_) => "Scale…",
                             Verb::Delete if clean => "Clean up",
                             Verb::Delete => "Delete",
                         };
                         // A change is for one cluster at a time.
                         let t = if ctxs.len() > 1 { format!("{word} {here} in {}", ctx_label(c)) } else { word.to_string() };
-                        if button(ui, &t, verb == Verb::Restart, verb == Verb::Delete) {
+                        if button(ui, &t, matches!(verb, Verb::Restart | Verb::Scale(_)), verb == Verb::Delete) {
                             act = Some((verb, c.clone()));
                         }
                     }
@@ -780,6 +801,23 @@ impl KubedogApp {
                 let t = format!("Restart {}", plural(go.len(), &noun));
                 (go, t, w, "Restart")
             }
+            // The number is asked first, in its own dialog (which is the confirmation, as for one).
+            Verb::Scale(_) => {
+                if there.is_empty() {
+                    return self.toast("They aren't there any more.".into(), true);
+                }
+                if self.demo {
+                    return self.toast("Demo data: actions are turned off.".into(), true);
+                }
+                if !self.unlocked.contains(ctx) {
+                    self.dialog = Some(Dialog::Protected { ctx: ctx.into() });
+                    return;
+                }
+                let l: Vec<(Key3, i64)> = there.iter().map(|x| (x.0.clone(), x.1["spec"]["replicas"].as_i64().unwrap_or(1))).collect();
+                let replicas = start_replicas(&l).to_string();
+                self.dialog = Some(Dialog::ScaleMany { ctx: ctx.into(), what: what.clone(), noun, now: l, hidden: hidden.len(), replicas });
+                return;
+            }
         };
         if items.is_empty() {
             return self.toast(if body.trim().is_empty() { "They aren't there any more.".into() } else { body }, true);
@@ -798,6 +836,7 @@ impl KubedogApp {
         let words = match verb {
             Verb::Delete => format!("Deleting {of}"),
             Verb::Restart => format!("Restarting {of}"),
+            Verb::Scale(n) => format!("Scaled {of} to {n}"),
         };
         let c = calls(verb, &what.resource(), ctx, &l);
         self.picks.clear();
@@ -928,6 +967,21 @@ mod tests {
         for x in ["a few at a time: shop/web, shop/old, shop/off, shop/one, shop/hand.", "Down while it restarts: shop/old, shop/one.", "only when they're deleted: shop/hand.", "Scaled to zero, so nothing runs: shop/off.", "rollout is paused: shop/paused."] {
             assert!(w.contains(x), "{x}: {w}");
         }
+    }
+
+    #[test]
+    fn scaling_several() {
+        assert_eq!(verbs(Kind::Deployments), &[Verb::Restart, Verb::Scale(0), Verb::Delete]);
+        assert_eq!(verbs(Kind::ReplicaSets), &[Verb::Scale(0), Verb::Delete]);
+        assert_eq!(verbs(Kind::DaemonSets), &[Verb::Restart, Verb::Delete]);
+        let l = vec![key("a"), key("b")];
+        let c = calls(Verb::Scale(3), "deployments", "c", &l);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].1, ["--context", "c", "-n", "shop", "scale", "deployments/a", "deployments/b", "--replicas=3"]);
+        let now = vec![(key("a"), 2), (key("b"), 4)];
+        assert_eq!(start_replicas(&now), 4);
+        assert_eq!(start_replicas(&[]), 1);
+        assert_eq!(scale_now(&now), "shop/a: 2, shop/b: 4");
     }
 
     #[test]

@@ -1034,6 +1034,10 @@ The short version is in the [README](../README.md). This is the whole list.
     cluster's own volume bookkeeping): the boxes left of a row, ⌘-click, ⇧-click for a range, ⌘A for all that's shown.
     Delete, or restart for workloads. One confirmation says what happens: what's made again, what goes down, what
     still uses them, whether data is lost. Each row also has the icons.
+  - **Scale several at once:** deployments, stateful sets and replica sets: Scale… in the bar of what's ticked or
+    "Scale all 3…" in the right-click menu. One dialog lists the replicas each has now and takes one number for all
+    (it starts at the highest they have; at 0 it says none of their pods run). The dialog is the confirmation, behind
+    the lock as for one. A picture: `KUBEDOG_SHOT_SCALEMANY=1` with `KUBEDOG_SHOT_PICK=name,name`.
   - A cluster can be **protected** (its lock, or from the start in Settings > Clusters): then changes are refused
     until they're allowed for the session.
   - Every change asks for confirmation first.

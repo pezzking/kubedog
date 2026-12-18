@@ -203,7 +203,7 @@ reads from clusters and never saves settings. Environment variables choose what 
 - `KUBEDOG_SHOT_PAGE=monitoring` with `KUBEDOG_SHOT_TAB=alerts|prometheus|nodes` (or 0..2) shows one tab of Monitoring; `observatory` is the Nodes tab (with `KUBEDOG_SHOT_GRAFANA=answers.json`, made-up answers, nothing is asked) and `op:prom` the Alerts tab
 - `KUBEDOG_SHOT_PAGE=aqua` with `KUBEDOG_SHOT_AQUA=answers.json` (made-up answers: `registries`, `images` by image reference, `vulns` by image reference; nothing is asked) and an Aqua console in `KUBEDOG_SHOT_PREFS` (`{"aqua":{"<context>":{"url":"https://aqua.example.com","user":"viewer"}}}`); `aquaimage` with `KUBEDOG_SHOT_OBJ=<image>` opens that image's vulnerabilities; `KUBEDOG_SHOT_SETTINGS=special` with `KUBEDOG_SHOT_AQUA_FORM=1` opens its form in Settings
 - `KUBEDOG_SHOT_PAGE=proxmox` with `KUBEDOG_SHOT_PROXMOX=answers.json` (made-up answers, nothing is asked)
-- `KUBEDOG_SHOT_PICK=name,name` or `failed` ticks rows; `KUBEDOG_SHOT_UNLOCK=1` shows confirmations (nothing is ever run)
+- `KUBEDOG_SHOT_PICK=name,name` or `failed` ticks rows; `KUBEDOG_SHOT_UNLOCK=1` shows confirmations (nothing is ever run); `KUBEDOG_SHOT_SCALEMANY=1` opens Scale for all ticked
 - Clusters start with changes allowed in pictures too (as Settings says; nothing is ever run); `KUBEDOG_SHOT_LOCK=1`
   protects them, to see the lock closed; `KUBEDOG_SHOT_PROTECTED=1` also shows what a change in a protected cluster says
 - `KUBEDOG_SHOT_LIVE=1` reads lists the way the app does outside pictures (`get --raw`, then a watch: the stand-in
