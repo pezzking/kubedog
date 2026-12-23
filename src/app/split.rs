@@ -475,7 +475,7 @@ impl KubedogApp {
             let c = self.egui_ctx.clone();
             move || c.request_repaint()
         };
-        match self.kubectl.spawn_stream(&args, id, self.tx.clone(), rp) {
+        match self.kubectl.spawn_stream(&args, id, self.stream_tx.clone(), rp) {
             Ok(c) => {
                 part.child = Some(c);
                 part.running = true;

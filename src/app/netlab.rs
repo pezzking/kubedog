@@ -170,7 +170,7 @@ fn in_pool(o: &Value, ip: &str) -> bool {
 }
 
 /// Ready and all endpoints of every service, from the endpoint slices: ((namespace, service), (ready, all)).
-fn endpoints(slices: &[&Value]) -> HashMap<(String, String), (usize, usize)> {
+pub(super) fn endpoints(slices: &[&Value]) -> HashMap<(String, String), (usize, usize)> {
     let mut seen: HashMap<(String, String), HashMap<String, bool>> = HashMap::new();
     for s in slices {
         let Some(svc) = s["metadata"]["labels"]["kubernetes.io/service-name"].as_str() else { continue };

@@ -7,8 +7,43 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub enum Stream {
+    Lines { id: u64, lines: Vec<String>, err: bool },
+    Ended(u64),
+}
+
+// Only batch lines already buffered. Waiting to fill a batch would hide a quiet
+// stream's last line (including the message that a port forward is ready).
+fn stream_lines(mut reader: BufReader<impl std::io::Read>, id: u64, err: bool, tx: &SyncSender<Stream>, repaint: &impl Fn()) {
+    loop {
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) if lines.is_empty() => return,
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if line.ends_with('\n') {
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+            }
+            lines.push(line);
+            if lines.len() == 64 || !reader.buffer().contains(&b'\n') {
+                break;
+            }
+        }
+        if tx.send(Stream::Lines { id, lines, err }).is_err() {
+            return;
+        }
+        repaint();
+    }
+}
 
 /// Windows opens a black console window for every program a windowed app starts, unless told not to.
 /// Does nothing on other systems.
@@ -529,7 +564,7 @@ impl Kubectl {
         &self,
         args: &[String],
         id: u64,
-        tx: Sender<Msg>,
+        tx: SyncSender<Stream>,
         repaint: impl Fn() + Send + Clone + 'static,
     ) -> Result<Child, String> {
         let Some(mut c) = self.command(args) else {
@@ -541,27 +576,13 @@ impl Kubectl {
             let tx = tx.clone();
             let rp = repaint.clone();
             std::thread::spawn(move || {
-                for line in BufReader::new(out).lines() {
-                    let Ok(line) = line else { break };
-                    if tx.send(Msg::StreamLine { id, line, err: false }).is_err() {
-                        break;
-                    }
-                    rp();
-                }
-                let _ = tx.send(Msg::StreamEnded { id });
+                stream_lines(BufReader::new(out), id, false, &tx, &rp);
+                let _ = tx.send(Stream::Ended(id));
                 rp();
             });
         }
         if let Some(err) = child.stderr.take() {
-            std::thread::spawn(move || {
-                for line in BufReader::new(err).lines() {
-                    let Ok(line) = line else { break };
-                    if tx.send(Msg::StreamLine { id, line, err: true }).is_err() {
-                        break;
-                    }
-                    repaint();
-                }
-            });
+            std::thread::spawn(move || stream_lines(BufReader::new(err), id, true, &tx, &repaint));
         }
         Ok(child)
     }
@@ -607,14 +628,6 @@ pub enum Msg {
     ActionDone {
         what: String,
         result: Result<String, String>,
-    },
-    StreamLine {
-        id: u64,
-        line: String,
-        err: bool,
-    },
-    StreamEnded {
-        id: u64,
     },
     /// How a report to a channel went (app/report.rs): the channel's id, the case it was about (None for a "more
     /// problems" line or a try), what it was (the "solved" message, a try, or "more problems": the cluster's short
@@ -742,6 +755,24 @@ pub fn age_secs(ts: &str) -> i64 {
 
 #[cfg(test)]
 mod wsl_tests {
+    #[test]
+    fn stream_batches_keep_order_blank_lines_and_final_partial_line() {
+        use super::*;
+        let data = (0..130).map(|n| format!("{n}\r\n")).collect::<String>() + "\nlast";
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let paints = std::cell::Cell::new(0);
+        stream_lines(BufReader::new(data.as_bytes()), 7, false, &tx, &|| paints.set(paints.get() + 1));
+        drop(tx);
+        let mut got = vec![];
+        for batch in rx {
+            let Stream::Lines { id: 7, lines, err: false } = batch else { panic!("wrong stream") };
+            assert!(lines.len() <= 64);
+            got.extend(lines);
+        }
+        assert_eq!(paints.get(), 4);
+        assert_eq!(got, data.lines().collect::<Vec<_>>());
+    }
+
     #[test]
     fn a_proxy_path_in_reads_by_path() {
         assert_eq!(address_path("https://rancher.example.com/k8s/clusters/c-abcde"), Some(Some("/k8s/clusters/c-abcde".into())));

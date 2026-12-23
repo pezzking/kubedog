@@ -179,11 +179,11 @@ pub(super) enum Answer {
 
 impl KubedogApp {
     pub(super) fn ingress_of(&self, ctx: &str, ns: &str, name: &str) -> Option<&Value> {
-        self.lists.get(&Self::list_key(ctx, Kind::Ingresses))?.items.iter().find(|o| name_of(o) == name && ns_of(o) == ns)
+        self.lists.get(&Self::list_key(ctx, Kind::Ingresses))?.named(ns, name)
     }
 
     fn ingress_backend(&self, ctx: &str, ns: &str, service: &str) -> Backend {
-        let svc = self.refs(ctx, Kind::Services, ns).map(|l| l.into_iter().find(|s| name_of(s) == service));
+        let svc = self.readable_list(ctx, Kind::Services).map(|l| l.named(ns, service));
         if svc.flatten().is_some_and(|s| s["spec"]["type"] == "ExternalName") {
             return (service.to_string(), Some(true), None, true);
         }
@@ -303,7 +303,7 @@ impl KubedogApp {
         let mut out: Vec<Host> = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             let Some(list) = self.lists.get(&Self::list_key(c, Kind::Ingresses)) else { continue };
-            let from = out.len();
+            let mut hosts = HashMap::new();
             // Each service once: many rules lead to the same one.
             let mut states: HashMap<(String, String), (Tone, String)> = HashMap::new();
             for o in list.items.iter().filter(|o| self.ns_ok(ns_of(o))) {
@@ -311,13 +311,11 @@ impl KubedogApp {
                 let class = o["spec"]["ingressClassName"].as_str().unwrap_or("");
                 let at = [addr.as_str(), class].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
                 for r in rules(o) {
-                    let i = match out[from..].iter().position(|h| h.host == r.host) {
-                        Some(i) => from + i,
-                        None => {
-                            out.push(Host { ctx: c.clone(), host: r.host.clone(), tls: r.tls, at: at.clone(), ways: vec![], targets: vec![] });
-                            out.len() - 1
-                        }
-                    };
+                    let i = *hosts.entry(r.host.clone()).or_insert_with(|| {
+                        let i = out.len();
+                        out.push(Host { ctx: c.clone(), host: r.host.clone(), tls: r.tls, at: at.clone(), ways: vec![], targets: vec![] });
+                        i
+                    });
                     let state = states.entry((ns_of(o).to_string(), r.service.clone())).or_insert_with(|| self.ingress_why(c, backend_words(&self.ingress_backend(c, ns_of(o), &r.service)))).clone();
                     out[i].tls |= r.tls;
                     out[i].ways.push(Way { ns: ns_of(o).to_string(), ingress: name_of(o).to_string(), rule: r, state, twins: vec![] });
@@ -447,6 +445,28 @@ mod tests {
                 {"host": "docs.example.com", "http": {"paths": [{"path": "/guide", "backend": {"service": {"name": "docs", "port": {"number": 80}}}}, {"backend": {"resource": {"kind": "Bucket"}}}]}},
                 {"host": "*.tenants.example.com", "http": {"paths": [{"path": "/", "backend": {"service": {"name": "tenant", "port": {"number": 80}}}}]}},
             ]}, "status": {"loadBalancer": {"ingress": [{"ip": "192.0.2.20"}]}}})
+    }
+
+    #[test]
+    fn indexed_backends_keep_namespaces_and_unknown_readiness_separate() {
+        let mut app = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        let list = |items| ListState { items, fetched: Some(Instant::now()), ..Default::default() };
+        app.lists.insert(KubedogApp::list_key("c", Kind::Services), list(vec![
+            json!({"metadata":{"namespace":"shop","name":"web"}}),
+            json!({"metadata":{"namespace":"other","name":"web"},"spec":{"type":"ExternalName"}}),
+        ]));
+        assert_eq!(app.ingress_backend("c", "shop", "web"), ("web".into(), Some(true), None, false));
+        assert_eq!(app.ingress_backend("c", "other", "web"), ("web".into(), Some(true), None, true));
+        let key = KubedogApp::list_key("c", Kind::EndpointSlices);
+        let slice = json!({"metadata":{"namespace":"shop","labels":{"kubernetes.io/service-name":"web"}},
+            "endpoints":[{"addresses":["192.0.2.1"]},{"addresses":["192.0.2.2"],"conditions":{"ready":false}}]});
+        app.lists.insert(key.clone(), list(vec![slice.clone(), slice]));
+        assert_eq!(app.service_ready("c", "shop", "web"), Some((1, 2)));
+        assert_eq!(app.service_ready("c", "other", "web"), Some((0, 0)));
+        let st = app.lists.get_mut(&key).unwrap();
+        st.items.clear();
+        st.invalidate_lookups();
+        assert_eq!(app.service_ready("c", "shop", "web"), Some((0, 0)));
     }
 
     #[test]

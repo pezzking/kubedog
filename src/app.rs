@@ -229,6 +229,9 @@ struct ListState {
     loading: bool,
     error: Option<String>,
     items: Vec<Value>,
+    positions: HashMap<String, usize>,
+    by_name: std::sync::OnceLock<HashMap<(String, String), usize>>,
+    endpoints: std::sync::OnceLock<HashMap<(String, String), (usize, usize)>>,
     rows: Vec<Row>,
     fetched: Option<Instant>,
     /// Rows to show while the list is still being read for the first time: the table draws them, nothing else
@@ -236,6 +239,20 @@ struct ListState {
     early: Option<Early>,
     /// How the list was last read, for Settings.
     took: Option<kube::ListHow>,
+}
+
+impl ListState {
+    fn invalidate_lookups(&mut self) {
+        self.by_name.take();
+        self.endpoints.take();
+    }
+
+    fn named(&self, ns: &str, name: &str) -> Option<&Value> {
+        let index = self.by_name.get_or_init(|| {
+            self.items.iter().enumerate().map(|(i, o)| ((ops::ns_of(o).to_owned(), work::name_of(o).to_owned()), i)).collect()
+        });
+        self.items.get(*index.get(&(ns.to_owned(), name.to_owned()))?)
+    }
 }
 
 struct Early {
@@ -335,7 +352,63 @@ enum Tab {
     Logs,
 }
 
+#[derive(Default)]
+struct LogSearch {
+    mark: String,
+    keep_all: bool,
+    source: bool,
+    hidden: HashSet<Level>,
+    scanned: usize,
+    visible: Vec<usize>,
+    hits: Vec<(usize, logfind::Key)>,
+    counts: HashMap<Level, usize>,
+}
+
+impl LogSearch {
+    fn forget(&mut self, removed: &[LogLine]) {
+        let cut = removed.len();
+        for x in removed.iter().take(self.scanned) {
+            if let Some(n) = self.counts.get_mut(&x.level) {
+                *n -= 1;
+            }
+        }
+        self.scanned = self.scanned.saturating_sub(cut);
+        let rows = self.visible.partition_point(|k| *k < cut);
+        self.visible.drain(..rows);
+        for k in &mut self.visible {
+            *k -= cut;
+        }
+        let hits = self.hits.partition_point(|(row, _)| *row < rows);
+        self.hits.drain(..hits);
+        for (row, (_, k)) in &mut self.hits {
+            *row -= rows;
+            *k -= cut as u32;
+        }
+    }
+
+    fn update(&mut self, lines: &[LogLine], mark: &str, keep_all: bool, source: bool, hidden: &HashSet<Level>) {
+        if self.mark != mark || self.keep_all != keep_all || self.source != source || &self.hidden != hidden {
+            *self = Self { mark: mark.into(), keep_all, source, hidden: hidden.clone(), ..Default::default() };
+        }
+        for (k, x) in lines.iter().enumerate().skip(self.scanned) {
+            *self.counts.entry(x.level).or_default() += 1;
+            if hidden.contains(&x.level) {
+                continue;
+            }
+            let hit = !mark.is_empty() && x.shown_as(source).to_lowercase().contains(mark);
+            if hit {
+                self.hits.push((self.visible.len(), (0, k as u32)));
+            }
+            if hit || keep_all || mark.is_empty() {
+                self.visible.push(k);
+            }
+        }
+        self.scanned = lines.len();
+    }
+}
+
 struct LogState {
+    search: LogSearch,
     id: u64,
     target: String,
     child: Option<Child>,
@@ -353,6 +426,10 @@ struct LogLine {
 }
 
 impl LogLine {
+    fn shown_as(&self, source: bool) -> &str {
+        if source { &self.text } else { logparse::without_source(&self.text) }
+    }
+
     fn new(raw: String, err: bool) -> Self {
         let text = logparse::strip_ansi(&raw);
         let level = if err { Level::Error } else { logparse::level_of(logparse::split_prefixes(&text).1) };
@@ -526,6 +603,8 @@ pub struct KubedogApp {
     egui_ctx: egui::Context,
     kubectl: Kubectl,
     tx: Sender<Msg>,
+    stream_tx: std::sync::mpsc::SyncSender<kube::Stream>,
+    stream_rx: Receiver<kube::Stream>,
     rx: Receiver<Msg>,
     demo: bool,
 
@@ -744,6 +823,7 @@ pub struct KubedogApp {
 impl KubedogApp {
     pub fn new(egui_ctx: egui::Context, screenshot: Option<String>) -> Self {
         let (tx, rx) = channel();
+        let (stream_tx, stream_rx) = std::sync::mpsc::sync_channel(64);
         let kubectl = Kubectl::detect();
         // A picture asks its stand-in kubectl by name, as the pictures were always made.
         live::direct_set(screenshot.is_none() || std::env::var("KUBEDOG_SHOT_LIVE").is_ok());
@@ -754,6 +834,8 @@ impl KubedogApp {
             kubectl,
             tx,
             rx,
+            stream_tx,
+            stream_rx,
             contexts: vec![],
             contexts_error: None,
             connected: false,
@@ -1674,6 +1756,8 @@ impl KubedogApp {
                                     None => items.iter().map(|o| make_row(kind, o)).collect(),
                                 };
                             }
+                            st.positions.clear();
+                            st.invalidate_lookups();
                             st.items = items;
                             from = how.as_ref().and_then(|h| h.rv.clone());
                             if how.is_some() {
@@ -1842,12 +1926,20 @@ impl KubedogApp {
                         }
                     }
                 }
-                Msg::StreamLine { id, line, err } => {
+                Msg::Reported { channel, case, solved, try_it, more, result, retry_after, partly, maybe_arrived } => self.on_reported(channel, case, report::Sending::from_parts(solved, try_it, more), report::Outcome { result, retry_after, partly, maybe_arrived }),
+            }
+        }
+        // Keep stream traffic separate from control messages and yield to drawing.
+        for _ in 0..16 {
+            let Ok(batch) = self.stream_rx.try_recv() else { return };
+            match batch {
+                kube::Stream::Lines { id, lines, err } => for line in lines {
                     if self.split_line(id, &line, err) {
                     } else if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {
                         l.lines.push(LogLine::new(line, err));
                         if l.lines.len() > MAX_LOG_LINES {
                             let cut = MAX_LOG_LINES / 10;
+                            l.search.forget(&l.lines[..cut]);
                             l.lines.drain(0..cut);
                             l.dropped += cut;
                             l.marks.forget_before(l.dropped);
@@ -1867,8 +1959,7 @@ impl KubedogApp {
                         }
                     }
                 }
-                Msg::Reported { channel, case, solved, try_it, more, result, retry_after, partly, maybe_arrived } => self.on_reported(channel, case, report::Sending::from_parts(solved, try_it, more), report::Outcome { result, retry_after, partly, maybe_arrived }),
-                Msg::StreamEnded { id } => {
+                kube::Stream::Ended(id) => {
                     if self.split_ended(id) {
                     } else if let Some(l) = self.log.as_mut().filter(|l| l.id == id) {
                         l.running = false;
@@ -1881,6 +1972,7 @@ impl KubedogApp {
                 }
             }
         }
+        self.egui_ctx.request_repaint();
     }
 
     fn toast(&mut self, text: String, error: bool) {
@@ -2188,7 +2280,7 @@ impl KubedogApp {
             let c = self.egui_ctx.clone();
             move || c.request_repaint()
         };
-        let child = self.kubectl.spawn_stream(&args, id, self.tx.clone(), rp);
+        let child = self.kubectl.spawn_stream(&args, id, self.stream_tx.clone(), rp);
         let (child, status) = match child {
             Ok(c) => (Some(c), "Starting".to_string()),
             Err(e) => (None, format!("Error: {e}")),
@@ -2231,6 +2323,7 @@ impl KubedogApp {
         let target = sel.key();
         if self.demo {
             self.log = Some(LogState {
+                search: Default::default(),
                 id,
                 target,
                 child: None,
@@ -2246,15 +2339,15 @@ impl KubedogApp {
             move || c.request_repaint()
         };
         if let Some(e) = problem {
-            self.log = Some(LogState { id, target, child: None, lines: vec![LogLine::new(e, true)], running: false, dropped: 0, marks: Default::default() });
+            self.log = Some(LogState { search: Default::default(), id, target, child: None, lines: vec![LogLine::new(e, true)], running: false, dropped: 0, marks: Default::default() });
             return;
         }
-        let (child, lines) = match self.kubectl.spawn_stream(&args, id, self.tx.clone(), rp) {
+        let (child, lines) = match self.kubectl.spawn_stream(&args, id, self.stream_tx.clone(), rp) {
             Ok(c) => (Some(c), vec![]),
             Err(e) => (None, vec![LogLine::new(e, true)]),
         };
         let running = child.is_some();
-        self.log = Some(LogState { id, target, child, lines, running, dropped: 0, marks: Default::default() });
+        self.log = Some(LogState { search: Default::default(), id, target, child, lines, running, dropped: 0, marks: Default::default() });
     }
 
     /// Open an object's page, remembering where we came from (Back / ⌘←).
@@ -2394,7 +2487,7 @@ impl KubedogApp {
             let rows = items.iter().map(|o| make_row(kind, o)).collect();
             self.lists.insert(
                 Self::list_key("demo-cluster", kind),
-                ListState { gen: 1, loading: false, error: None, items, rows, fetched: Some(Instant::now()), early: None, took: None },
+                ListState { gen: 1, items, rows, fetched: Some(Instant::now()), ..Default::default() },
             );
         }
         self.namespaces.insert("demo-cluster".into(), vec!["default".into(), "kube-system".into(), "shop".into()]);
@@ -2766,17 +2859,48 @@ fn expand_namespaces(k: &Kubectl, ctx: &str, patterns: &[String], known: &[Strin
     Ok(names)
 }
 
+// Shared by all clusters, kinds and metrics reads. Acquire before spawning
+// so large namespace lists don't create a thread per waiting request.
+struct NamespaceSlot;
+const NAMESPACE_LIMIT: usize = 6;
+static FREE_SLOTS: std::sync::Mutex<usize> = std::sync::Mutex::new(NAMESPACE_LIMIT);
+static SLOT_READY: std::sync::Condvar = std::sync::Condvar::new();
+
+impl NamespaceSlot {
+    fn take() -> Self {
+        let mut free = SLOT_READY.wait_while(FREE_SLOTS.lock().unwrap(), |n| *n == 0).unwrap();
+        *free -= 1;
+        Self
+    }
+}
+
+impl Drop for NamespaceSlot {
+    fn drop(&mut self) {
+        *FREE_SLOTS.lock().unwrap() += 1;
+        SLOT_READY.notify_one();
+    }
+}
+
+fn read_namespaces<T: Send>(names: &[String], read: impl Fn(&str) -> Result<T, String> + Sync) -> Vec<Result<T, String>> {
+    std::thread::scope(|sc| {
+        let mut workers = Vec::new();
+        for ns in names {
+            let slot = NamespaceSlot::take();
+            let read = &read;
+            workers.push(sc.spawn(move || {
+                let _slot = slot;
+                read(ns)
+            }));
+        }
+        workers.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("failed".into()))).collect()
+    })
+}
+
 /// Pod usage of each of these namespaces, as "namespace name cpu memory" lines.
 fn top_in_namespaces(k: &Kubectl, ctx: &str, names: &[String]) -> Result<String, String> {
-    let results: Vec<Result<String, String>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = names
-            .iter()
-            .map(|ns| {
-                let a: Vec<String> = ["--context", ctx, "-n", ns, "top", "pods", "--no-headers", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect();
-                sc.spawn(move || k.run(&a).map(|o| o.lines().map(|l| format!("{ns} {l}\n")).collect::<String>()))
-            })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("failed".into()))).collect()
+    let results = read_namespaces(names, |ns| {
+        let a: Vec<String> = ["--context", ctx, "-n", ns, "top", "pods", "--no-headers", &format!("--request-timeout={}", kube::REQUEST_TIMEOUT)].iter().map(|s| s.to_string()).collect();
+        k.run(&a).map(|o| o.lines().map(|l| format!("{ns} {l}\n")).collect::<String>())
     });
     if results.iter().all(|r| r.is_err()) {
         return Err(results.into_iter().find_map(|r| r.err()).unwrap_or_else(|| "no namespaces".into()));
@@ -2792,16 +2916,10 @@ fn get_in_namespaces(k: &Kubectl, ctx: &str, kind: Kind, names: &[String]) -> Re
 /// `direct`: each namespace's list by its path where the kind has one (never secrets).
 /// With the items: how many bytes kubectl gave for them.
 fn get_in_namespaces_how(k: &Kubectl, ctx: &str, kind: Kind, names: &[String], direct: bool) -> Result<(Vec<Value>, u64), String> {
-    let results: Vec<Result<(Vec<Value>, u64), String>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = names
-            .iter()
-            .map(|ns| {
-                let [o, how] = secrets::output(kind);
-                let args: Vec<String> = vec!["--context".into(), ctx.into(), "-n".into(), ns.clone(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
-                sc.spawn(move || live::read_direct_size(k, ctx, kind, Some(ns), direct).unwrap_or_else(|| k.run(&args).and_then(|j| secrets::items(kind, &j).map(|i| (i, j.len() as u64)))))
-            })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("failed".into()))).collect()
+    let results = read_namespaces(names, |ns| {
+        let [o, how] = secrets::output(kind);
+        let args: Vec<String> = vec!["--context".into(), ctx.into(), "-n".into(), ns.to_string(), "get".into(), kind.resource().into(), o, how, format!("--request-timeout={}", kube::REQUEST_TIMEOUT)];
+        live::read_direct_size(k, ctx, kind, Some(ns), direct).unwrap_or_else(|| k.run(&args).and_then(|j| secrets::items(kind, &j).map(|i| (i, j.len() as u64))))
     });
     let mut items = vec![];
     let mut first_err = None;
@@ -7341,6 +7459,7 @@ impl KubedogApp {
             if button(ui, "Clear", false, false) {
                 if let Some(l) = self.log.as_mut() {
                     l.lines.clear();
+                    l.search = LogSearch::default();
                     l.marks.clear();
                 }
             }
@@ -7369,16 +7488,14 @@ impl KubedogApp {
             self.toast(format!("Copied {}", face::many(n as i64, "line")), false);
         }
         // One toggle per level, with its count.
-        let mut counts: HashMap<Level, usize> = HashMap::new();
-        if let Some(l) = &self.log {
-            for x in &l.lines {
-                *counts.entry(x.level).or_default() += 1;
-            }
+        let mark = self.log_mark();
+        if let Some(l) = &mut self.log {
+            l.search.update(&l.lines, &mark, self.log_prefs.keep_all, self.log_prefs.source, &self.log_prefs.hidden_levels);
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Levels").size(z(12.0)).color(TEXT_SUBTLE()));
             for lv in Level::ALL {
-                let n = counts.get(&lv).copied().unwrap_or(0);
+                let n = self.log.as_ref().and_then(|l| l.search.counts.get(&lv)).copied().unwrap_or(0);
                 let on = !self.log_prefs.hidden_levels.contains(&lv);
                 let text = RichText::new(format!("{} {n}", lv.label())).size(z(11.5)).color(if on { level_color(lv) } else { TEXT_PLACEHOLDER() });
                 if ui.add(egui::Button::new(text).fill(if on { BG_MUTED() } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, BORDER_SUBTLE()))).clicked() {
@@ -7397,55 +7514,29 @@ impl KubedogApp {
         if restart || self.log.as_ref().map(|l| l.target != sel.key()).unwrap_or(true) {
             self.start_logs(sel);
         }
-        let hidden = self.log_prefs.hidden_levels.clone();
-        let (filter, mark) = (self.log_hide(), self.log_mark());
         let wrap = self.log_prefs.wrap;
         let source = self.log_prefs.source;
-        // A line as it is shown, searched and marked.
-        fn shown_as(x: &LogLine, source: bool) -> &str {
-            if source {
-                &x.text
-            } else {
-                logparse::without_source(&x.text)
-            }
-        }
         Frame::new().fill(LOG_BG()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(ui, |ui| {
-            let lines: Vec<(usize, &LogLine)> = self
-                .log
-                .as_ref()
-                .map(|l| {
-                    l.lines
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, x)| !hidden.contains(&x.level))
-                        .filter(|(_, x)| filter.is_empty() || shown_as(x, source).to_lowercase().contains(&filter))
-                        .collect()
-                })
-                .unwrap_or_default();
-            // The lines with the text looked for, and where to go when that was asked.
-            let hits: Vec<(usize, logfind::Key)> = if mark.is_empty() {
-                vec![]
-            } else if filter.is_empty() {
-                lines.iter().enumerate().filter(|(_, (_, x))| shown_as(x, source).to_lowercase().contains(&mark)).map(|(row, (k, _))| (row, (0, *k as u32))).collect()
-            } else {
-                lines.iter().enumerate().map(|(row, (k, _))| (row, (0, *k as u32))).collect()
-            };
-            let stamp = self.log.as_ref().map(|l| l.id.wrapping_mul(1_000_003).wrapping_add(l.dropped as u64)).unwrap_or(0);
-            let to = self.log_find.turn(&hits, stamp);
+            let Some(log) = self.log.as_mut() else { return };
+            // Level toggles and restarts above can change the selection in this frame.
+            log.search.update(&log.lines, &mark, self.log_prefs.keep_all, source, &self.log_prefs.hidden_levels);
+            let lines = &log.search.visible;
+            let stamp = log.id.wrapping_mul(1_000_003).wrapping_add(log.dropped as u64);
+            let to = self.log_find.turn(&log.search.hits, stamp);
             let at = self.log_find.at;
             // A marked line asked for: its row.
-            let dropped = self.log.as_ref().map(|l| l.dropped).unwrap_or(0);
-            let to = go.and_then(|(_, n)| lines.iter().position(|(k, _)| k + dropped == n)).or(to);
+            let dropped = log.dropped;
+            let to = go.and_then(|(_, n)| lines.iter().position(|k| k + dropped == n)).or(to);
             let log_size = self.prefs.log_size;
             let fields = self.log_prefs.fields;
-            let marks = self.log.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
+            let marks = &log.marks;
             // What was clicked in a line: (its number, mark it, open it, a value to filter on).
             let mut did: Vec<(usize, logfields::LineOut)> = vec![];
             let draw = |ui: &mut Ui, k: usize, x: &LogLine, wrap: bool| {
                 let n = k + dropped;
                 logfields::line_ui(
                     ui,
-                    &logfields::LineDraw { text: shown_as(x, source), lead: None, color: level_color(x.level), mark: &mark, size: log_size, wrap, fields, open: marks.open.contains(&n), marked: marks.set.contains(&n), current: at == Some((0, k as u32)) },
+                    &logfields::LineDraw { text: x.shown_as(source), lead: None, color: level_color(x.level), mark: &mark, size: log_size, wrap, fields, open: marks.open.contains(&n), marked: marks.set.contains(&n), current: at == Some((0, k as u32)) },
                 )
             };
             // One line's height in the log font, so rows never overlap at larger sizes.
@@ -7460,13 +7551,13 @@ impl KubedogApp {
                 sa = sa.vertical_scroll_offset(row.saturating_sub(3) as f32 * step);
             }
             if lines.is_empty() {
-                ui.label(RichText::new(if self.log.as_ref().map(|l| l.running).unwrap_or(false) { "Waiting for log lines…" } else { "No log lines." }).color(TEXT_SUBTLE()).monospace());
+                ui.label(RichText::new(if log.running { "Waiting for log lines…" } else { "No log lines." }).color(TEXT_SUBTLE()).monospace());
             }
             if flow {
                 sa.show(ui, |ui| {
                     let start = lines.len().saturating_sub(WRAP_RENDER_LINES);
-                    for (row, (k, x)) in lines.iter().enumerate().skip(start) {
-                        let o = draw(ui, *k, x, wrap);
+                    for (row, k) in lines.iter().enumerate().skip(start) {
+                        let o = draw(ui, *k, &log.lines[*k], wrap);
                         if to.map(|t| t.max(start)) == Some(row) {
                             o.resp.scroll_to_me(Some(Align::Center));
                         }
@@ -7475,8 +7566,8 @@ impl KubedogApp {
                 });
             } else {
                 sa.show_rows(ui, row_h, lines.len(), |ui, range| {
-                    for (k, x) in &lines[range] {
-                        let o = draw(ui, *k, x, false);
+                    for k in &lines[range] {
+                        let o = draw(ui, *k, &log.lines[*k], false);
                         did.push((k + dropped, o));
                     }
                 });
@@ -9238,6 +9329,61 @@ fn demo_logs() -> Vec<LogLine> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_follows_new_lines_filters_and_eviction() {
+        use super::*;
+        let mut lines = vec![LogLine::new("[pod/web/app] start".into(), false), LogLine::new("other".into(), false)];
+        let mut search = LogSearch::default();
+        let hidden = HashSet::new();
+        search.update(&lines, "web", true, true, &hidden);
+        assert_eq!(search.hits, [(0, (0, 0))]);
+        lines.push(LogLine::new("WEB error".into(), true));
+        for _ in 0..2 {
+            search.update(&lines, "web", true, true, &hidden);
+            assert_eq!(search.visible, [0, 1, 2]);
+            assert_eq!(search.hits, [(0, (0, 0)), (2, (0, 2))]);
+        }
+        search.update(&lines, "web", false, false, &hidden);
+        assert_eq!(search.visible, [2]);
+        assert_eq!(search.hits, [(0, (0, 2))]);
+        search.update(&lines, "web", true, true, &hidden);
+        search.forget(&lines[..1]);
+        lines.remove(0);
+        search.update(&lines, "web", true, true, &hidden);
+        assert_eq!(search.visible, [0, 1]);
+        assert_eq!(search.hits, [(1, (0, 1))]);
+        assert_eq!(search.counts.values().sum::<usize>(), 2);
+        search.update(&lines, "web", true, true, &HashSet::from([Level::Error]));
+        assert!(search.hits.is_empty());
+        assert_eq!(search.visible, [0]);
+        search.update(&lines, "other", false, false, &hidden);
+        assert_eq!(search.hits, [(0, (0, 0))]);
+    }
+
+    #[test]
+    fn namespace_reads_share_slots_and_keep_order() {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let names: Vec<_> = (0..24).map(|i| format!("shop-{i}")).collect();
+        let run = || {
+            let got = read_namespaces(&names, |ns| {
+                peak.fetch_max(active.fetch_add(1, SeqCst) + 1, SeqCst);
+                std::thread::sleep(Duration::from_millis(2));
+                active.fetch_sub(1, SeqCst);
+                Ok(ns.to_owned())
+            });
+            assert_eq!(got.into_iter().collect::<Result<Vec<_>, _>>().unwrap(), names);
+        };
+        std::thread::scope(|sc| {
+            sc.spawn(run);
+            run();
+        });
+        assert!(peak.load(SeqCst) <= NAMESPACE_LIMIT);
+        assert_eq!(active.load(SeqCst), 0);
+    }
+
     #[test]
     fn logs_is_a_tab_right_after_the_overview() {
         use super::*;

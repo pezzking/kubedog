@@ -59,13 +59,18 @@ impl KubedogApp {
     }
 
     /// The same without copying them; None also when the account may not read them.
-    pub(super) fn refs(&self, ctx: &str, kind: Kind, ns: &str) -> Option<Vec<&Value>> {
+    pub(super) fn readable_list(&self, ctx: &str, kind: Kind) -> Option<&ListState> {
         let l = self.lists.get(&Self::list_key(ctx, kind))?;
         l.fetched?;
         // A list that was refused isn't an empty one.
         if l.items.is_empty() && self.refused(ctx, kind) {
             return None;
         }
+        Some(l)
+    }
+
+    pub(super) fn refs(&self, ctx: &str, kind: Kind, ns: &str) -> Option<Vec<&Value>> {
+        let l = self.readable_list(ctx, kind)?;
         Some(l.items.iter().filter(|o| ns.is_empty() || o["metadata"]["namespace"].as_str() == Some(ns)).collect())
     }
 

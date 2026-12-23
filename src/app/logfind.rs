@@ -52,19 +52,19 @@ impl LogFind {
             self.stamp = stamp;
             self.at = None;
         }
-        let keys: Vec<Key> = rows.iter().map(|r| r.1).collect();
         let mut to = None;
         if let Some(on) = self.want.take() {
+            let keys: Vec<Key> = rows.iter().map(|r| r.1).collect();
             if let Some(i) = step(&keys, self.at.as_ref(), on) {
                 self.at = Some(keys[i]);
                 to = Some(rows[i].0);
             }
         }
-        let pos = self.at.and_then(|a| keys.iter().position(|k| *k == a));
+        let pos = self.at.and_then(|a| rows.iter().position(|r| r.1 == a));
         if pos.is_none() {
             self.at = None;
         }
-        self.said = (pos.map(|p| p + 1), keys.len());
+        self.said = (pos.map(|p| p + 1), rows.len());
         to
     }
 

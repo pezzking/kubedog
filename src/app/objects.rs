@@ -313,15 +313,11 @@ impl KubedogApp {
 
     /// A service's pods: (ready, all). None while that's not known.
     pub(super) fn service_ready(&self, ctx: &str, ns: &str, name: &str) -> Option<(usize, usize)> {
-        if let Some(l) = self.refs(ctx, Kind::EndpointSlices, ns) {
-            let mut seen: HashMap<String, bool> = HashMap::new();
-            for e in l.into_iter().filter(|s| s["metadata"]["labels"]["kubernetes.io/service-name"].as_str() == Some(name)).flat_map(|s| s["endpoints"].as_array().into_iter().flatten()) {
-                let id = e["targetRef"]["name"].as_str().or(e["addresses"][0].as_str()).unwrap_or("").to_string();
-                *seen.entry(id).or_default() |= e["conditions"]["ready"] != false;
-            }
-            return Some((seen.values().filter(|r| **r).count(), seen.len()));
+        if let Some(l) = self.readable_list(ctx, Kind::EndpointSlices) {
+            let counts = l.endpoints.get_or_init(|| netlab::endpoints(&l.items.iter().collect::<Vec<_>>()));
+            return Some(counts.get(&(ns.to_owned(), name.to_owned())).copied().unwrap_or_default());
         }
-        let s = self.refs(ctx, Kind::Services, ns)?.into_iter().find(|s| name_of(s) == name)?;
+        let s = self.readable_list(ctx, Kind::Services)?.named(ns, name)?;
         let sel = &s["spec"]["selector"];
         sel.as_object().filter(|m| !m.is_empty())?;
         let pods: Vec<&Value> = self.refs(ctx, Kind::Pods, ns)?.into_iter().filter(|p| podnet::selector_matches(sel, &p["metadata"]["labels"]) && !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))).collect();

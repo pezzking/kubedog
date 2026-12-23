@@ -425,15 +425,17 @@ fn id(o: &Value) -> String {
 }
 
 /// Puts changes into a list (true: gone, false: made or changed), in the order they happened.
-pub(super) fn apply(kind: Kind, items: &mut Vec<Value>, rows: &mut Vec<Row>, evs: Vec<(bool, Value)>) -> bool {
+pub(super) fn apply(kind: Kind, items: &mut Vec<Value>, rows: &mut Vec<Row>, at: &mut HashMap<String, usize>, evs: Vec<(bool, Value)>) -> bool {
     if evs.is_empty() {
         return false;
     }
     if rows.len() != items.len() {
         *rows = items.iter().map(|o| make_row(kind, o)).collect();
     }
-    let mut at: HashMap<String, usize> = items.iter().enumerate().map(|(i, o)| (id(o), i)).collect();
-    let mut gone = vec![false; items.len()];
+    if at.is_empty() {
+        at.extend(items.iter().enumerate().map(|(i, o)| (id(o), i)));
+    }
+    let mut gone = HashSet::new();
     for (del, o) in evs {
         let key = id(&o);
         match (del, at.get(&key).copied()) {
@@ -445,25 +447,33 @@ pub(super) fn apply(kind: Kind, items: &mut Vec<Value>, rows: &mut Vec<Row>, evs
                 at.insert(key, items.len());
                 rows.push(make_row(kind, &o));
                 items.push(o);
-                gone.push(false);
             }
             (true, Some(i)) => {
-                gone[i] = true;
+                gone.insert(i);
                 at.remove(&key);
             }
             (true, None) => {}
         }
     }
-    if gone.iter().any(|g| *g) {
-        let mut i = 0;
-        items.retain(|_| {
-            i += 1;
-            !gone[i - 1]
+    if !gone.is_empty() {
+        // Keep list order, including a delete followed by a new object with the same id.
+        let mut old = 0;
+        let mut next = 0;
+        items.retain(|o| {
+            let keep = !gone.contains(&old);
+            if keep {
+                if old != next {
+                    at.insert(id(o), next);
+                }
+                next += 1;
+            }
+            old += 1;
+            keep
         });
-        i = 0;
+        let mut i = 0;
         rows.retain(|_| {
             i += 1;
-            !gone[i - 1]
+            !gone.contains(&(i - 1))
         });
     }
     true
@@ -674,7 +684,8 @@ impl KubedogApp {
             if !evs.is_empty() {
                 w.applied = Instant::now();
                 let st = self.lists.entry(key.clone()).or_default();
-                if apply(kind, &mut st.items, &mut st.rows, evs) {
+                if apply(kind, &mut st.items, &mut st.rows, &mut st.positions, evs) {
+                    st.invalidate_lookups();
                     st.gen += 1;
                     st.fetched = Some(Instant::now());
                     self.after_list(&ctx, kind);
@@ -930,17 +941,22 @@ mod tests {
         let pod = |name: &str, uid: &str, phase: &str| json!({"metadata": {"name": name, "namespace": "shop", "uid": uid}, "status": {"phase": phase}});
         let mut items = vec![pod("web-1", "a", "Running"), pod("web-2", "b", "Running")];
         let mut rows: Vec<Row> = items.iter().map(|o| make_row(Kind::Pods, o)).collect();
-        assert!(!apply(Kind::Pods, &mut items, &mut rows, vec![]));
+        let mut at = HashMap::new();
+        assert!(!apply(Kind::Pods, &mut items, &mut rows, &mut at, vec![]));
         // One changes, one goes, one comes, and the one that came changes again: the last word counts.
         let evs = vec![(false, pod("web-1", "a", "Failed")), (true, pod("web-2", "b", "Running")), (false, pod("web-3", "c", "Pending")), (false, pod("web-3", "c", "Running"))];
-        assert!(apply(Kind::Pods, &mut items, &mut rows, evs));
+        assert!(apply(Kind::Pods, &mut items, &mut rows, &mut at, evs));
         let seen: Vec<(String, String)> = items.iter().map(|o| (o["metadata"]["name"].as_str().unwrap().to_string(), o["status"]["phase"].as_str().unwrap().to_string())).collect();
         assert_eq!(seen, [("web-1".to_string(), "Failed".to_string()), ("web-3".to_string(), "Running".to_string())]);
         assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["web-1", "web-3"], "the rows follow the objects");
         // Gone and made again under the same name is a new object; something unknown that goes changes nothing.
         let evs = vec![(true, pod("web-1", "a", "Failed")), (false, pod("web-1", "z", "Pending")), (true, pod("nobody", "q", ""))];
-        apply(Kind::Pods, &mut items, &mut rows, evs);
+        apply(Kind::Pods, &mut items, &mut rows, &mut at, evs);
         assert_eq!(items.len(), 2);
+        assert_eq!(at["c"], 0);
+        assert_eq!(at["z"], 1);
+        apply(Kind::Pods, &mut items, &mut rows, &mut at, vec![(false, pod("web-3", "c", "Failed"))]);
+        assert_eq!(items[0]["status"]["phase"], "Failed");
         assert!(items.iter().any(|o| o["metadata"]["uid"] == "z") && !items.iter().any(|o| o["metadata"]["uid"] == "a"));
     }
 
