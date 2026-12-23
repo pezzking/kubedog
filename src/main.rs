@@ -83,6 +83,10 @@ fn main() -> eframe::Result<()> {
         }
     }
     #[cfg(target_os = "macos")]
+    if screenshot.is_none() {
+        options.wgpu_options.surface = eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY;
+    }
+    #[cfg(target_os = "macos")]
     if screenshot.is_some() {
         options.event_loop_builder = Some(Box::new(|builder| {
             use winit::platform::macos::EventLoopBuilderExtMacOS;

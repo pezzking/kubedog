@@ -3959,6 +3959,22 @@ fn fit(ui: &Ui, text: &str, width: f32, size: f32) -> String {
         return text.to_string();
     }
     let chars: Vec<char> = text.chars().collect();
+    // While dragging a window edge on macOS, long labels change width every frame.
+    // Narrow down the prefix without laying out every intermediate length.
+    #[cfg(target_os = "macos")]
+    let mut n = {
+        let (mut lo, mut hi) = (0, chars.len());
+        while hi > lo + 1 {
+            let mid = (lo + hi) / 2;
+            if w(&(chars[..mid].iter().collect::<String>() + "...")) <= width {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo + 1
+    };
+    #[cfg(not(target_os = "macos"))]
     let mut n = chars.len();
     while n > 1 {
         n -= 1;

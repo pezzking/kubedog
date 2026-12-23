@@ -8,8 +8,6 @@ license = "Apache-2.0"
 repository = "https://github.com/pezzking/kubedog"
 
 [dependencies]
-# persistence: the window's size and place are kept between runs.
-eframe = { version = "0.37", features = ["persistence"] }
 # The symbol fonts that come with egui: without them symbols are taken from the system, and not every system has them.
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 egui_extras = "0.37"
@@ -29,7 +27,13 @@ keyring = { version = "3", default-features = false, features = ["apple-native",
 # Email for the Ai Agent's reports: SMTP with TLS only, the same rustls with ring as the rest (no tokio, no native-tls). MIT.
 lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "rustls-platform-verifier"] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+eframe = { version = "0.37", features = ["persistence"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# Keep Metal, but omit egui-wgpu's resize workaround, which forces extra buffering during a drag.
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "persistence", "wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["std", "metal", "wgsl"] }
 winit = "0.30"
 # The standard macOS menu bar (Kubedog, Edit, View, Go, Window, Help).
 muda = { version = "0.17", default-features = false }

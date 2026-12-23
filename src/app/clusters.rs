@@ -513,6 +513,11 @@ impl KubedogApp {
                     let focus = i == self.picker_focus;
                     let hidden = self.prefs.hidden_contexts.contains(&c.name);
                     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), u(62.0)), Sense::click());
+                    #[cfg(target_os = "macos")]
+                    if !ui.is_rect_visible(r) {
+                        ui.add_space(8.0);
+                        continue;
+                    }
                     let p = ui.painter();
                     // The block shows which cluster is selected (its details are on the right); the tick alone
                     // shows which ones are picked to open. The two don't follow each other.
