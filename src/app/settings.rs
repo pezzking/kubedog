@@ -5,11 +5,12 @@
 use super::*;
 
 /// Section names, in the order they're listed.
-pub(super) const SECTIONS: [(&str, &str); 12] = [
+pub(super) const SECTIONS: [(&str, &str); 13] = [
     ("General", "⚙"),
     ("Clusters", "◆"),
     ("Sidebar", "☰"),
     ("Superpowers", "⚡"),
+    ("Rancher", "◆"),
     ("Helpers", "⚙"),
     ("Special monitoring", "◎"),
     ("AI", "✨"),
@@ -83,6 +84,7 @@ impl KubedogApp {
                 match self.settings_section {
                     "Clusters" => self.settings_clusters(ui),
                     "Sidebar" => self.settings_sidebar(ui),
+                    "Rancher" => self.rancher_panel(ui, true),
                     "Helpers" => self.settings_netlab(ui),
                     "Superpowers" => self.settings_powers(ui),
                     "Special monitoring" => self.settings_monitoring(ui),

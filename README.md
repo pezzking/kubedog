@@ -13,6 +13,8 @@ New installs start with Dark, Blue and Inter at size 16. Change them in **Settin
 
 Superpowers can also show pod readiness for Vault, OpenBao, inference servers, data stores, Rancher and other services. Operator pages include KServe, KubeRay, CSI snapshots and Argo Rollouts. See the [coverage list](docs/FEATURES.md#component-and-operator-inventories).
 
+If Rancher is missing, open the cluster and go to **Settings → Rancher**. Enter the HTTPS server address and connect with a local account or a Rancher bearer token. Kubedog remembers the address for that cluster and keeps credentials in memory only.
+
 Superpowers can connect a failing mount to its storage claim, show Vault leader labels and distinguish a waiting inference workload from a failed model. **Settings → Helpers** controls temporary diagnostic pods. New installations start with helpers off. By default, Kubernetes uses the matching Kubedog helper image and OpenShift uses its own tools. Enable them per cluster for a DNS test, a short-lived tools shell, read-only usage checks on unused claims, or a file browser for containers without `ls`. DNS tests and tools shells follow the selected namespace. You can set a fallback per cluster. Pod capture uses only `NET_RAW` by default. See [helper permissions and offline setup](docs/FEATURES.md#helpers-timings-and-sign-in).
 
 The GPU page lists device allocations. Data stores shows replica and backup evidence, while Registry & delivery links failed pulls to matching Harbor routes. AWS profiles can use [web identity](docs/FEATURES.md#additional-evidence-on-component-pages).

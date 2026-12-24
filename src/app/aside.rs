@@ -80,6 +80,7 @@ impl KubedogApp {
         if !self.active.iter().any(|c| c == ctx) || !may_put_aside(self.active.len()) {
             return;
         }
+        self.rancher.remove(ctx);
         self.active.retain(|c| c != ctx);
         self.aside.push(ctx.to_string());
         self.aside = rows_in_order(&self.contexts.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), &[], &self.aside);

@@ -7,7 +7,7 @@ use work::said;
 /// holds (the Aqua consoles too, with their own), and which clusters start with changes allowed (a file never takes
 /// protection away).
 /// (Protection travels, but a file only adds to it: see `import_into`. The old "open_*" keys aren't read any more.)
-const LOCAL: [&str; 19] = ["netlab", "layouts", "aqua", "rights", "filters", "kubeconfigs", "session", "contexts", "kubectl_path", "logins", "open_at_start", "open_all", "update_last", "update_latest", "update_notes", "update_skip", "update_tried", "update_fails", "airgapped_auto"];
+const LOCAL: [&str; 20] = ["rancher", "netlab", "layouts", "aqua", "rights", "filters", "kubeconfigs", "session", "contexts", "kubectl_path", "logins", "open_at_start", "open_all", "update_last", "update_latest", "update_notes", "update_skip", "update_tried", "update_fails", "airgapped_auto"];
 
 #[derive(Default)]
 pub(super) struct Backup {

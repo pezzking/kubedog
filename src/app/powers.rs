@@ -204,6 +204,7 @@ impl KubedogApp {
         match id {
             "needs" | "incident" | "readiness" | "security" | "netlab" | "shell" | "hive" | "releases" | "autoscaling" => true,
             "grafana" => self.has_grafana(),
+            "rancher" if self.active.iter().any(|c| self.prefs.rancher.contains_key(c)) => true,
             "proxmox" => self.has_proxmox(),
             "aqua" => self.has_aqua(),
             "postgres" => self.has_pg(),
@@ -570,15 +571,17 @@ impl KubedogApp {
                 } else {
                     if op_index(id).is_some_and(|i| !OPS[i as usize].images.is_empty()) { format!("looks for {finds}") } else if op_index(id).is_some() && !self.active.iter().all(|c| self.powers.seen.keys().any(|k| k.0 == *c)) { "looking…".into() } else { format!("not found ({finds})") }
                 };
-                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), &words, 12.0, if found { SUCCESS() } else { TEXT_PLACEHOLDER() }, (r.width() - u(250.0) - u(if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab") { 330.0 } else { 230.0 })).max(10.0));
-                if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab") {
+                pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), &words, 12.0, if found { SUCCESS() } else { TEXT_PLACEHOLDER() }, (r.width() - u(250.0) - u(if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab" | "rancher") { 330.0 } else { 230.0 })).max(10.0));
+                if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab" | "rancher") {
                     let open = match *id { "proxmox" => self.proxmox.setup, "netlab" => self.netlab.setup, _ => false };
                     let b = egui::Rect::from_min_size(egui::pos2(r.right() - u(304.0), r.center().y - u(13.0)), egui::vec2(u(88.0), u(26.0)));
                     let resp = ui.interact(b, ui.id().with(("power-set", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     ui.painter().rect(b, CornerRadius::same(6), if resp.hovered() { BG_HOVER() } else { Color32::TRANSPARENT }, Stroke::new(1.0, BORDER_DEFAULT()), egui::StrokeKind::Inside);
                     ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, if open { "Close" } else { "Settings" }, FontId::proportional(z(12.5)), PRIMARY_TEXT());
                     if resp.clicked() {
-                        if *id == "netlab" {
+                        if *id == "rancher" {
+                            self.settings_section = "Rancher";
+                        } else if *id == "netlab" {
                             self.settings_section = "Helpers";
                         } else if *id == "proxmox" {
                             self.proxmox.setup = !open;
@@ -619,6 +622,7 @@ impl KubedogApp {
         if let Some((id, c)) = change {
             let ids: Vec<String> = if id.is_empty() { list.iter().filter(|l| l.0 != "monitoring").map(|l| l.0.to_string()).collect() } else { vec![id] };
             for id in ids {
+                if id == "rancher" && c == Choice::Off { self.rancher.clear(); }
                 match c {
                     Choice::Auto => self.switches_mut().remove(&id),
                     Choice::On => self.switches_mut().insert(id, "on".into()),

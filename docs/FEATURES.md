@@ -1130,7 +1130,7 @@ Component pages match known container image names. Renamed images can be missed 
 | Platform tools | Backstage, OpenCost and Kubecost |
 | Registry & delivery | Harbor, Spegel, vCluster and Goldilocks |
 | Service runtimes | Linkerd, Dapr, NATS and SPIRE |
-| Rancher | Server and agent pods visible in the selected clusters |
+| Rancher | Visible server or agent pods, or a server saved in Settings → Rancher |
 
 Component diagnostics use the named container's status, including image pulls, startup failures, crash loops and memory terminations. Additional clues include GPU limits, PVC mounts, component roles and configured readiness probes. For unready pods, Kubedog shows the most recent recognised warning in the past 30 minutes by pod UID. It does not show the raw event message in the diagnostics column.
 
@@ -1152,10 +1152,18 @@ When status fields are available, the diagnostics column distinguishes outdated 
 ### What the additional checks mean
 
 - **Vault and data stores** group active labels by StatefulSet UID. A partial set of labels leaves the leader count uncertain. Mounted claims show binding, resizing and provisioned capacity. Recent pod events distinguish missing Secrets or ConfigMaps, attachment failures, access denials and timeouts. Event text and Secret names stay out of these summaries.
-- **Rancher** separates Ready, Connected and Provisioned conditions and their transition ages. Provisioning resources refer to management clusters by explicit ID. Switching requires a unique existing context with the same HTTPS proxy prefix and exact downstream ID. No kubeconfig or token is downloaded. Fleet bundles and individual deployments report rollout counts and revision mismatches independently.
+- **Rancher** separates Ready, Connected and Provisioned conditions and their transition ages. Provisioning resources refer to management clusters by explicit ID. Switching requires a unique existing context with the same HTTPS proxy prefix and exact downstream ID. Switching uses the existing kubeconfig. Fleet bundles and individual deployments report rollout counts and revision mismatches independently.
 - **Serving** checks KServe pod labels, inference pool selectors and endpoint picker Services. Ray Serve reports the active RayCluster when identified. LeaderWorkerSet uses group labels to compare visible membership with requested group size. Kueue reports workload quota, admission and eviction. KAI placement and Karpenter provisioning are distinct from model readiness.
 - **Storage and delivery** link source claims from snapshots and match StorageClasses by CSI provisioner for LINSTOR and Trident. KubeVirt instances and rollout ReplicaSets must match controller UID and namespace. Ceph RGW counts use Rook gateway labels. These counts do not measure backend health. Knative shows reported traffic shares.
 - **Routing, policy and recovery** show Gateway programming, HTTPRoute acceptance and reference resolution, policy and Trivy summary counts, and Velero restore results separately from backups. Missing controller reports do not establish success. Only installed related kinds are requested when visiting a page.
+
+### Connecting directly to Rancher
+
+Open a cluster, then choose **Settings → Rancher**. Enter the server root, for example `https://rancher.example.com`, without the dashboard path. Saving it makes Rancher visible in Auto even if your account cannot list the server or agent pods. Off disables the connection.
+
+Choose **Local account** for a Rancher username and password or **API token** for a bearer token. For SSO, use a token issued by Rancher. Connect signs in to the local provider when needed, then reads the clusters visible to that account from the Rancher v3 API. The Rancher page lists their names, IDs, state, Ready and Connected conditions. Refresh reads the list again. This list can include clusters outside the current Kubernetes context. It does not import kubeconfigs or change access to Kubernetes resources.
+
+Only the address is saved locally, per context. The app checks HTTPS with the system trust store and refuses redirects. Disconnect drops the in-memory session. Forget server also removes the address. These actions do not revoke tokens on the server.
 
 ### Helpers, timings and sign-in
 

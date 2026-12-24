@@ -443,6 +443,7 @@ impl KubedogApp {
         let mut rows = vec![];
         self.bad_switch(ui);
         if op.id == "rancher" {
+            self.rancher_panel(ui, false);
             self.rancher_links(ui);
         }
         let extra = if matches!(

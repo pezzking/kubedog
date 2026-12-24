@@ -88,6 +88,7 @@ mod report;
 mod channels;
 mod chanform;
 mod proxmox;
+mod rancher;
 mod nettest;
 mod netlab;
 mod network;
@@ -750,6 +751,7 @@ pub struct KubedogApp {
     powers: powers::Powers,
     ai: ai::AiState,
     companion: companion::Companion,
+    rancher: HashMap<String, rancher::Connection>,
     proxmox: proxmox::Proxmox,
     netlab: netlab::NetLab,
     picks: picks::Picks,
@@ -946,6 +948,7 @@ impl KubedogApp {
             powers: Default::default(),
             ai: Default::default(),
             companion: Default::default(),
+            rancher: HashMap::new(),
             proxmox: Default::default(),
             netlab: Default::default(),
             picks: Default::default(),
@@ -2490,6 +2493,7 @@ impl KubedogApp {
 
     /// Show the sample cluster (asked for on the start page when kubectl is missing).
     pub(crate) fn enter_demo(&mut self) {
+        self.rancher.clear();
         self.demo = true;
         self.load_demo();
     }
@@ -3315,6 +3319,7 @@ pub(crate) struct Prefs {
     grafana: HashMap<String, grafana::Conf>,
     /// Certificate authorities (PEM) kept once for all of Kubedog; a server uses them when its settings say so.
     authorities: String,
+    rancher: HashMap<String, String>,
     proxmox: Vec<proxmox::Conf>,
     /// An Aqua console per cluster (never its password).
     aqua: HashMap<String, aqua::Conf>,
@@ -3462,6 +3467,7 @@ impl Default for Prefs {
             logins: vec![],
             grafana: HashMap::new(),
             authorities: String::new(),
+            rancher: HashMap::new(),
             proxmox: vec![],
             aqua: HashMap::new(),
             netlab: nethelp::Prefs::default(),
@@ -3611,6 +3617,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         theme: crate::theme::read_look(v["theme"].as_str(), v["accent"].as_str()).0,
         logins: strs("logins"),
         netlab: nethelp::Prefs::from_json(&v["netlab"]),
+        rancher: v["rancher"].as_object().into_iter().flatten().filter_map(|(k,v)| Some((k.clone(),rancher::server(v.as_str()?).ok()?))).collect(),
         proxmox: v["proxmox"].as_array().map(|l| l.iter().map(proxmox::Conf::from_json).collect()).unwrap_or_default(),
         grafana: v["grafana"].as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), grafana::Conf::from_json(c))).collect()).unwrap_or_default(),
         aqua: v["aqua"].as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), aqua::Conf::from_json(c))).collect()).unwrap_or_default(),
@@ -3717,6 +3724,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "ctx_alias": p.ctx_alias,
         "powers": p.powers,
         "netlab": p.netlab.json(),
+        "rancher": p.rancher,
         "proxmox": p.proxmox.iter().filter(|c| **c != Default::default()).map(|c| c.json()).collect::<Vec<_>>(),
         "ai": p.ai.json(),
         "ctx_color": p.ctx_color,
@@ -4615,6 +4623,7 @@ impl KubedogApp {
     }
 
     fn disconnect(&mut self) {
+        self.rancher.clear();
         self.leave_layout();
         self.close_detail();
         // Logs of pods side by side are for the clusters that were open. (Shells end only when asked.)
