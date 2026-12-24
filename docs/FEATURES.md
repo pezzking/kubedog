@@ -1161,7 +1161,7 @@ When status fields are available, the diagnostics column distinguishes outdated 
 
 **Settings → Helpers** has a master switch and a choice per cluster. Existing enabled clusters retain their selection.
 Local helper permissions and image choices stay out of settings transfers. OpenShift keeps its own tools image by default.
-Other clusters keep the existing netshoot default. For a custom mirror without a tag, Kubedog uses the app version.
+Other clusters use `ghcr.io/pezzking/kubedog-helper` tagged with the app version. A cluster-specific image overrides the image set for all clusters. For a custom mirror without a tag, Kubedog uses the app version.
 Use a fixed tag or digest when the mirror uses a different scheme. The DNS test creates a short-lived pod without a
 service account token, asks for the addresses of kubernetes.default and requests deletion even on failure. Cleanup
 lists recognised helper pods from the current pod inventory and requires confirmation for each cluster.

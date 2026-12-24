@@ -946,7 +946,7 @@ pub(super) mod tests {
                 h if h.starts_with("node:") => Some(Make::NodeNet(h[5..].into())),
                 _ => None,
             };
-            t.helper = Some(Helper { image: std::env::var("KUBEDOG_IMAGE").unwrap_or("nicolaka/netshoot:v0.13".into()), openshift: false, make, user: None, ns: w[0].into() });
+            t.helper = Some(Helper { image: std::env::var("KUBEDOG_IMAGE").unwrap_or_else(|_| nethelp::DEFAULT_IMAGE.into()), openshift: false, make, user: None, ns: w[0].into() });
         }
         match t.run(&k) {
             Ok(o) => println!("{:?}", read(&o, &t)),

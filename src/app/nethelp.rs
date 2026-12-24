@@ -12,8 +12,7 @@ use super::*;
 
 /// The label every helper has, and nothing else.
 const LABEL: (&str, &str) = ("kubedog-helper", "netlab");
-/// Used where nothing else is filled in and the cluster has no tools image: a fixed one that was tried.
-const IMAGE: (&str, &str) = ("nicolaka/netshoot", "v0.13");
+pub(super) const DEFAULT_IMAGE: &str = concat!("ghcr.io/pezzking/kubedog-helper:", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Prefs {
@@ -53,7 +52,7 @@ pub(super) fn check_image(image: &str) -> Result<(), String> {
         && !image.contains("..")
         // After the last slash there's no colon: the tag has a field of its own.
         && !image.rsplit('/').next().unwrap_or("").contains(':');
-    if ok { Ok(()) } else { Err("Write an image without its tag, like registry.example.com/tools/netshoot".into()) }
+    if ok { Ok(()) } else { Err("Write an image without its tag, like registry.example.com/tools/kubedog-helper".into()) }
 }
 
 /// A tag, or a digest.
@@ -294,7 +293,7 @@ impl KubedogApp {
     pub(super) fn helper_image(&self, ctx: &str) -> Result<String, String> {
         for k in [ctx, ""] {
             if let Some((i, t)) = self.prefs.netlab.images.get(k).filter(|x| !x.0.is_empty()) {
-                return full(i, if !t.is_empty() { t } else if i == IMAGE.0 { IMAGE.1 } else { env!("CARGO_PKG_VERSION") }).map_err(|e| format!("The image in Settings: {e}"));
+                return full(i, if !t.is_empty() { t } else if i == "nicolaka/netshoot" { "v0.13" } else { env!("CARGO_PKG_VERSION") }).map_err(|e| format!("The image in Settings: {e}"));
             }
         }
         if self.is_openshift(ctx) {
@@ -304,7 +303,7 @@ impl KubedogApp {
                 None => Err("Still looking for the cluster's own tools image.".into()),
             };
         }
-        full(IMAGE.0, IMAGE.1)
+        Ok(DEFAULT_IMAGE.into())
     }
 
     /// Why a helper can't be used here, or the image it would run.
@@ -407,7 +406,8 @@ impl KubedogApp {
         ui.add_space(8.0);
         let mut errors: Vec<String> = vec![];
         card(ui, |ui| {
-            panel(ui, "Image", "empty: the cluster's own tools on OpenShift, elsewhere nicolaka/netshoot");
+            panel(ui, "Image", "Leave blank to use the default");
+            said(ui, &format!("Kubernetes uses {DEFAULT_IMAGE}. OpenShift uses its own tools image."), TEXT_MUTED());
             let rows: Vec<(String, String)> = std::iter::once((String::new(), "All clusters".to_string())).chain(names.iter().filter(|c| self.prefs.netlab.on.contains(c)).map(|c| (c.clone(), ctx_label(c)))).collect();
             for (key, label) in rows {
                 ui.horizontal(|ui| {
@@ -534,6 +534,7 @@ pub(super) mod tests {
     }
     #[test]
     fn images() {
+        assert_eq!(check_full(DEFAULT_IMAGE).unwrap(), full("ghcr.io/pezzking/kubedog-helper", env!("CARGO_PKG_VERSION")).unwrap());
         assert_eq!(full("nicolaka/netshoot", "v0.13").unwrap(), "nicolaka/netshoot:v0.13");
         let d = format!("sha256:{}", "a".repeat(64));
         assert_eq!(full("registry.example.com:5000/tools/net", &d).unwrap(), format!("registry.example.com:5000/tools/net@{d}"));

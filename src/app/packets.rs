@@ -1616,7 +1616,7 @@ pub(super) mod tests {
         let k = nethelp::tests::kind();
         let w = std::env::var("KUBEDOG_GRAB").unwrap();
         let w: Vec<&str> = w.splitn(3, ' ').collect();
-        let g = Grab { beside: std::env::var("KUBEDOG_CAPTURE_POD").ok().map(|name|Selected{ctx:"kind-kubedog-netlab".into(),kind:Kind::Pods,ns:"default".into(),name}), ctx: "kind-kubedog-netlab".into(), node: w[0].into(), uid: w[1].trim_matches('-').into(), label: "x".into(), filter: w[2].into(), secs: 12, count: 2000, contents: false, image: std::env::var("KUBEDOG_IMAGE").unwrap_or("nicolaka/netshoot:v0.13".into()), ns: "default".into(), control: true };
+        let g = Grab { beside: std::env::var("KUBEDOG_CAPTURE_POD").ok().map(|name|Selected{ctx:"kind-kubedog-netlab".into(),kind:Kind::Pods,ns:"default".into(),name}), ctx: "kind-kubedog-netlab".into(), node: w[0].into(), uid: w[1].trim_matches('-').into(), label: "x".into(), filter: w[2].into(), secs: 12, count: 2000, contents: false, image: std::env::var("KUBEDOG_IMAGE").unwrap_or_else(|_| nethelp::DEFAULT_IMAGE.into()), ns: "default".into(), control: true };
         match grab(&k, &g) {
             Ok((o, b)) => {
                 println!("{} packets, {} other, {:?}", o.cap.packets.len(), o.cap.other, o.cap.notes);
