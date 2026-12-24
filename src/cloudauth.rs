@@ -112,7 +112,17 @@ pub struct Req {
 pub type Ask<'a> = &'a dyn Fn(&Req) -> Result<(u16, String), String>;
 
 /// A region as AWS writes them (`eu-west-1`, `us-gov-west-1`): only that goes into a host name.
+pub fn china_region(r: &str) -> bool {
+    matches!(r, "cn-north-1" | "cn-northwest-1")
+}
+
+fn aws_host(service: &str, region: &str) -> String {
+    let suffix = if china_region(region) { "amazonaws.com.cn" } else { "amazonaws.com" };
+    format!("{service}.{region}.{suffix}")
+}
+
 pub fn region_ok(r: &str) -> bool {
+    if china_region(r) { return true; }
     let parts: Vec<&str> = r.split('-').collect();
     (3..=4).contains(&parts.len()) && r.len() <= 20 && parts[..parts.len() - 1].iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase())) && parts.last().is_some_and(|p| p.len() == 1 && p.bytes().all(|b| b.is_ascii_digit())) && !r.starts_with("cn-")
 }
@@ -137,8 +147,14 @@ pub fn host_ok(host: &str) -> bool {
     if matches!(host, "oauth2.googleapis.com" | "container.googleapis.com" | "cloudresourcemanager.googleapis.com") {
         return true;
     }
+    if let Some(region) = host.strip_prefix("portal.sso.").and_then(|h|h.strip_suffix(".api.amazonwebservices.com.cn")) {
+        return china_region(region);
+    }
+    if let Some(rest) = host.strip_suffix(".amazonaws.com.cn") {
+        return ["sts.", "eks.", "oidc."].iter().any(|pre| rest.strip_prefix(pre).is_some_and(china_region));
+    }
     let Some(rest) = host.strip_suffix(".amazonaws.com") else { return false };
-    ["sts.", "eks.", "oidc.", "portal.sso."].iter().any(|pre| rest.strip_prefix(pre).is_some_and(region_ok))
+    ["sts.", "eks.", "oidc.", "portal.sso."].iter().any(|pre| rest.strip_prefix(pre).is_some_and(|r| region_ok(r) && !china_region(r)))
 }
 
 fn host_of(url: &str) -> Option<&str> {
@@ -284,7 +300,7 @@ pub fn eks_token(keys: &Keys, region: &str, cluster: &str, t: i64) -> Result<Str
     if !region_ok(region) || !name_ok(cluster) {
         return Err("The region or the cluster's name isn't one AWS would give.".into());
     }
-    let host = format!("sts.{region}.amazonaws.com");
+    let host = aws_host("sts", region);
     let url = presigned(keys, t, region, "sts", &host, "/", &[("Action", "GetCallerIdentity"), ("Version", "2011-06-15")], &[("x-k8s-aws-id", cluster)], 60, &sha256(b""));
     Ok(format!("k8s-aws-v1.{}", b64_url(url.as_bytes())))
 }
@@ -310,6 +326,7 @@ pub enum How {
     Keys(Keys),
     /// "Act as this role", with the keys of another profile.
     Role { arn: String, source: String },
+    WebIdentity { arn: String, file: String },
     /// AWS's sign-in in the browser.
     Sso { start_url: String, sso_region: String, account: String, role: String },
     /// Something Kubedog doesn't do; why, in words.
@@ -360,9 +377,11 @@ pub fn profiles(config: &str, credentials: &str) -> Vec<Profile> {
             let how = if let (Some(id), Some(secret)) = (get("aws_access_key_id"), get("aws_secret_access_key")) {
                 How::Keys(Keys { id, secret, token: get("aws_session_token"), until: None })
             } else if let Some(arn) = get("role_arn") {
-                match get("source_profile") {
-                    Some(source) => How::Role { arn, source },
-                    None => How::No("it takes a role with a login Kubedog doesn't read (credential_source or a web identity)".into()),
+                match (get("source_profile"),get("web_identity_token_file")) {
+                    (None,Some(file))=>How::WebIdentity{arn,file},
+                    (Some(_),Some(_))=>How::No("choose either source_profile or web_identity_token_file".into()),
+                    (Some(source),None) => How::Role { arn, source },
+                    (None,None) => How::No("this role has no supported source profile or web identity file".into()),
                 }
             } else if let (Some(account), Some(role)) = (get("sso_account_id"), get("sso_role_name")) {
                 let session = get("sso_session").and_then(|s| sessions.iter().find(|x| x.0 == format!("sso-session {s}")));
@@ -420,8 +439,12 @@ pub fn assume_role(ask: Ask, keys: &Keys, region: &str, arn: &str, t: i64) -> Re
         return Err("The role's name (role_arn) isn't one AWS would give.".into());
     }
     let body = format!("Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName=kubedog", enc(arn));
-    let req = signed(keys, t, region, "sts", &format!("sts.{region}.amazonaws.com"), "/", &[], Some(("application/x-www-form-urlencoded; charset=utf-8", &body)));
+    let req = signed(keys, t, region, "sts", &aws_host("sts", region), "/", &[], Some(("application/x-www-form-urlencoded; charset=utf-8", &body)));
     let (status, text) = ask(&req)?;
+    role_answer(status,&text)
+}
+
+fn role_answer(status:u16,text:&str)->Result<Keys,String>{
     if status != 200 {
         return Err(refused("Taking the role", status));
     }
@@ -429,6 +452,31 @@ pub fn assume_role(ask: Ask, keys: &Keys, region: &str, arn: &str, t: i64) -> Re
         (Some(id), Some(secret), Some(token)) => Ok(Keys { id: id.into(), secret: secret.into(), token: Some(token.into()), until: between(&text, "Expiration").and_then(read_time) }),
         _ => Err("Taking the role: AWS's answer holds no keys.".into()),
     }
+}
+
+// A profile must never turn an arbitrary local file into a request body.
+fn web_role(ask:Ask,home:&std::path::Path,region:&str,arn:&str,file:&str)->Result<Keys,String>{
+    use std::io::Read;
+    let partition=if china_region(region){"aws-cn"}else if region.starts_with("us-gov-"){"aws-us-gov"}else{"aws"};
+    let prefix=format!("arn:{partition}:iam::");
+    if !region_ok(region) || arn.len()>2048 || !arn.strip_prefix(&prefix).and_then(|v|v.split_once(":role/")).is_some_and(|(account,role)|account.len()==12 && account.bytes().all(|b|b.is_ascii_digit()) && !role.is_empty() && role.bytes().all(|b|b.is_ascii_alphanumeric() || b"+=,.@_-/".contains(&b))){
+        return Err("Check the web identity role and region.".into())
+    }
+    let dir=home.join(".aws").join("web-identity");
+    let path=if let Some(rest)=file.strip_prefix("~/"){home.join(rest)}else{std::path::PathBuf::from(file)};
+    let invalid="Use a regular token file directly under ~/.aws/web-identity/.";
+    if path.parent()!=Some(dir.as_path()) || !path.symlink_metadata().is_ok_and(|m|m.is_file()) || !dir.symlink_metadata().is_ok_and(|m|m.is_dir()){
+        return Err(invalid.into())
+    }
+    let mut raw=String::new();
+    std::fs::File::open(path).and_then(|f|f.take(20002).read_to_string(&mut raw)).map_err(|_|invalid.to_string())?;
+    let token=raw.trim();
+    if raw.len()>=20002 || token.len()>20000 || token.split('.').count()!=3 || !token.split('.').all(|part|!part.is_empty() && part.bytes().all(|b|b.is_ascii_alphanumeric() || b"-_".contains(&b))){
+        return Err("Expected an OIDC token in the web identity file.".into())
+    }
+    let req=Req{url:format!("https://{}/",aws_host("sts",region)),headers:vec![("content-type".into(),"application/x-www-form-urlencoded".into())],body:Some(format!("Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleSessionName=kubedog&RoleArn={}&WebIdentityToken={}",enc(arn),enc(token)))};
+    let (status,response)=ask(&req).map_err(|_|"Could not reach AWS for web identity sign-in.")?;
+    role_answer(status,&response)
 }
 
 // ---------------------------------------------------------------- AWS: sign-in in the browser (IAM Identity Center)
@@ -459,6 +507,7 @@ impl Sso {
 /// The start of a browser sign-in: what the person types on AWS's page, and what Kubedog asks with meanwhile.
 #[derive(Clone, PartialEq, Default)]
 pub struct Device {
+    pub login_id:String,
     pub client_id: String,
     pub client_secret: String,
     pub device_code: String,
@@ -471,8 +520,11 @@ pub struct Device {
 
 /// A start address of AWS's sign-in: `https://<name>.awsapps.com/start` and the like. It's only sent to AWS, but
 /// a typed one is still checked for its shape.
+fn china_portal(host:&str)->bool {
+    host.ends_with(".awsapps.cn") || host.ends_with(".amazonaws.cn") || host.ends_with(".amazonaws.com.cn")
+}
 pub fn start_url_ok(u: &str) -> bool {
-    host_of(u).is_some_and(|h| h.ends_with(".awsapps.com") || h.ends_with(".app.aws") || h.ends_with(".aws.amazon.com") || h.ends_with(".amazonaws.com")) && u.len() <= 300 && u.bytes().all(|b| b.is_ascii_graphic())
+    host_of(u).is_some_and(|h| h.bytes().all(|c|c.is_ascii_alphanumeric() || matches!(c,b'.'|b'-')) && (china_portal(h) || h.ends_with(".awsapps.com") || h.ends_with(".app.aws") || h.ends_with(".aws.amazon.com") || h.ends_with(".amazonaws.com"))) && u.len() <= 300 && u.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// A start address as it's kept and compared: however it was typed (a `/` or `#/` at the end, capitals in the
@@ -495,22 +547,24 @@ fn post_json(ask: Ask, url: String, body: Value) -> Result<(u16, Value), String>
 
 /// Begins a browser sign-in: registers Kubedog as a program with AWS (no secret of the person) and asks for a code.
 pub fn sso_begin(ask: Ask, sso_region: &str, start_url: &str, t: i64) -> Result<Device, String> {
-    if !region_ok(sso_region) || !start_url_ok(start_url) {
+    if !region_ok(sso_region) || !start_url_ok(start_url) || china_region(sso_region) != host_of(start_url).is_some_and(china_portal) {
         return Err("The sign-in's address or region isn't one AWS would give.".into());
     }
-    let base = format!("https://oidc.{sso_region}.amazonaws.com");
+    let base = format!("https://{}",aws_host("oidc",sso_region));
     let (status, v) = post_json(ask, format!("{base}/client/register"), json!({ "clientName": "kubedog", "clientType": "public", "scopes": ["sso:account:access"] }))?;
     let (Some(client_id), Some(client_secret)) = (v["clientId"].as_str(), v["clientSecret"].as_str()) else { return Err(refused("Starting the sign-in", status)) };
     let (status, d) = post_json(ask, format!("{base}/device_authorization"), json!({ "clientId": client_id, "clientSecret": client_secret, "startUrl": start_url }))?;
     let (Some(device_code), Some(user_code)) = (d["deviceCode"].as_str(), d["userCode"].as_str()) else { return Err(refused("Starting the sign-in", status)) };
     // Only AWS's own page is opened in the browser.
-    let page = d["verificationUriComplete"].as_str().or(d["verificationUri"].as_str()).filter(|p| host_of(p).is_some_and(|h| h.ends_with(".amazonaws.com") || h.ends_with(".awsapps.com") || h.ends_with(".aws.amazon.com") || h.ends_with(".aws"))).ok_or("Starting the sign-in: AWS named no page of its own to sign in on.")?;
-    Ok(Device { client_id: client_id.into(), client_secret: client_secret.into(), device_code: device_code.into(), user_code: user_code.into(), page: page.into(), interval: d["interval"].as_u64().unwrap_or(5).clamp(1, 30), until: t + d["expiresIn"].as_i64().unwrap_or(600) })
+    let page = d["verificationUriComplete"].as_str().or(d["verificationUri"].as_str()).filter(|p| host_of(p).is_some_and(|h| h.bytes().all(|c|c.is_ascii_alphanumeric() || matches!(c,b'.'|b'-')) &&
+        if china_region(sso_region) {china_portal(h)} else {h.ends_with(".amazonaws.com") || h.ends_with(".awsapps.com") || h.ends_with(".aws.amazon.com") || h.ends_with(".aws")})).ok_or("Starting the sign-in: AWS named no page of its own to sign in on.")?;
+    Ok(Device { login_id:sso_login_id(start_url,sso_region), client_id: client_id.into(), client_secret: client_secret.into(), device_code: device_code.into(), user_code: user_code.into(), page: page.into(), interval: d["interval"].as_u64().unwrap_or(5).clamp(1, 30), until: t + d["expiresIn"].as_i64().unwrap_or(600) })
 }
 
 /// Asks whether the person has signed in. Ok(None): not yet.
 pub fn sso_poll(ask: Ask, sso_region: &str, start_url: &str, d: &Device, t: i64) -> Result<Option<Sso>, String> {
-    let (status, v) = post_json(ask, format!("https://oidc.{sso_region}.amazonaws.com/token"), json!({ "clientId": d.client_id, "clientSecret": d.client_secret, "grantType": "urn:ietf:params:oauth:grant-type:device_code", "deviceCode": d.device_code }))?;
+    if d.login_id!=sso_login_id(start_url,sso_region) || !region_ok(sso_region) || !start_url_ok(start_url) || china_region(sso_region) != host_of(start_url).is_some_and(china_portal) {return Err("Check the AWS sign-in region and address.".into())}
+    let (status, v) = post_json(ask, format!("https://{}/token",aws_host("oidc",sso_region)), json!({ "clientId": d.client_id, "clientSecret": d.client_secret, "grantType": "urn:ietf:params:oauth:grant-type:device_code", "deviceCode": d.device_code }))?;
     match (v["accessToken"].as_str(), v["error"].as_str()) {
         (Some(access), _) => Ok(Some(Sso { sso_region: sso_region.into(), start_url: start_url.into(), client_id: d.client_id.clone(), client_secret: d.client_secret.clone(), access: access.into(), access_until: t + v["expiresIn"].as_i64().unwrap_or(3600), refresh: v["refreshToken"].as_str().map(String::from) })),
         (None, Some("authorization_pending" | "slow_down")) => Ok(None),
@@ -531,36 +585,55 @@ pub fn sso_fresh(ask: Ask, s: &Sso, t: i64) -> Result<Sso, String> {
     let ended = format!("The sign-in with AWS has ended. {SIGN_IN_AGAIN}.");
     let ended = ended.as_str();
     let Some(refresh) = &s.refresh else { return Err(ended.into()) };
-    if !region_ok(&s.sso_region) {
+    if !region_ok(&s.sso_region) || china_region(&s.sso_region) != host_of(&s.start_url).is_some_and(china_portal) {
         return Err(ended.into());
     }
-    let (_, v) = post_json(ask, format!("https://oidc.{}.amazonaws.com/token", s.sso_region), json!({ "clientId": s.client_id, "clientSecret": s.client_secret, "grantType": "refresh_token", "refreshToken": refresh }))?;
+    let (_, v) = post_json(ask, format!("https://{}/token", aws_host("oidc",&s.sso_region)), json!({ "clientId": s.client_id, "clientSecret": s.client_secret, "grantType": "refresh_token", "refreshToken": refresh }))?;
     let access = v["accessToken"].as_str().ok_or(ended)?;
     Ok(Sso { access: access.into(), access_until: t + v["expiresIn"].as_i64().unwrap_or(3600), refresh: v["refreshToken"].as_str().map(String::from).or(s.refresh.clone()), ..s.clone() })
 }
 
 fn sso_get(ask: Ask, s: &Sso, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-    if !region_ok(&s.sso_region) {
+    if !region_ok(&s.sso_region) || china_region(&s.sso_region) != host_of(&s.start_url).is_some_and(china_portal) {
         return Err("The sign-in's region isn't one AWS would give.".into());
     }
     let q: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
-    let (status, text) = ask(&Req { url: format!("https://portal.sso.{}.amazonaws.com{path}?{}", s.sso_region, q.join("&")), headers: vec![("x-amz-sso_bearer_token".into(), s.access.clone())], body: None })?;
+    let host = if china_region(&s.sso_region) {format!("portal.sso.{}.api.amazonwebservices.com.cn",s.sso_region)} else {aws_host("portal.sso",&s.sso_region)};
+    let (status, text) = ask(&Req { url: format!("https://{host}{path}?{}", q.join("&")), headers: vec![("x-amz-sso_bearer_token".into(), s.access.clone())], body: None })?;
     if status != 200 {
         return Err(refused("Asking AWS's sign-in", status));
     }
     serde_json::from_str(&text).map_err(|_| "AWS's answer couldn't be read.".to_string())
 }
 
+fn sso_list(ask:Ask,s:&Sso,path:&str,field:&str,account:Option<&str>)->Result<Vec<Value>,String>{
+    let mut list=Vec::new();
+    let mut tokens=std::collections::HashSet::new();
+    let mut next=String::new();
+    for _ in 0..100 {
+        let mut query=vec![];
+        if let Some(account)=account {query.push(("account_id",account))}
+        query.push(("max_result","100"));
+        if !next.is_empty(){query.push(("next_token",&next))}
+        let mut page=sso_get(ask,s,path,&query)?;
+        list.append(page[field].as_array_mut().ok_or("AWS returned an incomplete list.")?);
+        let Some(token)=page["nextToken"].as_str().filter(|t|!t.is_empty()) else {return Ok(list)};
+        if !tokens.insert(token.to_owned()){break}
+        next=token.to_owned();
+    }
+    Err("AWS did not finish listing the sign-in options. Try again.".into())
+}
+
 /// The accounts a sign-in may use: (number, name).
 pub fn sso_accounts(ask: Ask, s: &Sso) -> Result<Vec<(String, String)>, String> {
-    let v = sso_get(ask, s, "/assignment/accounts", &[("max_result", "100")])?;
-    Ok(v["accountList"].as_array().into_iter().flatten().filter_map(|a| Some((a["accountId"].as_str()?.to_string(), a["accountName"].as_str().unwrap_or("").to_string()))).collect())
+    let v = sso_list(ask,s,"/assignment/accounts","accountList",None)?;
+    Ok(v.iter().filter_map(|a| Some((a["accountId"].as_str()?.to_string(), a["accountName"].as_str().unwrap_or("").to_string()))).collect())
 }
 
 /// The roles a sign-in may take in an account.
 pub fn sso_roles(ask: Ask, s: &Sso, account: &str) -> Result<Vec<String>, String> {
-    let v = sso_get(ask, s, "/assignment/roles", &[("account_id", account), ("max_result", "100")])?;
-    Ok(v["roleList"].as_array().into_iter().flatten().filter_map(|a| a["roleName"].as_str().map(String::from)).collect())
+    let v = sso_list(ask,s,"/assignment/roles","roleList",Some(account))?;
+    Ok(v.iter().filter_map(|a| a["roleName"].as_str().map(String::from)).collect())
 }
 
 /// Keys for one account and role, from a sign-in. They last about an hour.
@@ -620,7 +693,7 @@ pub fn eks_list(ask: Ask, keys: &Keys, region: &str, t: i64) -> Result<Vec<Strin
     if !region_ok(region) {
         return Err("The region isn't one AWS would give.".into());
     }
-    let host = format!("eks.{region}.amazonaws.com");
+    let host = aws_host("eks", region);
     let (mut out, mut next) = (vec![], None::<String>);
     for _ in 0..20 {
         let mut q = vec![("maxResults", "100")];
@@ -638,6 +711,7 @@ pub fn eks_list(ask: Ask, keys: &Keys, region: &str, t: i64) -> Result<Vec<Strin
             break;
         }
     }
+    if next.is_some(){return Err("AWS returned too many EKS pages to show a complete list.".into())}
     out.sort();
     Ok(out)
 }
@@ -647,7 +721,7 @@ pub fn eks_describe(ask: Ask, keys: &Keys, region: &str, name: &str, t: i64) -> 
     if !region_ok(region) || !name_ok(name) {
         return Err("The region or the cluster's name isn't one AWS would give.".into());
     }
-    let (status, text) = ask(&signed(keys, t, region, "eks", &format!("eks.{region}.amazonaws.com"), &format!("/clusters/{name}"), &[], None))?;
+    let (status, text) = ask(&signed(keys, t, region, "eks", &aws_host("eks", region), &format!("/clusters/{name}"), &[], None))?;
     if status != 200 {
         return Err(refused(&format!("Reading cluster {name}"), status));
     }
@@ -739,10 +813,22 @@ fn google_get(ask: Ask, token: &str, url: String, what: &str) -> Result<Value, S
 
 /// The projects a login can see: (id, name).
 pub fn google_projects(ask: Ask, token: &str) -> Result<Vec<(String, String)>, String> {
-    let v = google_get(ask, token, "https://cloudresourcemanager.googleapis.com/v1/projects?pageSize=500".into(), "Listing the projects")?;
-    let mut out: Vec<(String, String)> = v["projects"].as_array().into_iter().flatten().filter(|p| p["lifecycleState"].as_str().unwrap_or("ACTIVE") == "ACTIVE").filter_map(|p| Some((p["projectId"].as_str().filter(|x| project_ok(x))?.to_string(), p["name"].as_str().unwrap_or("").to_string()))).collect();
-    out.sort();
-    Ok(out)
+    let base="https://cloudresourcemanager.googleapis.com/v1/projects?pageSize=500";
+    let mut url=base.to_string();
+    let mut out=vec![];
+    let mut tokens=std::collections::HashSet::new();
+    for _ in 0..100 {
+        let v=google_get(ask,token,url,"Listing the projects")?;
+        out.extend(v["projects"].as_array().into_iter().flatten().filter(|p|p["lifecycleState"].as_str().unwrap_or("ACTIVE")=="ACTIVE").filter_map(|p|Some((p["projectId"].as_str().filter(|x|project_ok(x))?.to_owned(),p["name"].as_str().unwrap_or("").to_owned()))));
+        let Some(next)=v["nextPageToken"].as_str().filter(|s|!s.is_empty()) else {
+            out.sort();
+            out.dedup();
+            return Ok(out)
+        };
+        if !tokens.insert(next.to_owned()){break}
+        url=format!("{base}&pageToken={}",enc(next));
+    }
+    Err("Google did not finish listing the projects. Try again.".into())
 }
 
 /// The GKE clusters of a project, in every location.
@@ -997,6 +1083,7 @@ pub fn profile_keys(w: &World, name: &str, region: &str, depth: u8) -> Result<Ke
     let p = all.iter().find(|p| p.name == name).ok_or_else(|| format!("The AWS profile {name} isn't on this computer any more."))?;
     match &p.how {
         How::Keys(k) => Ok(k.clone()),
+        How::WebIdentity{arn,file}=> web_role(w.ask,&w.home,region,arn,file),
         How::Role { arn, source } if depth < 3 => {
             let (arn, source) = (arn.clone(), source.clone());
             cached_keys(w, &format!("cloud-cache-role-{}", &sha256(format!("{name}|{arn}").as_bytes())[..24]), &|| assume_role(w.ask, &profile_keys(w, &source, region, depth + 1)?, if p.region.is_empty() { region } else { &p.region }, &arn, w.now))
@@ -1004,7 +1091,7 @@ pub fn profile_keys(w: &World, name: &str, region: &str, depth: u8) -> Result<Ke
         How::Role { .. } => Err(format!("The AWS profile {name} takes a role through too many other profiles.")),
         How::Sso { start_url, sso_region, account, role } => {
             let login = sso_login_id(start_url, sso_region);
-            sso_way_keys(w, &login, account, role)
+            sso_way_keys(w, &login, account, role, region)
         }
         How::No(why) => Err(format!("The AWS profile {name} can't be used: {why}.")),
         How::Empty => Err(format!("The AWS profile {name} is empty.")),
@@ -1016,12 +1103,13 @@ pub fn sso_login_id(start_url: &str, sso_region: &str) -> String {
     format!("sso-{}", &sha256(format!("{}|{}", start_url_norm(start_url), sso_region.trim().to_lowercase()).as_bytes())[..20])
 }
 
-pub fn sso_way_keys(w: &World, login: &str, account: &str, role: &str) -> Result<Keys, String> {
+pub fn sso_way_keys(w: &World, login: &str, account: &str, role: &str, region:&str) -> Result<Keys, String> {
     let name = login_name(login);
+    let text = (w.kept)(&name)?.ok_or_else(|| ended("there is no sign-in with AWS for this cluster. Sign in from Kubedog (Settings > Clusters)."))?;
+    let read = |text: &str| serde_json::from_str::<Value>(text).ok().as_ref().and_then(Sso::from_json);
+    let s = read(&text).ok_or_else(|| ended("the sign-in with AWS can't be read. Sign in again from Kubedog."))?;
+    if china_region(region)!=china_region(&s.sso_region) {return Err("Use a sign-in from the same AWS partition as the cluster.".into())}
     cached_keys(w, &format!("cloud-cache-sso-{}", &sha256(format!("{login}|{account}|{role}").as_bytes())[..24]), &|| {
-        let text = (w.kept)(&name)?.ok_or_else(|| ended("there is no sign-in with AWS for this cluster. Sign in from Kubedog (Settings > Clusters)."))?;
-        let read = |text: &str| serde_json::from_str::<Value>(text).ok().as_ref().and_then(Sso::from_json);
-        let s = read(&text).ok_or_else(|| ended("the sign-in with AWS can't be read. Sign in again from Kubedog."))?;
         let fresh = match sso_fresh(w.ask, &s, w.now) {
             Ok(f) => f,
             // Only a sign-in that has ended asks for a new one; a network that's away doesn't.
@@ -1072,7 +1160,7 @@ pub fn token(w: &World, way: &Way) -> Result<(String, i64), String> {
     match way {
         Way::AwsProfile { profile, region, cluster } => Ok((eks_token(&profile_keys(w, profile, region, 0)?, region, cluster, w.now)?, w.now + EKS_TOKEN_SECS)),
         Way::AwsKeys { login, region, cluster } => Ok((eks_token(&typed_keys(w, login)?, region, cluster, w.now)?, w.now + EKS_TOKEN_SECS)),
-        Way::AwsSso { login, account, role, region, cluster } => Ok((eks_token(&sso_way_keys(w, login, account, role)?, region, cluster, w.now)?, w.now + EKS_TOKEN_SECS)),
+        Way::AwsSso { login, account, role, region, cluster } => Ok((eks_token(&sso_way_keys(w, login, account, role, region)?, region, cluster, w.now)?, w.now + EKS_TOKEN_SECS)),
         Way::GoogleSaved | Way::GoogleKey { .. } => {
             let (cache, text) = match way {
                 Way::GoogleKey { login } => (format!("cloud-cache-google-{login}"), (w.kept)(&login_name(login))?.ok_or_else(no_login)?),
@@ -1213,6 +1301,50 @@ mod tests {
     }
 
     #[test]
+    fn more_google_projects() {
+        let ask=|r:&Req|Ok((200,if r.url.ends_with("&pageToken=a%2Bb"){json!({"projects":[{"projectId":"shop-second"}]})}else{json!({"projects":[{"projectId":"shop-first"}],"nextPageToken":"a+b"})}.to_string()));
+        assert_eq!(google_projects(&ask,"example").unwrap().len(),2);
+        assert!(google_projects(&|_|Ok((200,json!({"nextPageToken":"again"}).to_string())),"example").is_err());
+    }
+    #[test]
+    fn regional_login_and_multiple_pages(){
+        let region="cn-north-1";
+        let url="https://example.awsapps.cn/start";
+        let ask=|r:&Req|{
+            assert!(host_ok(host_of(&r.url).unwrap()));
+            if r.url.ends_with("/client/register"){return Ok((200,json!({"clientId":"i","clientSecret":"s"}).to_string()))}
+            if r.url.ends_with("/device_authorization"){return Ok((200,json!({"deviceCode":"d","userCode":"u","verificationUri":"https://start.home.awsapps.cn/"}).to_string()))}
+            if r.url.ends_with("/token"){return Ok((200,json!({"accessToken":"a"}).to_string()))}
+            assert!(r.url.starts_with("https://portal.sso.cn-north-1.api.amazonwebservices.com.cn/assignment/roles?account_id=123456789012&max_result=100"));
+            Ok((200,if r.url.ends_with("next_token=a%2Bb"){json!({"roleList":[{"roleName":"second"}]})}else{json!({"roleList":[{"roleName":"first"}],"nextToken":"a+b"})}.to_string()))
+        };
+        let d=sso_begin(&ask,region,url,0).unwrap();
+        assert!(sso_poll(&|_|panic!(),"cn-northwest-1",url,&d,1).is_err());
+        let s=sso_poll(&ask,region,url,&d,1).unwrap().unwrap();
+        assert_eq!(sso_roles(&ask,&s,"123456789012").unwrap(),["first","second"]);
+        assert!(sso_accounts(&|_| Ok((200,json!({"accountList":[],"nextToken":"repeat"}).to_string())),&s).is_err());
+        assert!(sso_begin(&|_|panic!(),"us-east-1",url,0).is_err());
+        assert!(!host_ok("portal.sso.eu-west-1.api.amazonwebservices.com.cn"));
+    }
+    #[test]
+    fn china_regions_use_only_their_own_sts_and_eks_hosts() {
+        for region in ["cn-north-1", "cn-northwest-1"] {
+            assert!(region_ok(region));
+            for service in ["sts", "eks"] {
+                let host = aws_host(service, region);
+                assert_eq!(host, format!("{service}.{region}.amazonaws.com.cn"));
+                assert!(host_ok(&host));
+                assert!(!host_ok(&format!("{service}.{region}.amazonaws.com")));
+            }
+            assert!(host_ok(&aws_host("oidc", region)));
+            let t = eks_token(&example(), region, "shop", 1369353600).unwrap();
+            let url = String::from_utf8(b64_read(t.strip_prefix("k8s-aws-v1.").unwrap()).unwrap()).unwrap();
+            assert_eq!(host_of(&url), Some(aws_host("sts", region).as_str()));
+        }
+        assert!(!region_ok("cn-other-1"));
+        assert!(!host_ok("eks.cn-other-1.amazonaws.com.cn"));
+    }
+    #[test]
     fn only_the_clouds_own_hosts() {
         for ok in ["sts.eu-west-1.amazonaws.com", "eks.us-gov-west-1.amazonaws.com", "oidc.us-east-1.amazonaws.com", "portal.sso.ap-southeast-2.amazonaws.com", "oauth2.googleapis.com", "container.googleapis.com"] {
             assert!(host_ok(ok), "{ok}");
@@ -1233,6 +1365,25 @@ mod tests {
     const CONFIG: &str = "[default]\nregion = eu-west-1\n\n[profile shop-admin]\nrole_arn = arn:aws:iam::123456789012:role/shop-admin\nsource_profile = default\nregion=us-east-1\n\n[profile work]\nsso_session = main\nsso_account_id = 123456789012\nsso_role_name = Viewer\n\n[sso-session main]\nsso_start_url = https://example.awsapps.com/start\nsso_region = eu-central-1\n\n[profile old-sso]\nsso_start_url = https://example.awsapps.com/start\nsso_region = eu-central-1\nsso_account_id = 123456789012\nsso_role_name = Viewer\n\n[profile tool]\ncredential_process = /usr/local/bin/some-tool\n# a comment\n[profile nothing]\nregion = eu-west-1\n";
     const CREDENTIALS: &str = "[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n\n[temp]\naws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\naws_session_token=made-up\n";
 
+    #[test]
+    fn web_identity_stays_in_the_post_body(){
+        let home=std::env::temp_dir().join(format!("kubedog-web-{}",std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let dir=home.join(".aws/web-identity");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shop"),"abc.def.ghi").unwrap();
+        let arn="arn:aws:iam::123456789012:role/shop";
+        let ask=|r:&Req|{
+            assert_eq!(r.url,"https://sts.eu-west-1.amazonaws.com/");
+            assert!(r.body.as_ref().unwrap().contains("WebIdentityToken=abc.def.ghi"));
+            Ok((403,"abc.def.ghi".into()))
+        };
+        assert!(!web_role(&ask,&home,"eu-west-1",arn,"~/.aws/web-identity/shop").unwrap_err().contains("abc.def"));
+        let never=|_:&Req|panic!("unexpected request");
+        assert!(web_role(&never,&home,"eu-west-1",arn,"~/.aws/credentials").is_err());
+        assert!(web_role(&never,&home,"cn-north-1",arn,"~/.aws/web-identity/shop").is_err());
+        std::fs::remove_dir_all(home).unwrap();
+    }
     #[test]
     fn profiles_of_a_computer() {
         let all = profiles(CONFIG, CREDENTIALS);

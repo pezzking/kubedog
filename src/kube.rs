@@ -601,6 +601,8 @@ pub struct ListHow {
 
 /// Messages from worker threads back to the UI.
 pub enum Msg {
+    ToolsClosed(Result<String,String>),
+    ToolsReady { ctx:String, ns:String, name:String, image:String, session:std::sync::mpsc::Sender<std::sync::Arc<std::sync::atomic::AtomicBool>> },
     /// A Grafana's answer (grafana::Answer) for a cluster, and what it was asked with.
     Grafana { ctx: String, binding: String, what: Box<dyn std::any::Any + Send> },
     Contexts(Result<(Vec<ContextInfo>, Option<String>), String>),

@@ -87,6 +87,12 @@ impl KubedogApp {
         match v {
             View::Op(i) => {
                 let op = powers::OPS.get(i as usize)?;
+                if !op.images.is_empty() {
+                    for c in &ctxs {
+                        let list = self.readable_list(c, Kind::Pods)?;
+                        nss.extend(list.components(op.id).iter().map(|(i, _)| ns_of(&list.items[*i]).to_string()));
+                    }
+                }
                 let keys: Vec<&str> = op.find.iter().chain(op.more).copied().collect();
                 kinds(&keys, &mut nss)?;
             }
@@ -102,7 +108,8 @@ impl KubedogApp {
                     } else if v == View::Dex {
                         nss.extend(self.dexes(c).into_iter().map(|f| f.id.ns));
                     } else {
-                        nss.extend(self.silos(c).into_iter().map(|f| f.id.ns));
+                        let list = self.readable_list(c, Kind::Pods)?;
+                        nss.extend(list.s3_pods().iter().map(|(i, _)| ns_of(&list.items[*i]).to_string()));
                     }
                 }
             }

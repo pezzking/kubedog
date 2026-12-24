@@ -138,6 +138,7 @@ impl KubedogApp {
             View::Resource(k) => k.label().to_string(),
             View::Custom(i) => self.crds.get(i as usize).map(|k| k.kind.clone()).unwrap_or_default(),
             View::ClusterOverview => "Cluster Overview".into(),
+            View::PowerOverview => "Superpowers Overview".into(),
             View::WorkloadsOverview => "Workloads Overview".into(),
             View::PortForwards => "Port Forwards".into(),
             View::Helm => "Helm Releases".into(),
@@ -147,7 +148,7 @@ impl KubedogApp {
             View::Postgres => "Postgres Clusters".into(),
             View::Elastic => "Elasticsearch".into(),
             View::Pulsar => "Pulsar".into(),
-            View::Silo => "Silo".into(),
+            View::Silo => "S3 storage".into(),
             View::Vllm => "vLLM".into(),
             View::Dex => "Dex".into(),
             View::Hive => "Pod Hive".into(),
@@ -189,6 +190,7 @@ impl KubedogApp {
                 if self.custom_sel.as_ref().map(|s| s.idx == i).unwrap_or(false) { format!("this {k}") } else if k.ends_with('s') { format!("these {k}") } else { format!("these {k}s") }
             }
             View::ClusterOverview | View::Settings => if self.active.len() > 1 { "these clusters".into() } else { "this cluster".into() },
+            View::PowerOverview => "these superpowers".into(),
             View::WorkloadsOverview => "these workloads".into(),
             View::PortForwards => "these port forwards".into(),
             View::Helm => "these Helm releases".into(),
@@ -241,7 +243,7 @@ impl KubedogApp {
         let mut f = Facts { title: self.page_name(), ctxs: shown.clone(), list: vec![] };
         match self.view {
             View::Resource(k) => self.list_facts(&mut f, k, 60),
-            View::ClusterOverview | View::WorkloadsOverview | View::Settings | View::PortForwards | View::Shells => self.health_facts(&mut f),
+            View::ClusterOverview | View::PowerOverview | View::WorkloadsOverview | View::Settings | View::PortForwards | View::Shells => self.health_facts(&mut f),
             View::Helm => {
                 for c in &shown {
                     if let Some((_, Ok(l))) = self.helm.get(&format!("helm|{c}")) {

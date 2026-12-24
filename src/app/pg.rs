@@ -654,13 +654,12 @@ impl KubedogApp {
         }
         let search = self.search_words();
         let mut all: Vec<(PgId, Value)> = vec![];
-        let mut loading = false;
+
         let mut errors: Vec<(String, String)> = vec![];
         let kind = self.crd_index(CRD_CLUSTERS).and_then(|i| self.crds.get(i as usize)).cloned();
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             match kind.as_ref().and_then(|k| self.lists.get(&Self::custom_list_key(c, k))) {
                 Some(l) => {
-                    loading |= l.fetched.is_none();
                     // A cluster without CNPG simply has none.
                     if let Some(e) = l.error.as_ref().filter(|e| !e.contains("the server doesn't have a resource type")) {
                         errors.push((c.clone(), e.clone()));
@@ -672,11 +671,13 @@ impl KubedogApp {
                         }
                     }
                 }
-                None => loading = true,
+                None => {}
             }
         }
         all.sort_by(|a, b| (&a.0.ns, &a.0.name).cmp(&(&b.0.ns, &b.0.name)));
-        self.header(ui, true, Some(format!("{} Postgres Clusters", all.len())), true);
+        let loading = all.is_empty() && !self.power_off("postgres") && self.reading_custom(CRD_CLUSTERS);
+        let title = if loading { "Postgres Clusters".into() } else { format!("{} Postgres Clusters", all.len()) };
+        self.header(ui, true, Some(title), true);
         for (c, e) in &errors {
             ui.label(RichText::new(format!("{}: {}", ctx_label(c), truncate(e, 300))).color(WARNING()));
         }
@@ -685,7 +686,8 @@ impl KubedogApp {
             ui.vertical_centered(|ui| {
                 if loading {
                     ui.spinner();
-                } else {
+                    ui.label("Loading Postgres clusters…");
+                } else if errors.is_empty() {
                     ui.label(RichText::new("No Postgres clusters here").color(TEXT_SUBTLE()));
                 }
             });

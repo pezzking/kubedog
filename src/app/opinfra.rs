@@ -472,6 +472,10 @@ impl KubedogApp {
         face::show(ui, &f, Side::Ring(share, format!("{:.0}%", share * 100.0), "requested".into()));
         ui.add_space(12.0);
         self.bad_switch(ui);
+        let allocations=self.op_filter(self.allocated_devices());
+        if !allocations.is_empty(){
+            go=table(ui,"Allocated devices","From ResourceClaims. Allocation does not measure utilisation.",&[("Claim",0.26),("Request",0.14),("Driver",0.21),("Pool",0.2),("Device",0.19)],&allocations,40,"").or(go);
+        }
         if !waits.is_empty() || !wait_notes.is_empty() {
             let hint = "none left: the GPUs it may use are all taken; none fits: no node or device matches what it asks for";
             go = table(ui, &format!("Waiting for a GPU ({})", waits.len()), hint, &[("Pod or claim", 0.24), ("Why", 0.1), ("In words", 0.53), ("Asks", 0.13)], &self.op_filter(waits), 60, "Nothing waits for a GPU.").or(go);

@@ -7,6 +7,8 @@ use super::*;
 /// "/group/version/plural" for what isn't a custom resource); `more` are read as well.
 pub(super) struct Op {
     pub id: &'static str,
+    pub inventory: bool,
+    pub images: &'static str,
     pub label: &'static str,
     pub find: &'static [&'static str],
     pub more: &'static [&'static str],
@@ -16,7 +18,15 @@ pub(super) struct Op {
 }
 
 const fn op(id: &'static str, label: &'static str, find: &'static [&'static str], more: &'static [&'static str], slow: &'static [&'static str], kinds: &'static [Kind]) -> Op {
-    Op { id, label, find, more, slow, kinds }
+    Op { id, label, find, more, slow, kinds, inventory: false, images: "" }
+}
+
+const fn inventory(id: &'static str, label: &'static str, find: &'static [&'static str], more: &'static [&'static str]) -> Op {
+    Op { inventory: true, ..op(id, label, find, more, &[], &[]) }
+}
+
+const fn images(id: &'static str, label: &'static str, images: &'static str) -> Op {
+    Op { inventory: true, images, ..op(id, label, &[], &[], &[], &[Kind::Pods]) }
 }
 
 pub(super) const OPS: &[Op] = &[
@@ -42,6 +52,29 @@ pub(super) const OPS: &[Op] = &[
     op("longhorn", "Longhorn", &["volumes.longhorn.io"], &["nodes.longhorn.io"], &[], &[]),
     op("metallb", "MetalLB", &["ipaddresspools.metallb.io"], &["l2advertisements.metallb.io", "bgppeers.metallb.io", "bgpadvertisements.metallb.io"], &[], &[Kind::Services]),
     op("keycloak", "Keycloak", &["keycloaks.k8s.keycloak.org"], &["keycloakrealmimports.k8s.keycloak.org"], &[], &[]),
+    images("vault", "Vault & OpenBao", "Vault and OpenBao server images"),
+    images("datastores", "Data stores", "Cassandra, CockroachDB, ClickHouse, Milvus, IndentiaDB and Fuseki"),
+    images("inference", "Inference servers", "Ollama, SGLang, TEI, Triton, LMCache and llm-d"),
+    images("accelerators", "NVIDIA components", "NVIDIA operators, KAI, Grove, Dynamo, DRA, CC Manager and DCGM Exporter"),
+    images("netservices", "Network services", "DNS, ingress controllers, Cilium and Istio"),
+    images("telemetry", "Telemetry", "OpenTelemetry, Grafana, Loki, Tempo, Jaeger and kube-state-metrics"),
+    images("runtimepolicy", "Runtime security", "OPA, Trivy and Falco"),
+    images("platformtools", "Platform tools", "Backstage, OpenCost and Kubecost"),
+    images("rancher", "Rancher", "Rancher servers and agents"),
+    images("deliverytools", "Registry & delivery", "Harbor, Spegel, vCluster and Goldilocks"),
+    images("serviceplane", "Service runtimes", "Linkerd, Dapr, NATS and SPIRE"),
+    inventory("kserve", "KServe", &["inferenceservices.serving.kserve.io", "llminferenceservices.serving.kserve.io"], &["servingruntimes.serving.kserve.io", "clusterservingruntimes.serving.kserve.io"]),
+    inventory("inferencepools", "Inference pools", &["inferencepools.inference.networking.k8s.io", "inferencepools.inference.networking.x-k8s.io"], &[]),
+    inventory("elasticstack", "Elastic observability", &["kibanas.kibana.k8s.elastic.co", "apmservers.apm.k8s.elastic.co", "agents.agent.k8s.elastic.co", "beats.beat.k8s.elastic.co", "logstashes.logstash.k8s.elastic.co"], &[]),
+    inventory("kueue", "Kueue", &["clusterqueues.kueue.x-k8s.io", "localqueues.kueue.x-k8s.io"], &["resourceflavors.kueue.x-k8s.io","workloads.kueue.x-k8s.io"]),
+    inventory("kuberay", "KubeRay", &["rayservices.ray.io", "rayclusters.ray.io"], &["rayjobs.ray.io"]),
+    inventory("lws", "LeaderWorkerSet", &["leaderworkersets.leaderworkerset.x-k8s.io"], &[]),
+    inventory("snapshots", "CSI snapshots", &["volumesnapshots.snapshot.storage.k8s.io", "volumesnapshotclasses.snapshot.storage.k8s.io"], &["volumesnapshotcontents.snapshot.storage.k8s.io"]),
+    inventory("linstor", "LINSTOR (Piraeus)", &["linstorclusters.piraeus.io"], &["linstorsatelliteconfigurations.piraeus.io"]),
+    inventory("trident", "Trident Operator", &["tridentorchestrators.trident.netapp.io"], &[]),
+    inventory("kubevirt", "KubeVirt", &["virtualmachines.kubevirt.io", "virtualmachineinstances.kubevirt.io"], &[]),
+    inventory("rollouts", "Argo Rollouts", &["rollouts.argoproj.io"], &["analysisruns.argoproj.io"]),
+    inventory("knative", "Knative Serving", &["services.serving.knative.dev"], &["revisions.serving.knative.dev", "routes.serving.knative.dev"]),
 ];
 
 /// The other superpowers: (id, name, what finds it, page).
@@ -61,7 +94,7 @@ pub(super) const OWN: &[(&str, &str, &str, View)] = &[
     ("postgres", "Postgres Clusters", "CloudNativePG clusters", View::Postgres),
     ("elastic", "Elasticsearch", "Elasticsearch run by ECK", View::Elastic),
     ("pulsar", "Pulsar", "pods that run Pulsar", View::Pulsar),
-    ("silo", "Silo", "pods that run Silo or MinIO", View::Silo),
+    ("silo", "S3 storage", "in-cluster S3 servers including Silo, MinIO and Ceph RGW", View::Silo),
     ("vllm", "vLLM", "pods that run vLLM", View::Vllm),
     ("dex", "Dex", "pods that run Dex", View::Dex),
 ];
@@ -155,7 +188,7 @@ impl KubedogApp {
     }
 
     pub(super) fn power_choice(&self, id: &str) -> Choice {
-        match self.prefs.powers.get(id).map(|s| s.as_str()) {
+        match self.switches().get(id).map(|s| s.as_str()) {
             Some("on") => Choice::On,
             Some("off") => Choice::Off,
             _ => Choice::Auto,
@@ -181,6 +214,9 @@ impl KubedogApp {
             "dex" => self.has_dex(),
             _ => {
                 let Some(i) = op_index(id) else { return false };
+                if !OPS[i as usize].images.is_empty() {
+                    return self.active.iter().any(|c| self.readable_list(c, Kind::Pods).is_some_and(|l| !l.components(id).is_empty()));
+                }
                 let gpu = id == "gpu" && self.active.iter().any(|c| self.refs(c, Kind::Nodes, "").unwrap_or_default().iter().any(|n| !opinfra::gpus(&n["status"]["allocatable"]).is_empty()));
                 let redis = id == "redis" && self.has_redis();
                 gpu || redis || OPS[i as usize].find.iter().any(|k| self.active.iter().any(|c| self.powers.seen.get(&(c.clone(), k.to_string())) == Some(&Seen::Yes)))
@@ -249,6 +285,7 @@ impl KubedogApp {
             }
             self.powers.asked.insert(c.clone(), Instant::now());
             let mut paths: Vec<(String, String, String, bool)> = vec![];
+            let available = self.crds_of(&c);
             for o in OPS.iter().filter(|o| !self.power_off(o.id)) {
                 for f in o.find {
                     if let Some(rest) = f.strip_prefix('/') {
@@ -256,7 +293,7 @@ impl KubedogApp {
                         if let (Some(g), Some(v), Some(pl)) = (p.next(), p.next(), p.next()) {
                             paths.push((f.to_string(), format!("/apis/{g}/{v}"), pl.to_string(), true));
                         }
-                    } else if let Some(k) = self.crds_of(&c).into_iter().find(|k| k.key == *f) {
+                    } else if let Some(k) = available.iter().find(|k| k.key == *f) {
                         paths.push((f.to_string(), format!("/apis/{}/{}", k.group, k.version), k.plural.clone(), k.namespaced));
                     }
                 }
@@ -378,6 +415,7 @@ impl KubedogApp {
             return;
         }
         self.sync_crds();
+        for k in diagnostics::related(o.id) { self.read_custom(k, 60, force); }
         for k in o.find {
             self.read_custom(k, 20, force);
         }
@@ -409,11 +447,31 @@ impl KubedogApp {
     /// The kinds read besides its own while an operator's page is open. Argo CD's page shows an app's pods under its
     /// workloads, so those are read once an app is open.
     pub(super) fn op_kinds(&self, o: &Op) -> Vec<Kind> {
-        // Switched off, Redis reads nothing: not even the pods it is found by.
-        if o.id == "redis" && self.power_off("redis") {
+        // An open page can be switched off in Settings.
+        if self.power_off(o.id) {
             return vec![];
         }
         let mut k = o.kinds.to_vec();
+        if matches!(o.id,"inferencepools"|"kserve"|"lws"|"kuberay"|"snapshots") { k.push(Kind::Pods); }
+        if matches!(o.id,"accelerators"|"datastores"|"telemetry"|"serviceplane"|"inference"|"deliverytools"|"platformtools"){
+            if o.id=="deliverytools" && self.crd_index("verticalpodautoscalers.autoscaling.k8s.io").is_some(){
+                k.extend([Kind::Deployments,Kind::StatefulSets,Kind::DaemonSets]);
+            }
+            for c in self.active.iter().filter(|c|self.ctx_shown(c)){
+                if let Some(list)=self.readable_list(c,Kind::Pods).filter(|l|l.error.is_none()){list.component_kinds(o.id,&mut k);}
+            }
+        }
+        if matches!(o.id,"netservices"|"deliverytools"){k.push(Kind::Ingresses);}
+        if matches!(o.id,"datastores"|"accelerators"|"telemetry") && diagnostics::related(o.id).iter().any(|key|self.crd_index(key).is_some()) {
+            for kind in [Kind::Deployments,Kind::StatefulSets,Kind::DaemonSets] {
+                if !k.contains(&kind){k.push(kind)}
+            }
+        }
+        if o.id=="rollouts" { k.push(Kind::ReplicaSets); }
+        if matches!(o.id,"trident"|"linstor"){k.push(Kind::StorageClasses);}
+        if o.id=="inferencepools" { k.extend([Kind::Services,Kind::EndpointSlices]); }
+        if matches!(o.id,"datastores"|"vault"|"inference"|"telemetry"|"serviceplane"|"deliverytools"|"snapshots"|"linstor"|"trident") { k.push(Kind::PersistentVolumeClaims); }
+        if !o.images.is_empty() { k.extend([Kind::Services, Kind::EndpointSlices, Kind::Events]); }
         if o.id == "argo" && self.powers.sel.is_some() {
             k.extend([Kind::Pods, Kind::Deployments, Kind::StatefulSets, Kind::DaemonSets, Kind::Jobs]);
         }
@@ -428,6 +486,7 @@ impl KubedogApp {
     pub(super) fn op_loading(&self) -> bool {
         let View::Op(i) = self.view else { return false };
         let Some(o) = OPS.get(i as usize) else { return false };
+        if !o.images.is_empty() || self.power_off(o.id) { return false; }
         let crds = |c: &String| self.lists.get(&Self::list_key(c, Kind::CustomResourceDefinitions));
         if self.active.iter().any(|c| crds(c).map(|l| l.fetched.is_none() && l.error.is_none()).unwrap_or(true)) {
             return true;
@@ -441,7 +500,8 @@ impl KubedogApp {
 
     /// Settings > Superpowers.
     pub(super) fn settings_powers(&mut self, ui: &mut Ui) {
-        settings::title(ui, "Superpowers", "Auto shows one as soon as an open cluster has it. On always shows it, for accounts that can't see whether it's there. Off hides it everywhere and reads nothing for it.");
+        settings::title(ui, "Superpowers", "Auto shows detected pages. On keeps a page visible. Off hides it and stops its own reads.");
+        ui.label(RichText::new(self.layout_label()).color(TEXT_MUTED()));
         let mut change: Option<(String, Choice)> = None;
         let mut again = false;
         // For pictures.
@@ -458,7 +518,7 @@ impl KubedogApp {
             }
         });
         ui.add_space(8.0);
-        let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" }))).collect());
+        let list: Vec<(&str, &str, String)> = network::group(OWN.iter().map(|o| (o.0, o.1, o.2.to_string())).chain(OPS.iter().map(|o| (o.id, o.label, if !o.images.is_empty() { o.images.to_string() } else { o.find.iter().map(|f| f.split('/').next_back().unwrap_or(f).split('.').next().unwrap_or(f)).collect::<Vec<_>>().join(", ") + if o.id == "redis" { ", pods that run Redis or Valkey" } else { "" } }))).collect());
         let list: Vec<(&str, &str, String)> = tabs_under(&list.iter().map(|l| l.0).collect::<Vec<_>>()).into_iter().map(|i| list[i].clone()).collect();
         // Security's tabs (Images, Policies) sit under it, indented.
         let mut list = secpage::tabs_under_security(list);
@@ -508,7 +568,7 @@ impl KubedogApp {
                 } else if self.active.is_empty() || !self.connected {
                     format!("looks for {finds}")
                 } else {
-                    if op_index(id).is_some() && !self.active.iter().all(|c| self.powers.seen.keys().any(|k| k.0 == *c)) { "looking…".into() } else { format!("not found ({finds})") }
+                    if op_index(id).is_some_and(|i| !OPS[i as usize].images.is_empty()) { format!("looks for {finds}") } else if op_index(id).is_some() && !self.active.iter().all(|c| self.powers.seen.keys().any(|k| k.0 == *c)) { "looking…".into() } else { format!("not found ({finds})") }
                 };
                 pg::label_at(ui, ui.painter(), egui::pos2(r.left() + u(250.0), r.center().y), &words, 12.0, if found { SUCCESS() } else { TEXT_PLACEHOLDER() }, (r.width() - u(250.0) - u(if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab") { 330.0 } else { 230.0 })).max(10.0));
                 if matches!(*id, "proxmox" | "grafana" | "aqua" | "netlab") {
@@ -519,7 +579,7 @@ impl KubedogApp {
                     ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, if open { "Close" } else { "Settings" }, FontId::proportional(z(12.5)), PRIMARY_TEXT());
                     if resp.clicked() {
                         if *id == "netlab" {
-                            self.netlab.setup = !open;
+                            self.settings_section = "Helpers";
                         } else if *id == "proxmox" {
                             self.proxmox.setup = !open;
                         } else {
@@ -560,9 +620,9 @@ impl KubedogApp {
             let ids: Vec<String> = if id.is_empty() { list.iter().filter(|l| l.0 != "monitoring").map(|l| l.0.to_string()).collect() } else { vec![id] };
             for id in ids {
                 match c {
-                    Choice::Auto => self.prefs.powers.remove(&id),
-                    Choice::On => self.prefs.powers.insert(id, "on".into()),
-                    Choice::Off => self.prefs.powers.insert(id, "off".into()),
+                    Choice::Auto => self.switches_mut().remove(&id),
+                    Choice::On => self.switches_mut().insert(id, "on".into()),
+                    Choice::Off => self.switches_mut().insert(id, "off".into()),
                 };
             }
             self.save();
@@ -602,7 +662,7 @@ mod tests {
     fn names_are_unique() {
         let ids: Vec<&str> = OWN.iter().map(|o| o.0).chain(OPS.iter().map(|o| o.id)).collect();
         assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
-        assert!(OPS.iter().all(|o| !o.find.is_empty() && o.find.iter().all(|f| f.contains('.'))));
+        assert!(OPS.iter().all(|o| o.find.is_empty() != o.images.is_empty() && o.find.iter().all(|f| f.contains('.'))));
         for (i, o) in OPS.iter().enumerate() {
             assert_eq!(power_of(View::Op(i as u8)), Some(o.id));
             assert_eq!(view_from_name(&view_name(View::Op(i as u8))), Some(View::Op(i as u8)));

@@ -297,3 +297,28 @@ Kubedog says when a channel refuses. Slack, Discord, Teams, Telegram and WhatsAp
 they can't be pointed at a listener: only their unit tests cover them. Email needs a mail server with TLS. The
 address goes into the system's keychain, under `report-<id>@<host>`, like a real one.
 This uses no cluster: the made-up problem is about deployment web in shop.
+
+## Local helper image
+
+Run `scripts/helper-image.sh linux/arm64` or `scripts/helper-image.sh linux/amd64` from the checkout.
+The script takes the package version from Cargo.toml, adds the architecture to the local tag and checks the tools
+with no network, a read-only filesystem and all capabilities dropped. It does not publish an image.
+The base image digest is pinned. Alpine package versions are resolved when building and listed in
+`/etc/kubedog-packages` inside the resulting image.
+
+For the opt-in DNS integration test, use only a newly created disposable kind cluster named `kubedog-netlab`.
+Give it a separate temporary kubeconfig outside the regular kubeconfig directory. Set both `KUBECONFIG` and
+`KUBEDOG_KIND` to that file and `KUBEDOG_IMAGE` to the local image tag. Before each change verify that the
+context is `kind-kubedog-netlab` and the API server is on 127.0.0.1. Load the local image into that cluster
+with `kind load docker-image "$KUBEDOG_IMAGE" --name kubedog-netlab`. Run
+`cargo test --locked dns_in_disposable_kind -- --ignored`. Check for leftover pods with the
+`kubedog-helper` label and delete only the disposable cluster you created. Never point these tests at a user cluster.
+
+
+### Packaging the helper
+
+Start Docker with Buildx and install `crane` and `jq`. Run `scripts/release.sh --build-only` for local checks and packaging. This builds Linux amd64 and arm64 images, checks each under two user IDs and saves Docker archives in `target/dist`. The local tags are `kubedog-helper:<version>-amd64` and `kubedog-helper:<version>-arm64`. Both files are covered by SHA256SUMS. For just one archive pass an output directory as the second argument of `scripts/helper-image.sh`.
+
+For publication the release owner must first sign Docker into GHCR with permission to write packages. Only the release script publishes, after the version confirmation. It checks for an existing version, uploads both tested archives by digest, creates one multi-platform tag, checks its manifest and records the digest in the release notes. Both archives are release assets. If anonymous access fails, verify package visibility before advertising the image. Never replace a published tag. A local image build does not change the default image in the app.
+
+Run the additional ignored helper tests only with the disposable cluster described above. The file test expects a pod named `sample` running the helper as UID 65532, a container named `sample` and its pod UID in `KUBEDOG_SAMPLE_UID`. The volume test expects an unused bound scratch claim named `sample-data` and its UID in `KUBEDOG_CLAIM_UID`. The packet test accepts `KUBEDOG_CAPTURE_POD` to use in-pod capture instead of a privileged node helper.

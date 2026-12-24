@@ -1955,6 +1955,7 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-platform-verifier",
+ "serde",
  "serde_json",
  "ureq",
  "vt100",

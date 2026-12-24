@@ -65,12 +65,14 @@ fn main() -> eframe::Result<()> {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let mut options = eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport,
         // Reopen at the size and place it was closed at (a screenshot always uses the fixed size).
         persist_window: screenshot.is_none(),
         ..Default::default()
     };
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let mut options = options;
     // Windows: ask DirectX 12 and Vulkan first, and OpenGL only when neither offers a way to draw.
     // Some OpenGL drivers crash the program while merely being asked what they can do (VMware's
     // vm3dglhelper64.dll, in a virtual machine), and a crash inside a driver can't be caught. DirectX 12

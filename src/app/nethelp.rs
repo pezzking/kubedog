@@ -17,6 +17,7 @@ const IMAGE: (&str, &str) = ("nicolaka/netshoot", "v0.13");
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Prefs {
+    pub enabled: bool,
     /// The clusters that may get helpers.
     pub on: Vec<String>,
     /// (image, tag) per cluster; under "": for all.
@@ -27,10 +28,11 @@ pub(super) struct Prefs {
 
 impl Prefs {
     pub fn json(&self) -> Value {
-        serde_json::json!({"on": self.on, "images": self.images, "ns": self.ns})
+        serde_json::json!({"enabled": self.enabled, "on": self.on, "images": self.images, "ns": self.ns})
     }
     pub fn from_json(v: &Value) -> Prefs {
         Prefs {
+            enabled: v["enabled"].as_bool().unwrap_or_else(|| v["on"].as_array().is_some_and(|a| a.iter().any(|c| c.as_str().is_some_and(|n|!n.is_empty())))),
             on: v["on"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect(),
             images: v["images"].as_object().into_iter().flatten().map(|(k, x)| (k.clone(), (text(&x[0]), text(&x[1])))).collect(),
             ns: text(&v["ns"]),
@@ -147,31 +149,45 @@ fn strs(l: &[&str]) -> Vec<String> {
     l.iter().map(|s| s.to_string()).collect()
 }
 
+pub(super) fn waiting_problem(reason:&str)->Option<&'static str>{
+    match reason {
+        "ErrImagePull"|"ImagePullBackOff"=>Some("Cannot pull the helper image. Check the registry, tag and pull permissions."),
+        "InvalidImageName"=>Some("Invalid helper image. Check Settings > Helpers."),
+        "CreateContainerConfigError"|"CreateContainerError"=>Some("Cannot start the helper. Check the namespace policy and image configuration."),
+        _=>None,
+    }
+}
+
+fn wait_for_tools(k:&Kubectl,ctx:&str,ns:&str,name:&str)->Result<(),String>{
+    let began=Instant::now();
+    loop {
+        let text=k.run(&strs(&["--context",ctx,"-n",ns,"get","pod",name,"-o","json","--request-timeout=10s"]))?;
+        let p:Value=serde_json::from_str(&text).map_err(|_|"Cannot read helper status.")?;
+        if pod::cond(&p,"Ready").is_some_and(|c|c["status"]=="True"){return Ok(())}
+        if let Some(msg)=p["status"]["containerStatuses"][0]["state"]["waiting"]["reason"].as_str().and_then(waiting_problem){return Err(msg.into())}
+        if matches!(p["status"]["phase"].as_str(),Some("Failed"|"Succeeded")){return Err("Helper exited before it was ready.".into())}
+        if began.elapsed()>=Duration::from_secs(90){return Err("Helper was not ready after 90 seconds. Check scheduling and image pulls.".into())}
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
 /// Makes a pod, runs a command in it, and removes the pod whatever came of it.
 pub(super) fn run_in_pod(k: &Kubectl, ctx: &str, ns: &str, name: &str, manifest: &Value, command: &[String], secs: u64) -> Result<String, String> {
+    with_pod(k,ctx,ns,name,manifest,|| {
+        let mut a = strs(&["--context", ctx, "-n", ns, "exec", name, "-c", "tools", "--"]);
+        a.extend(command.iter().cloned());
+        k.run_for(&a, Duration::from_secs(secs + 30))
+    })
+}
+
+pub(super) fn with_pod(k:&Kubectl,ctx:&str,ns:&str,name:&str,manifest:&Value,run:impl FnOnce()->Result<String,String>)->Result<String,String>{
     k.run_with_input(&strs(&["--context", ctx, "create", "-f", "-"]), &manifest.to_string())?;
-    let r = k
-        .run(&strs(&["--context", ctx, "-n", ns, "wait", "--for=condition=Ready", &format!("pod/{name}"), "--timeout=90s"]))
-        .map_err(|e| {
-            // Why it didn't start says more.
-            let why = k.run(&strs(&["--context", ctx, "-n", ns, "get", "pod", name, "-o", "json", "--request-timeout=15s"])).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|p| {
-                let w = &p["status"]["containerStatuses"][0]["state"]["waiting"];
-                format!("{} {}", text(&w["reason"]), text(&w["message"])).trim().to_string()
-            });
-            match why.filter(|w| !w.is_empty()) {
-                Some(w) => format!("the helper didn't start: {}", truncate(&w, 200)),
-                None => format!("the helper didn't start: {}", truncate(&e, 200)),
-            }
-        })
-        .and_then(|_| {
-            let mut a = strs(&["--context", ctx, "-n", ns, "exec", name, "-c", "tools", "--"]);
-            a.extend(command.iter().cloned());
-            k.run_for(&a, Duration::from_secs(secs + 30))
-        });
+    let r = wait_for_tools(k,ctx,ns,name).and_then(|_|run());
     let gone = k.run(&strs(&["--context", ctx, "-n", ns, "delete", "pod", name, "--wait=false", "--ignore-not-found"]));
     match (r, gone) {
-        (Err(e), _) => Err(e),
-        (Ok(o), _) => Ok(o),
+        (Err(e), Err(_)) => Err(format!("{e} Cleanup failed. Check Settings > Helpers.")),
+        (Ok(_), Err(_)) => Err("The command completed but cleanup failed. Check Settings > Helpers.".into()),
+        (result, Ok(_)) => result,
     }
 }
 
@@ -204,9 +220,57 @@ pub(super) fn run_beside(k: &Kubectl, ctx: &str, ns: &str, pod: &str, user: Opti
     }
 }
 
+#[derive(Clone,Debug,PartialEq)]
+pub(super) struct DnsPod { name:String,uid:String,ip:std::net::IpAddr }
+
+fn dns_pod(p:&Value)->Option<DnsPod>{
+    if ns_of(p)!="kube-system" || p["metadata"]["labels"]["k8s-app"]!="kube-dns" ||
+        p["status"]["phase"]!="Running" || !p["metadata"]["deletionTimestamp"].is_null(){return None}
+    let ip:std::net::IpAddr=p["status"]["podIP"].as_str()?.parse().ok()?;
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast(){return None}
+    Some(DnsPod{name:name_of(p).into(),uid:p["metadata"]["uid"].as_str()?.into(),ip})
+}
+
+fn dns_result(output:&str)->Result<String,String>{
+    let mut resolved=false;
+    let mut times=vec![];
+    for line in output.lines(){
+        let line=line.trim();
+        if let Some(ms)=line.strip_prefix(";; Query time: ").and_then(|v|v.split_whitespace().next()).and_then(|n|n.parse::<u64>().ok()){
+            times.push(ms);
+        }
+        let mut words=line.split_whitespace().rev();
+        if words.next().is_some_and(|s|s.parse::<std::net::IpAddr>().is_ok()) && matches!(words.next(),None|Some("A"|"AAAA")){resolved=true}
+    }
+    if !resolved{return Err("No address returned for kubernetes.default. Check cluster DNS and network policies.".into())}
+    let timing=times.into_iter().max().map(|n|format!(" · slowest answer {n} ms")).unwrap_or_default();
+    Ok(format!("Resolved kubernetes.default{timing}"))
+}
+fn check_dns(k:&Kubectl,ctx:&str,ns:&str,image:&str,openshift:bool,target:Option<&DnsPod>)->Result<String,String>{
+    let name=new_name("test");
+    let pod=pod_json(&name,ns,image,&Make::Plain,15,openshift);
+    let mut args=strs(&["dig","+search","+noall","+answer","+stats","+tries=1","+time=2"]);
+    if let Some(server)=target{args.push(format!("@{}",server.ip));}
+    args.extend(strs(&["kubernetes.default","A","kubernetes.default","AAAA"]));
+    let answer=run_in_pod(k,ctx,ns,&name,&pod,&args,15).map_err(|e|{
+        if is_refusal(&e){"Access denied. Check permission to create, read, exec into and remove helper pods.".to_owned()}
+        else if e.contains("Cleanup failed") || e.contains("cleanup failed"){"Helper cleanup failed. Check Settings > Helpers.".to_owned()}
+        else if e.starts_with("Cannot pull") || e.starts_with("Invalid helper") || e.starts_with("Cannot start the helper"){e}
+        else{"Could not run dig. Check the image, scheduling and access to cluster DNS.".to_owned()}
+    })?;
+    dns_result(&answer)
+}
+
+fn helper_identity(p:&Value)->Option<String>{
+    let name=name_of(p);
+    let valid=["kubedog-test-","kubedog-capture-","kubedog-shell-","kubedog-usage-"].iter().any(|prefix|name.strip_prefix(prefix).is_some_and(|s|!s.is_empty() && s.bytes().all(|b|b.is_ascii_hexdigit())));
+    if !valid || p["metadata"]["labels"][LABEL.0]!=LABEL.1 || p["spec"]["automountServiceAccountToken"]!=false || p["spec"]["containers"][0]["name"]!="tools" || !p["metadata"]["deletionTimestamp"].is_null(){return None}
+    p["metadata"]["uid"].as_str().filter(|v|!v.is_empty()).map(String::from)
+}
+
 impl KubedogApp {
     pub(super) fn helpers_on(&self, ctx: &str) -> bool {
-        self.prefs.netlab.on.iter().any(|c| c == ctx)
+        self.prefs.netlab.enabled && !self.power_off("netlab") && self.prefs.netlab.on.iter().any(|c| c == ctx)
     }
 
     pub(super) fn is_openshift(&self, ctx: &str) -> bool {
@@ -230,13 +294,13 @@ impl KubedogApp {
     pub(super) fn helper_image(&self, ctx: &str) -> Result<String, String> {
         for k in [ctx, ""] {
             if let Some((i, t)) = self.prefs.netlab.images.get(k).filter(|x| !x.0.is_empty()) {
-                return full(i, if t.is_empty() && i == IMAGE.0 { IMAGE.1 } else { t }).map_err(|e| format!("The image in Settings: {e}"));
+                return full(i, if !t.is_empty() { t } else if i == IMAGE.0 { IMAGE.1 } else { env!("CARGO_PKG_VERSION") }).map_err(|e| format!("The image in Settings: {e}"));
             }
         }
         if self.is_openshift(ctx) {
             return match self.answer(&format!("nettools|{ctx}")) {
-                Some(Ok(v)) => check_full(v.as_str().unwrap_or("")).map_err(|_| "The cluster's own tools image isn't known: fill in an image in Settings > Superpowers > Network Lab.".into()),
-                Some(Err(_)) => Err("The cluster's own tools image can't be read: fill in an image in Settings > Superpowers > Network Lab.".into()),
+                Some(Ok(v)) => check_full(v.as_str().unwrap_or("")).map_err(|_| "The cluster's own tools image isn't known: fill in an image in Settings > Helpers.".into()),
+                Some(Err(_)) => Err("The cluster's own tools image can't be read: fill in an image in Settings > Helpers.".into()),
                 None => Err("Still looking for the cluster's own tools image.".into()),
             };
         }
@@ -246,7 +310,7 @@ impl KubedogApp {
     /// Why a helper can't be used here, or the image it would run.
     pub(super) fn helper_ready(&self, ctx: &str) -> Result<String, String> {
         if !self.helpers_on(ctx) {
-            return Err("Helpers are off for this cluster: switch them on in Settings > Superpowers > Network Lab.".into());
+            return Err("Helpers are off for this cluster: switch them on in Settings > Helpers.".into());
         }
         self.helper_image(ctx)
     }
@@ -255,31 +319,70 @@ impl KubedogApp {
         self.netlab.tries.ran.push(Ran { at: kube::now_secs(), ctx: ctx.into(), what, place });
     }
 
+    pub(super) fn start_helper_dns(&mut self,ctx:&str,ns:&str,image:&str,target:Option<DnsPod>){
+        if let Some(server)=&target{
+            let current=self.readable_list(ctx,Kind::Pods).filter(|l|l.error.is_none()).and_then(|l|l.named("kube-system",&server.name)).and_then(dns_pod);
+            if current.as_ref()!=Some(server){return self.toast("DNS pod changed. Review the test again.".into(),true)}
+        }
+        if self.demo || self.screenshot.is_some() || !self.unlocked.contains(ctx) || self.helper_ready(ctx).as_deref().ok()!=Some(image) || ns!=self.helper_home(){return}
+        let openshift=self.is_openshift(ctx);
+        let (ctx,ns,image)=(ctx.to_string(),ns.to_string(),image.to_string());
+        self.busy+=1;
+        self.spawn(move|k|Msg::ActionDone{what:target.as_ref().map(|p|format!("DNS via {}",p.name)).unwrap_or_else(||"Cluster DNS".into()),result:check_dns(k,&ctx,&ns,&image,openshift,target.as_ref())});
+    }
+
+    pub(super) fn remove_helpers(&mut self,ctx:&str,pods:&[(String,String,String)]){
+        if !self.unlocked.contains(ctx) || self.demo || self.screenshot.is_some(){return}
+        let Some(list)=self.readable_list(ctx,Kind::Pods).filter(|l|l.error.is_none()) else{return};
+        let items:Vec<_>=pods.iter().filter(|(ns,name,uid)|{
+            list.named(ns,name).is_some_and(|p|helper_identity(p).as_ref()==Some(uid))
+        }).map(|(ns,name,_)|(ctx.to_owned(),ns.clone(),name.clone())).collect();
+        if items.len()!=pods.len() || items.is_empty(){return self.toast("Helper list changed. Review it again.".into(),true)}
+        let calls=picks::calls(picks::Verb::Delete,"pods",ctx,&items);
+        self.busy+=1;
+        self.spawn(move|k|Msg::ActionDone{what:"Removing helper pods".into(),result:picks::run_calls(k,&calls)});
+    }
+
     /// Helpers that are still there.
     pub(super) fn leftovers(&mut self, ui: &mut Ui) -> Option<Go> {
         let now = kube::now_secs();
         let mut l: Vec<Item> = vec![];
-        let mut first: Option<Selected> = None;
-        for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
-            for p in self.refs(c, Kind::Pods, "").unwrap_or_default().into_iter().filter(|p| p["metadata"]["labels"][LABEL.0] == LABEL.1) {
-                let over = matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed"));
-                l.push(Item::new(if over { Tone::Muted } else { Tone::Warning }, vec![format!("{}/{}", ns_of(p), name_of(p)), if over { "ended, still listed".into() } else { "runs; it ends by itself".into() }, text(&p["spec"]["nodeName"]), ago(now, pod::time_of(&p["metadata"]["creationTimestamp"])), ctx_label(c)]).go(Some(obj(c, Kind::Pods, ns_of(p), name_of(p)))));
-                first = first.or(Some(Selected { ctx: c.clone(), kind: Kind::Pods, ns: ns_of(p).into(), name: name_of(p).into() }));
+        let mut groups=std::collections::BTreeMap::new();
+        for c in self.active.iter().filter(|c|self.ctx_shown(c)){
+            let Some(list)=self.readable_list(c,Kind::Pods).filter(|l|l.error.is_none()) else{continue};
+            for p in list.items.iter().filter(|p|self.ns_ok(ns_of(p))){
+                let Some(uid)=helper_identity(p) else{continue};
+                let over=matches!(p["status"]["phase"].as_str(),Some("Succeeded"|"Failed"));
+                l.push(Item::new(if over{Tone::Muted}else{Tone::Warning},vec![format!("{}/{}",ns_of(p),name_of(p)),if over{"Ended".into()}else{"Still active".into()},text(&p["spec"]["nodeName"]),ago(now,pod::time_of(&p["metadata"]["creationTimestamp"])),ctx_label(c)]).go(Some(obj(c,Kind::Pods,ns_of(p),name_of(p)))));
+                groups.entry(c.clone()).or_insert_with(Vec::new).push((ns_of(p).to_owned(),name_of(p).to_owned(),uid));
             }
         }
-        let s = first?;
-        let go = table(ui, &format!("Helpers that are still there ({})", l.len()), "", &[("Pod", 0.36), ("State", 0.2), ("Node", 0.18), ("Made", 0.12), ("Cluster", 0.14)], &l, 20, "");
-        if button(ui, &if l.len() == 1 { "Remove it".to_string() } else { format!("Remove {}", s.name) }, false, false) && self.screenshot.is_none() {
-            let body = format!("Remove the helper “{}” in namespace “{}”?", s.name, s.ns);
-            self.request(Action::Delete(s, false, false), "Remove helper".into(), body, "Remove", true);
+        if l.is_empty(){return None}
+        let go=table(ui,&format!("Helpers still listed ({})",l.len()),"Removing a running helper interrupts its test.",&[("Pod",0.36),("State",0.2),("Node",0.18),("Made",0.12),("Cluster",0.14)],&l,20,"");
+        for (ctx,pods) in groups{
+            if button(ui,&format!("Remove all listed helpers in {} ({})",ctx_label(&ctx),pods.len()),false,false) && self.screenshot.is_none(){
+                let names=pods.iter().map(|(ns,n,_)|format!("{ns}/{n}")).collect::<Vec<_>>().join("\n");
+                let body=format!("Remove these helper pods from {}? Running tests will stop.\n{names}",ctx_label(&ctx));
+                self.request(Action::RemoveHelpers{ctx,pods},"Remove helper pods".into(),body,"Remove",true);
+            }
         }
         ui.add_space(10.0);
         go
     }
 
-    /// Settings > Superpowers > Network Lab.
+    /// Settings > Helpers.
     pub(super) fn settings_netlab(&mut self, ui: &mut Ui) {
-        said(ui, "The overview, tests from this computer and paths need nothing. Some tests need a helper in the cluster: a small pod or container with network tools, made after you confirm, that ends by itself. Kubedog doesn't know which cluster is production, so helpers are off until you switch them on for a cluster.", TEXT_SUBTLE());
+        settings::title(ui, "Helpers", "Temporary diagnostic tools for selected clusters. Each run requires confirmation.");
+        if let Some(go)=self.leftovers(ui){self.go_to(go);return}
+        if ui.checkbox(&mut self.prefs.netlab.enabled,"Allow helpers in selected clusters").changed() {
+            self.save();
+            if self.prefs.netlab.enabled { self.ask_tools(); }
+        }
+        if !self.prefs.netlab.enabled {
+            said(ui, "Helpers are off. Saved cluster and image choices are kept.", TEXT_MUTED());
+            return;
+        }
+        said(ui, "Network overviews and tests from this computer work without helpers. For in-cluster tests, choose where Kubedog may create a temporary pod or container.", TEXT_SUBTLE());
         ui.add_space(8.0);
         let mut changed = false;
         let mut names: Vec<String> = self.active.clone();
@@ -289,7 +392,7 @@ impl KubedogApp {
             }
         }
         card(ui, |ui| {
-            panel(ui, "Helpers may be used in", if names.is_empty() { "open a cluster to see it here" } else { "the lock and a confirmation come on top, each time" });
+            panel(ui, "Helpers may be used in", if names.is_empty() { "open a cluster to see it here" } else { "Cluster locks still apply" });
             for c in &names {
                 let mut on = self.prefs.netlab.on.contains(c);
                 if ui.checkbox(&mut on, ctx_label(c)).changed() {
@@ -314,7 +417,7 @@ impl KubedogApp {
                     });
                     let mut v = self.prefs.netlab.images.get(&key).cloned().unwrap_or_default();
                     let a = ui.add(egui::TextEdit::singleline(&mut v.0).hint_text("image").desired_width(u(330.0)));
-                    let b = ui.add(egui::TextEdit::singleline(&mut v.1).hint_text("tag or sha256:…").desired_width(u(170.0)));
+                    let b = ui.add(egui::TextEdit::singleline(&mut v.1).hint_text("tag or digest").desired_width(u(170.0)));
                     if a.changed() || b.changed() {
                         v = (v.0.trim().to_string(), v.1.trim().to_string());
                         if v.0.is_empty() && v.1.is_empty() {
@@ -325,7 +428,7 @@ impl KubedogApp {
                     }
                     changed |= a.lost_focus() || b.lost_focus();
                     if !v.0.is_empty() {
-                        if let Err(e) = check_image(&v.0).and_then(|_| if v.1.is_empty() && v.0 == IMAGE.0 { Ok(()) } else { check_tag(&v.1) }) {
+                        if let Err(e) = check_image(&v.0).and_then(|_| if v.1.is_empty() { Ok(()) } else { check_tag(&v.1) }) {
                             errors.push(format!("{label}: {e}"));
                         } else if v.1 == "latest" {
                             errors.push(format!("{label}: “latest” can be another image tomorrow. A fixed tag or a digest is safer."));
@@ -339,17 +442,38 @@ impl KubedogApp {
             for c in names.iter().filter(|c| self.prefs.netlab.on.contains(c)) {
                 said(ui, &match self.helper_image(c) { Ok(i) => format!("{}: uses {i}", ctx_label(c)), Err(e) => format!("{}: {e}", ctx_label(c)) }, TEXT_PLACEHOLDER());
             }
-            said(ui, "The cluster pulls it, with its own rights; Kubedog doesn't. The confirmation names it each time.", TEXT_PLACEHOLDER());
+            said(ui, "A blank tag on a custom mirror uses the Kubedog version. The cluster pulls the image after confirmation.", TEXT_PLACEHOLDER());
         });
         ui.add_space(8.0);
         card(ui, |ui| {
-            panel(ui, "Namespace for helpers on a node", "empty: default");
+            panel(ui, "Namespace for node, DNS and shell helpers", "empty: default");
             let r = ui.add(egui::TextEdit::singleline(&mut self.prefs.netlab.ns).hint_text("default").desired_width(u(220.0)));
             if r.changed() {
                 self.prefs.netlab.ns.retain(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
             }
             changed |= r.lost_focus();
         });
+        for c in names.iter().filter(|c|self.active.contains(c)).cloned().collect::<Vec<_>>(){
+            let Ok(image)=self.helper_ready(&c) else{continue};
+            let ns=self.helper_home();
+            let mut targets=vec![None];
+            if let Some(list)=self.readable_list(&c,Kind::Pods).filter(|l|l.error.is_none()){
+                targets.extend(list.items.iter().filter_map(dns_pod).map(Some));
+            }
+            ui.horizontal_wrapped(|ui|{
+                if button(ui,&format!("Tools shell · {}",ctx_label(&c)),false,false) && self.screenshot.is_none() {
+                    let body=format!("Open the built-in terminal with a shell in a new pod in {ns} on {} with {image}? It can reach services available to that namespace. No service account token or node privileges. Exit to remove it. It stops after 15 minutes.",ctx_label(&c));
+                    self.request(Action::HelperShell{ctx:c.clone(),ns:ns.clone(),image:image.clone()},"Open tools shell".into(),body,"Start shell",true);
+                }
+                for target in targets{
+                    let via=target.as_ref().map(|p|format!("{} ({})",p.name,p.ip)).unwrap_or_else(||"cluster resolver".into());
+                    if button(ui,&format!("Test DNS · {} · {via}",ctx_label(&c)),false,false) && self.screenshot.is_none() {
+                        let body=format!("In {} create a temporary pod in {} using {}. Query kubernetes.default (A and AAAA) through {via} for up to 15 seconds, then delete the pod. No service account token is mounted.",ctx_label(&c),ns,image);
+                        self.request(Action::HelperDns{ctx:c.clone(),ns:ns.clone(),image:image.clone(),target},"Test cluster DNS".into(),body,"Run",false);
+                    }
+                }
+            });
+        }
         if changed {
             self.save();
             self.ask_tools();
@@ -375,6 +499,39 @@ pub(super) fn in_words(make: &Make, image: &str, secs: u64, ns: &str, control: b
 pub(super) mod tests {
     use super::*;
 
+    #[test]
+    fn dns_accepts_addresses_only(){
+        assert!(dns_result("192.0.2.1").is_ok());
+        assert!(dns_result("2001:db8::1").is_ok());
+        assert!(dns_result(";; connection timed out").is_err());
+        assert!(dns_result("").is_err());
+        assert!(dns_result(";; SERVER: 192.0.2.1").is_err());
+        assert!(dns_result("example.com. 30 IN A 192.0.2.1\n;; Query time: 23 msec").unwrap().contains("23 ms"));
+        assert!(dns_pod(&serde_json::json!({"metadata":{"namespace":"shop","labels":{"k8s-app":"kube-dns"}}})).is_none());
+    }
+    #[test]
+    #[ignore]
+    fn dns_in_disposable_kind(){
+        let k=kind();
+        let image=std::env::var("KUBEDOG_IMAGE").unwrap();
+        let ctx="kind-kubedog-netlab";
+        let pods:Value=serde_json::from_str(&k.run(&strs(&["--context",ctx,"-n","kube-system","get","pods","-l","k8s-app=kube-dns","-o","json"])).unwrap()).unwrap();
+        let servers:Vec<_>=pods["items"].as_array().unwrap().iter().filter_map(dns_pod).collect();
+        assert!(!servers.is_empty());
+        for target in std::iter::once(None).chain(servers.iter().map(Some)){
+            let answer=check_dns(&k,ctx,"default",&image,false,target).unwrap();
+            assert!(answer.contains("ms"));
+        }
+    }
+    #[test]
+    fn helper_cleanup_is_scoped(){
+        let mut p=pod_json("kubedog-test-abc","shop","example.com/tools:1",&Make::Plain,10,false);
+        assert!(helper_identity(&p).is_none());
+        p["metadata"]["uid"]="one".into();
+        assert_eq!(helper_identity(&p).as_deref(),Some("one"));
+        p["metadata"]["name"]="web-1".into();
+        assert!(helper_identity(&p).is_none());
+    }
     #[test]
     fn images() {
         assert_eq!(full("nicolaka/netshoot", "v0.13").unwrap(), "nicolaka/netshoot:v0.13");
@@ -418,11 +575,14 @@ pub(super) mod tests {
 
     #[test]
     fn kept() {
-        let p = Prefs { on: vec!["a".into()], images: [("a".to_string(), ("x".to_string(), "v1".to_string()))].into(), ns: "tools".into() };
+        let p = Prefs { enabled:true, on: vec!["a".into()], images: [("a".to_string(), ("x".to_string(), "v1".to_string()))].into(), ns: "tools".into() };
         assert_eq!(Prefs::from_json(&p.json()), p);
         assert_eq!(Prefs::from_json(&Value::Null), Prefs::default());
         // Nothing is on by itself.
+        assert!(waiting_problem("ImagePullBackOff").is_some() && waiting_problem("ContainerCreating").is_none());
         assert!(Prefs::default().on.is_empty());
+        assert!(Prefs::from_json(&serde_json::json!({"on":["shop"]})).enabled);
+        assert!(!Prefs::from_json(&serde_json::json!({"enabled":false,"on":["shop"]})).enabled);
         assert_eq!(Prefs::default().home(), "default");
     }
 

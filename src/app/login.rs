@@ -309,23 +309,7 @@ impl KubedogApp {
         if !self.group_header(ui, "Superpowers", "⚡") {
             return;
         }
-        for (view, label) in self.power_pages() {
-            let more = nav_new(view, self.companion_new());
-            if self.nav_fav(ui, (network::same_entry(self.view, view) || (roomtabs::is_room(view) && roomtabs::is_room(self.view)) || secpage::page_of(self.view) == secpage::page_of(view) || self.mon_on(view)) && self.selected.is_none(), view, label, label, more.as_deref()) {
-                self.powers.sel = None;
-                self.incident.sel = None;
-                self.pg_sel = None;
-                self.es_sel = None;
-                self.pu_sel = None;
-                self.silo_sel = None;
-                self.vllm_sel = None;
-                self.redis_sel = None;
-                self.dex.sel = None;
-                self.hive.node = None;
-                self.grafana.sel = None;
-                self.set_view(view);
-            }
-        }
+        self.power_menu(ui);
         ui.add_space(14.0);
     }
 
@@ -381,7 +365,7 @@ impl KubedogApp {
 
 /// The count next to a page in the sidebar's Superpowers: the Ai-health-agent's new cases ("2 new"), on the
 /// Incident Room's entry (the Ai Agent is one of its tabs, which says it too).
-fn nav_new(view: View, new: usize) -> Option<String> {
+pub(super) fn nav_new(view: View, new: usize) -> Option<String> {
     (roomtabs::is_room(view) && new > 0).then(|| format!("{new} new"))
 }
 

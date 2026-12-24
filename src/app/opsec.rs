@@ -211,6 +211,13 @@ impl KubedogApp {
     }
 
     pub(super) fn certs_page(&mut self, ui: &mut Ui) -> Option<Go> {
+        if self.op_items(CERTS).is_empty() && self.reading_custom(CERTS) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading certificates…");
+            });
+            return None;
+        }
         let mut go = None;
         let now = kube::now_secs();
         // A certificate that isn't well: its requests, orders and challenges say why, so they are read.

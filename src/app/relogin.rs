@@ -34,8 +34,17 @@ pub(super) enum Offer {
     InLinux(String),
     /// A cluster on AWS or Google Cloud that Kubedog signs in to itself: done in Settings > Clusters.
     Cloud,
+    Missing(cloud::Which),
     /// Not a login `oc` made: Kubedog doesn't know how this cluster is logged in to.
     Unknown,
+}
+
+fn missing_helper(error:&str)->Option<cloud::Which>{
+    let line=error.to_ascii_lowercase();
+    for (name,provider) in [("aws",cloud::Which::Aws),("gke-gcloud-auth-plugin",cloud::Which::Google),("gcloud",cloud::Which::Google)]{
+        if ["",".exe"].iter().any(|ext|line.contains(&format!("executable {name}{ext} not found"))){return Some(provider)}
+    }
+    None
 }
 
 /// Whether kubectl's error says the login is missing or has ended (not: you may not do this).
@@ -85,7 +94,7 @@ pub(super) fn offer(c: &ContextInfo, wsl: bool, has_oc: bool) -> Offer {
 /// Of the answers a cluster gave (when, its error), the newest decides: an old refusal that was never read again
 /// doesn't keep the notice up after a login made somewhere else.
 pub(super) fn newest_says_out<T: Ord>(answers: impl Iterator<Item = (T, Option<String>)>) -> bool {
-    answers.max_by(|a, b| a.0.cmp(&b.0)).is_some_and(|(_, e)| e.as_deref().is_some_and(logged_out))
+    answers.max_by(|a, b| a.0.cmp(&b.0)).is_some_and(|(_, e)| e.as_deref().is_some_and(|s|logged_out(s)||missing_helper(s).is_some()))
 }
 
 /// What `oc` said when it failed, as one short line.
@@ -246,6 +255,9 @@ impl KubedogApp {
         let offers: Vec<(String, Offer)> = out
             .iter()
             .map(|ctx| {
+                let pre=format!("list|{ctx}|");
+                let helper=self.lists.iter().filter(|(k,_)|k.starts_with(&pre)).max_by_key(|(_,l)|l.fetched).and_then(|(_,l)|l.error.as_deref()).and_then(missing_helper);
+                if let Some(h)=helper{return (ctx.clone(),Offer::Missing(h))}
                 let what = match self.contexts.iter().find(|c| c.name == *ctx) {
                     Some(c) if self.cloud_cluster(&c.name) => Offer::Cloud,
                     // For a picture: a made-up login by oc.
@@ -262,6 +274,15 @@ impl KubedogApp {
             for (ctx, what) in &offers {
                 let running = self.relogin.running.contains_key(ctx);
                 ui.horizontal(|ui| {
+                    if let Offer::Missing(provider)=what {
+                        let name=if *provider==cloud::Which::Aws{"AWS CLI"}else{"Google Cloud login helper"};
+                        ui.label(RichText::new(format!("{} · {name} not found",ctx_label(ctx))).color(WARNING()));
+                        if self.cloud_closed().is_none() && self.screenshot.is_none() && button(ui,"Sign in with Kubedog instead",true,false){
+                            self.offer_cloud(*provider);
+                            to_settings=true;
+                        }
+                        return;
+                    }
                     ui.label(RichText::new(format!("{}: your login has ended", ctx_label(ctx))).color(WARNING()).strong());
                     match what {
                         Offer::Web(_) if running => {
@@ -287,7 +308,7 @@ impl KubedogApp {
                                 to_settings = true;
                             }
                         }
-                        Offer::NoOc | Offer::Unknown => {}
+                        Offer::Missing(_) | Offer::NoOc | Offer::Unknown => {}
                     }
                 });
                 if let Some((t, bad)) = self.relogin.said.get(ctx).filter(|_| !running) {
@@ -344,6 +365,9 @@ mod tests {
 
     #[test]
     fn a_login_that_ended() {
+        assert!(matches!(missing_helper("exec: executable aws.exe not found"),Some(cloud::Which::Aws)));
+        assert!(matches!(missing_helper("exec: executable gke-gcloud-auth-plugin not found"),Some(cloud::Which::Google)));
+        assert!(missing_helper("exec: executable aws failed with exit code 1").is_none());
         // What Kubedog's own login helper says for a cloud cluster, as kubectl passes it on.
         assert!(logged_out(&format!("kubedog: {}: the sign-in with AWS has ended. Sign in again.\nUnable to connect to the server: getting credentials: exec: executable kubedog failed with exit code 1", crate::cloudauth::ENDED)));
         assert!(logged_out("error: You must be logged in to the server (Unauthorized)"));

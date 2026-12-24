@@ -802,6 +802,7 @@ const SNAP: u32 = 512;
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct Grab {
     pub ctx: String,
+    pub beside: Option<Selected>,
     pub node: String,
     /// The pod whose network it's in; empty: the node's.
     pub uid: String,
@@ -817,7 +818,7 @@ pub(super) struct Grab {
 
 impl Grab {
     fn command(&self) -> Vec<String> {
-        ["sh", "-c", SCRIPT, "grab", &self.uid, &self.secs.to_string(), &self.count.to_string(), &(if self.contents { 0 } else { SNAP }).to_string(), &self.filter].iter().map(|s| s.to_string()).collect()
+        ["sh", "-c", SCRIPT, "grab", if self.beside.is_some() { "" } else { &self.uid }, &self.secs.to_string(), &self.count.to_string(), &(if self.contents { 0 } else { SNAP }).to_string(), &self.filter].iter().map(|s| s.to_string()).collect()
     }
 }
 
@@ -858,7 +859,14 @@ fn unpack(out: &str) -> Result<(Vec<u8>, String), String> {
 /// Captures, with a helper on the node. What's kept is cut to headers unless contents were chosen.
 fn grab(k: &Kubectl, g: &Grab) -> Result<(Open, Vec<u8>), String> {
     let name = nethelp::new_name("capture");
-    let out = nethelp::run_in_pod(k, &g.ctx, &g.ns, &name, &nethelp::pod_json(&name, &g.ns, &g.image, &Make::Node(g.node.clone()), g.secs + 20, false), &g.command(), g.secs + 20)?;
+    let out = if let Some(sel) = &g.beside {
+        companion_tools::start(k, sel, &g.uid, &name, &g.image, &companion_tools::Purpose::Capture(g.secs))?;
+        let mut args: Vec<String> = ["--context", &sel.ctx, "-n", &sel.ns, "exec", &sel.name, "-c", &name, "--"].iter().map(|s| s.to_string()).collect();
+        args.extend(g.command());
+        k.run_for(&args, Duration::from_secs(g.secs + 30))?
+    } else {
+        nethelp::run_in_pod(k, &g.ctx, &g.ns, &name, &nethelp::pod_json(&name, &g.ns, &g.image, &Make::Node(g.node.clone()), g.secs + 20, false), &g.command(), g.secs + 20)?
+    };
     let (file, said) = unpack(&out)?;
     let mut c = read(&g.label, &file)?;
     if let Some(d) = said.lines().find(|l| l.contains("dropped by kernel") && !l.trim().starts_with("0 ")) {
@@ -908,6 +916,7 @@ pub(super) struct Packets {
     secs: usize,
     contents: bool,
     grabbing: bool,
+    use_node: bool,
 }
 
 const PROTOS: [(&str, &str); 4] = [("any", ""), ("TCP", "tcp"), ("UDP", "udp"), ("ICMP", "icmp")];
@@ -1066,6 +1075,7 @@ impl KubedogApp {
                 ui.horizontal_wrapped(|ui| {
                     for s in l {
                         if chip_button(ui, &if s.ns.is_empty() { format!("node {}", s.name) } else { format!("{}/{}", s.ns, s.name) }, false) {
+                            self.netlab.packets.use_node = false;
                             self.netlab.packets.at = Some(s);
                             self.netlab.packets.find.clear();
                         }
@@ -1089,6 +1099,9 @@ impl KubedogApp {
                     }
                 }
             });
+            if p.at.as_ref().is_some_and(|s|s.kind == Kind::Pods) {
+                ui.checkbox(&mut p.use_node, "Use a privileged node helper instead of a container in the pod");
+            }
             ui.checkbox(&mut p.contents, "Contents too, for a file to save (they can hold passwords)");
             ui.horizontal_wrapped(|ui| {
                 if p.grabbing {
@@ -1106,7 +1119,10 @@ impl KubedogApp {
         if ask && self.screenshot.is_none() {
             match self.make_grab() {
                 Ok(g) => {
-                    let body = format!("Capture packets at {} for {} seconds (at most {COUNT}), with the filter “{}”{}?\n\n{}", g.label, g.secs, g.filter, if g.contents { ", with what's in them" } else { ", headers only" }, nethelp::in_words(&Make::Node(g.node.clone()), &g.image, g.secs + 20, &g.ns, g.control));
+                    let rights = if g.beside.is_some() {
+                        format!("Adds a temporary container from {} to this pod as root with only NET_RAW. It stops automatically and stays listed until the pod is replaced. No privileged node helper.", g.image)
+                    } else { nethelp::in_words(&Make::Node(g.node.clone()), &g.image, g.secs + 20, &g.ns, g.control) };
+                    let body = format!("Capture packets at {} for {} seconds (at most {COUNT}), with the filter “{}”{}?\n\n{}", g.label, g.secs, g.filter, if g.contents { ", with what's in them" } else { ", headers only" }, rights);
                     self.request(Action::Grab { grab: Box::new(g) }, "Capture".into(), body, "Capture", true);
                 }
                 Err(e) => self.toast(e, true),
@@ -1137,15 +1153,22 @@ impl KubedogApp {
             let label = if uid.is_empty() { format!("the whole network of node {} (pod {}/{} uses that)", text(&pod["spec"]["nodeName"]), s.ns, s.name) } else { format!("pod {}/{}", s.ns, s.name) };
             (text(&pod["spec"]["nodeName"]), uid, label)
         };
-        Ok(Grab { ctx: s.ctx.clone(), control: self.control_plane(&s.ctx, &node), node, uid, label, filter, secs: TIMES[p.secs.min(3)], count: COUNT, contents: p.contents, image, ns: self.helper_home() })
+        let beside = (s.kind == Kind::Pods && !p.use_node).then(||s.clone());
+        if beside.is_some() && uid.is_empty() {
+            return Err("This pod has no private network. Select its node explicitly to capture node traffic.".into());
+        }
+        Ok(Grab { beside, ctx: s.ctx.clone(), control: self.control_plane(&s.ctx, &node), node, uid, label, filter, secs: TIMES[p.secs.min(3)], count: COUNT, contents: p.contents, image, ns: self.helper_home() })
     }
 
     /// Only after a confirmation.
     pub(super) fn start_grab(&mut self, g: Grab) {
+        if !self.unlocked.contains(&g.ctx) || self.helper_ready(&g.ctx).as_ref().ok()!=Some(&g.image){
+            return self.toast("Helper settings changed. Review the capture again.".into(),true);
+        }
         if self.netlab.packets.busy {
             return self.toast("Something is being read already.".into(), true);
         }
-        self.note_run(&g.ctx, format!("capture, {} s, “{}”{}", g.secs, g.filter, if g.contents { ", with contents" } else { "" }), format!("{}, with a helper on node {} from {}", g.label, g.node, g.image));
+        self.note_run(&g.ctx, format!("capture, {} s, “{}”{}", g.secs, g.filter, if g.contents { ", with contents" } else { "" }), if g.beside.is_some() { format!("{}, NET_RAW container from {}",g.label,g.image) } else { format!("{}, with a helper on node {} from {}", g.label, g.node, g.image) });
         let p = &mut self.netlab.packets;
         p.busy = true;
         p.grabbing = true;
@@ -1575,7 +1598,7 @@ pub(super) mod tests {
         for (p, n, h) in [("", "", ""), ("tcp", "", ""), ("", "0", ""), ("", "x", ""), ("", "1", "web.example.com"), ("", "", "192.0.2.1 or port 22"), ("ip", "1", "")] {
             assert!(filter(p, n, h).is_err(), "{p} {n} {h}");
         }
-        let g = Grab { ctx: "c".into(), node: "n".into(), uid: "u".into(), label: String::new(), filter: "port 1; rm".into(), secs: 15, count: 9, contents: false, image: "i".into(), ns: "d".into(), control: false };
+        let g = Grab { beside: None, ctx: "c".into(), node: "n".into(), uid: "u".into(), label: String::new(), filter: "port 1; rm".into(), secs: 15, count: 9, contents: false, image: "i".into(), ns: "d".into(), control: false };
         let c = g.command();
         assert_eq!(&c[3..], &["grab".to_string(), "u".into(), "15".into(), "9".into(), "512".into(), "port 1; rm".into()]);
         assert_eq!(Grab { contents: true, ..g }.command()[7], "0");
@@ -1593,7 +1616,7 @@ pub(super) mod tests {
         let k = nethelp::tests::kind();
         let w = std::env::var("KUBEDOG_GRAB").unwrap();
         let w: Vec<&str> = w.splitn(3, ' ').collect();
-        let g = Grab { ctx: "kind-kubedog-netlab".into(), node: w[0].into(), uid: w[1].trim_matches('-').into(), label: "x".into(), filter: w[2].into(), secs: 12, count: 2000, contents: false, image: std::env::var("KUBEDOG_IMAGE").unwrap_or("nicolaka/netshoot:v0.13".into()), ns: "default".into(), control: true };
+        let g = Grab { beside: std::env::var("KUBEDOG_CAPTURE_POD").ok().map(|name|Selected{ctx:"kind-kubedog-netlab".into(),kind:Kind::Pods,ns:"default".into(),name}), ctx: "kind-kubedog-netlab".into(), node: w[0].into(), uid: w[1].trim_matches('-').into(), label: "x".into(), filter: w[2].into(), secs: 12, count: 2000, contents: false, image: std::env::var("KUBEDOG_IMAGE").unwrap_or("nicolaka/netshoot:v0.13".into()), ns: "default".into(), control: true };
         match grab(&k, &g) {
             Ok((o, b)) => {
                 println!("{} packets, {} other, {:?}", o.cap.packets.len(), o.cap.other, o.cap.notes);

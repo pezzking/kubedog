@@ -5,11 +5,12 @@
 use super::*;
 
 /// Section names, in the order they're listed.
-pub(super) const SECTIONS: [(&str, &str); 11] = [
+pub(super) const SECTIONS: [(&str, &str); 12] = [
     ("General", "⚙"),
     ("Clusters", "◆"),
     ("Sidebar", "☰"),
     ("Superpowers", "⚡"),
+    ("Helpers", "⚙"),
     ("Special monitoring", "◎"),
     ("AI", "✨"),
     ("Terminal", ">_"),
@@ -82,6 +83,7 @@ impl KubedogApp {
                 match self.settings_section {
                     "Clusters" => self.settings_clusters(ui),
                     "Sidebar" => self.settings_sidebar(ui),
+                    "Helpers" => self.settings_netlab(ui),
                     "Superpowers" => self.settings_powers(ui),
                     "Special monitoring" => self.settings_monitoring(ui),
                     "AI" => self.settings_ai(ui),
@@ -201,7 +203,7 @@ impl KubedogApp {
             hint(ui, "Usage comes from the cluster's metrics server (kubectl top), which itself updates about every 15 seconds.");
             ui.add_space(8.0);
             changed |= ui.checkbox(&mut self.prefs.live_lists, "Follow changes instead of reading again").changed();
-            hint(ui, "The lists of the page you're on are read once; after that the cluster says what changes, so nothing is read again and a change shows at once. A kubectl keeps running per list for that (8 per cluster at most, ended half a minute after you leave the page). Off: every list is read again as often as chosen above. Secrets, and an account that reads only some namespaces, are always read again.");
+            hint(ui, "The lists of the page you're on are read once; after that the cluster says what changes, so nothing is read again and a change shows at once. A kubectl keeps running per list for that (8 per cluster at most. Most stop after 30 seconds away. Incident Room can keep following Deployments and StatefulSets). Off: every list is read again as often as chosen above. Secrets, and an account that reads only some namespaces, are always read again.");
             ui.add_space(6.0);
             let mut keep = self.prefs.keep_lists;
             if ui.checkbox(&mut keep, "Show lists as they were last time while a cluster is read").changed() {

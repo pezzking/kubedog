@@ -222,6 +222,13 @@ impl KubedogApp {
         }
         let now = kube::now_secs();
         let all = self.argo_rows(now);
+        if all.is_empty() && self.reading_custom(APPS) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading applications…");
+            });
+            return None;
+        }
         // What is read of the apps, kept apart from `self` so the page can change what it remembers.
         let (c, n_projects, n_clusters, pass, sums, order) = {
             let apps = self.op_items(APPS);

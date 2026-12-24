@@ -564,7 +564,8 @@ impl KubedogApp {
             worst_first(&mut items);
             go = table(ui, "What's covered", "namespaces with disks: their newest good backup, and what is set to make the next", &[("Namespace", 0.22), ("Newest", 0.14), ("By", 0.2), ("Next ones", 0.28), ("Claims", 0.08), ("Size", 0.08)], &items, 100, &self.active.iter().find_map(|c| self.missing(c, Kind::PersistentVolumeClaims)).unwrap_or("None have disks.".into())).or(go);
         }
-        for k in [SCHEDULES, BACKUPS, LOCATIONS, "restores.velero.io", POLICIES, "profiles.config.kio.kasten.io"] {
+        go=self.diagnostic_tables(ui, std::iter::once("restores.velero.io"),true).or(go);
+        for k in [SCHEDULES, BACKUPS, LOCATIONS, POLICIES, "profiles.config.kio.kasten.io"] {
             go = self.kind_table(ui, k).or(go);
         }
         go

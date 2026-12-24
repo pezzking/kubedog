@@ -17,7 +17,7 @@
 #
 # Needed once: rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu \
 #                aarch64-pc-windows-gnullvm
-#              brew install zig mingw-w64 makensis gh
+#              brew install zig mingw-w64 makensis gh crane jq  # also start Docker with Buildx
 #              cargo install cargo-zigbuild && cargo install cargo-about --features cli
 set -euo pipefail
 
@@ -53,7 +53,7 @@ V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 TAG="v$V"
 DIST="$ROOT/target/dist"
 
-for tool in cargo cargo-zigbuild cargo-about zig x86_64-w64-mingw32-gcc makensis gh shasum zip codesign hdiutil ditto xcrun; do
+for tool in docker crane jq cargo cargo-zigbuild cargo-about zig x86_64-w64-mingw32-gcc makensis gh shasum zip codesign hdiutil ditto xcrun; do
     command -v "$tool" >/dev/null || stop "$tool isn't installed (see the top of this script)"
 done
 # The certificate is found by its kind, so no name is written here.
@@ -62,6 +62,22 @@ SIGN_ID="${KUBEDOG_SIGN_ID:-$(security find-identity -v -p codesigning | sed -n 
 if [ "$BUILD_ONLY" = 0 ] || [ "$NOTARIZE" = 1 ]; then
     xcrun notarytool history --keychain-profile "$NOTARY" >/dev/null 2>&1 \
         || stop "the login for Apple's check ($NOTARY) isn't in the keychain or isn't accepted (see the top of this script)"
+fi
+
+HELPER="ghcr.io/${GH_REPO%/*}/kubedog-helper"
+helper_available() {
+    local reason
+    if reason=$(crane manifest "$HELPER:$V" 2>&1); then
+        stop "$HELPER:$V already exists. Never replace a published tag."
+    fi
+    case "$reason" in
+        *MANIFEST_UNKNOWN*|*NAME_UNKNOWN*) ;;
+        *) stop "Cannot verify the helper tag. Check the Docker login and GHCR access." ;;
+    esac
+}
+if [ "$BUILD_ONLY" = 0 ]; then
+    jq -e '(.auths | has("ghcr.io")) or (.credHelpers | has("ghcr.io"))'         "${DOCKER_CONFIG:-$HOME/.docker}/config.json" >/dev/null 2>&1 || stop "Log Docker into ghcr.io first."
+    helper_available
 fi
 
 say "Kubedog $V: checks"
@@ -95,6 +111,14 @@ cargo zigbuild --release --locked --target aarch64-pc-windows-gnullvm
 
 say "Notices of the libraries"
 rm -rf "$DIST"; mkdir -p "$DIST" "$ROOT/target/notices"
+say "Build and test both helper images locally (Docker may download uncached layers)"
+HELPERS=()
+for arch in amd64 arm64; do
+    scripts/helper-image.sh "linux/$arch" "$DIST"
+    HELPER_FILE="$DIST/kubedog-helper-$V-linux-$arch.tar"
+    crane digest --tarball "$HELPER_FILE" >/dev/null
+    HELPERS+=("$HELPER_FILE")
+done
 NOTICES="$ROOT/target/notices/THIRD-PARTY-LIBRARIES.txt"
 cargo about generate -c scripts/about.toml scripts/about.hbs -o "$NOTICES"
 
@@ -255,9 +279,9 @@ codesign -v target/aarch64-apple-darwin/release/kubedog || stop "the Mac build i
 PROGRAMS=(target/aarch64-apple-darwin/release/kubedog target/x86_64-unknown-linux-gnu/release/kubedog
           target/aarch64-unknown-linux-gnu/release/kubedog target/x86_64-pc-windows-gnu/release/kubedog.exe
           target/aarch64-pc-windows-gnullvm/release/kubedog.exe)
-for p in "${PROGRAMS[@]}"; do
-    if strings -a "$p" | grep -F -m3 -e "$HOME" -e "/Users/$USER/"; then stop "$p holds a path of this computer"; fi
-    if [ -s plans/never-publish.txt ] && strings -a "$p" | grep -i -F -m3 -f plans/never-publish.txt; then
+for p in "${PROGRAMS[@]}" "${HELPERS[@]}"; do
+    if strings -a "$p" | grep -F -e "$HOME" -e "/Users/$USER/"; then stop "$p holds a path of this computer"; fi
+    if [ -s plans/never-publish.txt ] && strings -a "$p" | grep -i -F -f plans/never-publish.txt; then
         stop "$p holds a name from plans/never-publish.txt"
     fi
 done
@@ -278,6 +302,7 @@ fi
 
 echo
 echo "Next: the Mac app goes to Apple for its check (the two Mac files and their checksums change with that),"
+echo "then: both Linux architectures at $HELPER:$V and the two offline archives,"
 echo "then: the tag $TAG, a release $TAG on github.com/$GH_REPO, and the formula and cask in $TAP_REPO."
 printf 'Type the version (%s) to go on, anything else to stop: ' "$V"
 read -r answer
@@ -291,6 +316,23 @@ sums
 sum() { grep "  kubedog-$V-$1\$" "$DIST/SHA256SUMS" | cut -d' ' -f1; }
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 
+say "Publish the tested helper archives under one version"
+helper_available
+MANIFESTS=()
+for archive in "${HELPERS[@]}"; do
+    digest=$(crane digest --tarball "$archive")
+    crane push "$archive" "$HELPER@$digest"
+    MANIFESTS+=(-m "$HELPER@$digest")
+done
+crane index append "${MANIFESTS[@]}" -t "$HELPER:$V"
+HELPER_DIGEST=$(crane digest "$HELPER:$V")
+crane manifest "$HELPER@$HELPER_DIGEST" | jq -e --arg x "${MANIFESTS[1]#*@}" --arg y "${MANIFESTS[3]#*@}"     '[.manifests[] | [.platform.os, .platform.architecture, .digest]] == [["linux","amd64",$x],["linux","arm64",$y]]' >/dev/null     || stop "The registry index does not match the two tested archives."
+mkdir "$WORK/anonymous"
+if ! DOCKER_CONFIG="$WORK/anonymous" HOME="$WORK/anonymous" crane manifest "$HELPER:$V" >/dev/null 2>&1; then
+    echo "Anonymous pull check failed. Check package visibility on GitHub before using the public image."
+fi
+echo "$HELPER@$HELPER_DIGEST"
+
 say "Tag and release"
 git tag -a "$TAG" -m "Kubedog $V"
 git push -q origin "$TAG"
@@ -298,12 +340,14 @@ NOTES="$WORK/notes.md"
 if [ -f "plans/releasenotes/release-notes-$V.md" ]; then cp "plans/releasenotes/release-notes-$V.md" "$NOTES"; else : > "$NOTES"; fi
 cat >> "$NOTES" <<NOTES_END
 
+**Optional diagnostic helper** \`$HELPER:$V\` (Linux amd64 and arm64). Pin with \`$HELPER@$HELPER_DIGEST\`. Offline archives are attached.
+
 **Install:** on a Mac (Apple silicon) \`brew install --cask pezzking/tap/kubedog-app\`, or the \`.dmg\` below, signed and checked by Apple. For Linux and Windows, take the file for your system below. See the [README](https://github.com/$GH_REPO#install).
 
 macOS: built and used daily. Linux and Windows: built, not yet tried by hand on a real desktop.
 NOTES_END
 gh release create "$TAG" --repo "$GH_REPO" --verify-tag --title "Kubedog $V" --notes-file "$NOTES" \
-    "$DIST"/kubedog-"$V"-*.dmg "$DIST"/kubedog-"$V"-*.tar.gz "$DIST"/kubedog-"$V"-*-setup.exe "$DIST"/kubedog-"$V"-*.zip "$DIST/SHA256SUMS"
+    "$DIST"/kubedog-"$V"-*.dmg "$DIST"/kubedog-"$V"-*.tar.gz "$DIST"/kubedog-"$V"-*-setup.exe "$DIST"/kubedog-"$V"-*.zip "${HELPERS[@]}" "$DIST/SHA256SUMS"
 
 say "Homebrew formula and cask"
 gh repo clone "$TAP_REPO" "$WORK/tap" -- -q

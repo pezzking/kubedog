@@ -36,6 +36,7 @@ struct View_ {
 #[derive(Default)]
 pub(super) struct Files {
     pub container: Option<String>,
+    helper: Option<String>,
     path: String,
     /// None while it's read.
     list: Option<Result<Vec<Entry>, String>>,
@@ -317,8 +318,31 @@ impl KubedogApp {
         self.files_go(sel, &start);
     }
 
+    pub(super) fn start_file_tools(&mut self,sel:Selected,uid:String,target:String,user:i64,image:String) {
+        if !self.unlocked.contains(&sel.ctx) || self.helper_ready(&sel.ctx).ok().as_ref()!=Some(&image) || self.pod.files.container.as_ref()!=Some(&target) || self.demo || self.screenshot.is_some() { return }
+        let name=nethelp::new_name("files");
+        self.pod.files.helper=Some(name.clone());
+        self.pod.files.list=None;
+        self.pod.files.path="/".into();
+        self.pod.files.sizes=None;
+        self.pod.files.view=None;
+        self.pod_ask(pod::Ask::List("/".into()),move |k|{
+            companion_tools::start(k,&sel,&uid,&name,&image,&companion_tools::Purpose::Files(target,user))?;
+            run_reader(k,&sel.ctx,&sel.ns,&sel.name,&name,&["ls","-lAn","--","/proc/1/root/"],LIST_CAP).map(packed)
+        });
+    }
+
+    fn file_source(&self,sel:&Selected,path:&str)->Option<(String,String)> {
+        let f=&self.pod.files;
+        if let Some(name)=&f.helper {
+            if !self.helpers_on(&sel.ctx) || self.screenshot.is_some() {return None}
+            return Some((name.clone(),format!("/proc/1/root{}",join("/",path))))
+        }
+        Some((f.container.clone()?,path.to_owned()))
+    }
+
     fn files_go(&mut self, sel: &Selected, path: &str) {
-        let Some(c) = self.pod.files.container.clone() else { return };
+        let Some((c,source)) = self.file_source(sel,path) else { return };
         if !self.may_exec() {
             return;
         }
@@ -331,13 +355,14 @@ impl KubedogApp {
         let (ctx, ns, pod) = (sel.ctx.clone(), sel.ns.clone(), sel.name.clone());
         self.pod_ask(pod::Ask::List(path.clone()), move |k| {
             // With a slash at the end a link to a folder shows the folder.
-            let p = if path == "/" { path } else { format!("{path}/") };
+            let p = format!("{}/", source.trim_end_matches('/'));
             run_reader(k, &ctx, &ns, &pod, &c, &["ls", "-lAn", "--", &p], LIST_CAP).map(packed)
         });
     }
 
     /// Adds up the folders of the folder that's shown. Only from a click: it reads the size of every file below.
     fn files_measure(&mut self, sel: &Selected) {
+        if self.pod.files.helper.is_some() {return}
         let Some(c) = self.pod.files.container.clone() else { return };
         if !self.may_exec() {
             return;
@@ -410,13 +435,13 @@ impl KubedogApp {
     }
 
     fn files_open(&mut self, sel: &Selected, path: &str) {
-        let Some(c) = self.pod.files.container.clone() else { return };
+        let Some((c,source)) = self.file_source(sel,path) else { return };
         if !self.may_exec() {
             return;
         }
         self.pod.files.view = Some(View_ { path: path.to_string(), content: None, uncovered: false });
-        let (ctx, ns, pod, path) = (sel.ctx.clone(), sel.ns.clone(), sel.name.clone(), path.to_string());
-        self.pod_ask(pod::Ask::Open(path.clone()), move |k| run_reader(k, &ctx, &ns, &pod, &c, &["head", "-c", &(FILE_CAP + 1).to_string(), "--", &path], FILE_CAP).map(packed));
+        let (ctx, ns, pod) = (sel.ctx.clone(), sel.ns.clone(), sel.name.clone());
+        self.pod_ask(pod::Ask::Open(path.to_string()), move |k| run_reader(k, &ctx, &ns, &pod, &c, &["head", "-c", &(FILE_CAP + 1).to_string(), "--", &source], FILE_CAP).map(packed));
     }
 
     pub(super) fn pod_files(&mut self, ui: &mut Ui, sel: &Selected, o: &Value) {
@@ -465,6 +490,13 @@ impl KubedogApp {
         let mut go: Option<String> = None;
         let mut open_file: Option<String> = None;
         let mut measure = false;
+        let mut ask_tools=false;
+        if self.pod.files.helper.is_some() {
+            ui.horizontal_wrapped(|ui|{
+                ui.label("File helper · stops after five minutes");
+                if ui.link("Return to container").clicked(){switch=Some(cur.clone())}
+            });
+        }
         // Container, path, refresh.
         Frame::new().fill(BG_MUTED()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| ui.horizontal(|ui| {
             for c in &running {
@@ -492,7 +524,7 @@ impl KubedogApp {
                     go = Some(here.clone());
                 }
                 let busy = matches!(self.pod.files.sizes, Some(None));
-                ui.add_enabled_ui(!busy, |ui| {
+                ui.add_enabled_ui(!busy && self.pod.files.helper.is_none(), |ui| {
                     if button(ui, if busy { "Adding up…" } else { "Folder sizes" }, false, false) {
                         measure = true;
                     }
@@ -545,6 +577,11 @@ impl KubedogApp {
             }
             Some(Err(e)) => {
                 ui.add(egui::Label::new(RichText::new(e).color(WARNING())).wrap());
+                if e.contains("no “ls”") && sel.kind==Kind::Pods && self.helpers_on(&sel.ctx) && self.pod.files.helper.is_none() {
+                    if companion_tools::file_user(o,&cur).is_some(){
+                        ask_tools=button(ui,"Browse with a helper",false,false);
+                    } else {ui.label("A file helper requires a reported non-root user and a private process namespace.");}
+                }
             }
             Some(Ok(entries)) => {
                 let q = self.pod.files.filter.to_lowercase();
@@ -684,6 +721,17 @@ impl KubedogApp {
             self.pod.files.view = None;
         }
         // Test aid: a picture with the folders added up.
+        if ask_tools {
+            if let Some(user)=companion_tools::file_user(o,&cur) {
+                match self.helper_ready(&sel.ctx) {
+                    Ok(image)=>{
+                        let body=format!("Add a helper from {image} to {}/{} for five minutes? It shares the processes of {cur} as user {user} to read files. It stays listed after it stops.",sel.ns,sel.name);
+                        self.request(Action::FileTools{sel:sel.clone(),uid:o["metadata"]["uid"].as_str().unwrap_or_default().into(),target:cur.clone(),user,image},"Browse files".into(),body,"Add helper",true);
+                    }
+                    Err(e)=>self.toast(e,true),
+                }
+            }
+        }
         if shot && std::env::var("KUBEDOG_SHOT_SIZES").is_ok() && self.pod.files.sizes.is_none() && matches!(self.pod.files.list, Some(Ok(_))) {
             measure = true;
             self.pod.files.by_size = true;
@@ -979,4 +1027,20 @@ mod tests {
         assert!(run_reader(&k, "c", "n", "p", "x", &["rm", "-rf", "/"], 10).unwrap_err().contains("not a reading"));
         assert!(run_reader(&k, "c", "n", "p", "x", &[], 10).is_err());
     }
+}
+
+#[test]
+#[ignore]
+fn files_in_disposable_kind() {
+    let k=nethelp::tests::kind();
+    let sel=Selected{ctx:"kind-kubedog-netlab".into(),kind:Kind::Pods,ns:"default".into(),name:"sample".into()};
+    let uid=std::env::var("KUBEDOG_SAMPLE_UID").unwrap();
+    let image=std::env::var("KUBEDOG_IMAGE").unwrap();
+    let name=nethelp::new_name("files");
+    companion_tools::start(&k,&sel,&uid,&name,&image,&companion_tools::Purpose::Files("sample".into(),65532)).unwrap();
+    let read=|args:&[&str]| run_reader(&k,&sel.ctx,&sel.ns,&sel.name,&name,args,LIST_CAP).unwrap().0;
+    let list=read(&["ls","-lAn","--","/proc/1/root/etc/"]);
+    assert!(parse_ls(&String::from_utf8_lossy(&list)).iter().any(|e|e.name=="kubedog-helper-version"));
+    let file=read(&["head","-c","32","--","/proc/1/root/etc/kubedog-helper-version"]);
+    assert_eq!(String::from_utf8(file).unwrap().trim(),env!("CARGO_PKG_VERSION"));
 }

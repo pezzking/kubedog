@@ -498,6 +498,14 @@ impl KubedogApp {
             }
         }
         cards.sort_by(|a, b| (&a.0.ns, &a.0.name).cmp(&(&b.0.ns, &b.0.name)));
+        if cards.is_empty() && !self.power_off("elastic") && self.reading_custom(CRD) {
+            self.header(ui, true, Some("Elasticsearch".into()), true);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading Elasticsearch clusters…");
+            });
+            return;
+        }
         self.header(ui, true, Some(format!("{} Elasticsearch", cards.len())), true);
         ui.add_space(8.0);
         if cards.is_empty() {

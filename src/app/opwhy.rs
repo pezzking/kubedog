@@ -499,7 +499,7 @@ pub(super) struct PodLine {
     pub done: bool,
 }
 
-fn pod_line(p: &Value) -> PodLine {
+pub(super) fn pod_line(p: &Value) -> PodLine {
     let phase = p["status"]["phase"].as_str().unwrap_or("");
     let mut status = resources::pod_status(p);
     // A pod that failed, whose first container happened to end well (a Tekton task's steps).

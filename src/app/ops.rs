@@ -194,6 +194,21 @@ impl KubedogApp {
         self.lists.get(&Self::custom_list_key(ctx, k)).map(|l| l.items.as_slice()).unwrap_or(&[])
     }
 
+    /// Before discovery and the first list finish, zero is not a resource count.
+    pub(super) fn reading_custom(&self, key: &str) -> bool {
+        let kind = self.crd_index(key).and_then(|i| self.crds.get(i as usize));
+        self.active.iter().filter(|c| self.ctx_shown(c)).any(|c| {
+            let Some(defs) = self.lists.get(&Self::list_key(c, Kind::CustomResourceDefinitions)) else { return true };
+            if defs.fetched.is_none() && defs.error.is_none() {
+                return true;
+            }
+            if let Some(list) = kind.and_then(|k| self.lists.get(&Self::custom_list_key(c, k))) {
+                return list.fetched.is_none() && list.error.is_none();
+            }
+            defs.items.iter().any(|o| name_of(o) == key)
+        })
+    }
+
     /// Why a custom kind's list isn't there, if it isn't.
     pub(super) fn op_missing(&self, key: &str) -> Option<String> {
         let Some(k) = self.crd_index(key).and_then(|i| self.crds.get(i as usize)) else {
@@ -282,6 +297,8 @@ impl KubedogApp {
         self.page_scroll().id_salt(("op", i)).show(ui, |ui| {
             ui.add_space(6.0);
             go = match op.id {
+                _ if !op.images.is_empty() => self.component_page(ui, op),
+                _ if op.inventory => self.inventory_page(ui, op),
                 "openshift" => self.openshift_page(ui),
                 "argo" => self.argo_page(ui),
                 "secrets" => self.secrets_page(ui),
@@ -380,6 +397,19 @@ impl KubedogApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_distinguishes_waiting_from_absence() {
+        let mut app = KubedogApp::new(egui::Context::default(), Some("none".into()));
+        app.active = vec!["shop".into()];
+        let key = "apps.example.com";
+        let defs = KubedogApp::list_key("shop", Kind::CustomResourceDefinitions);
+        assert!(app.reading_custom(key));
+        app.lists.insert(defs.clone(), ListState { fetched: Some(Instant::now()), ..Default::default() });
+        assert!(!app.reading_custom(key));
+        app.lists.get_mut(&defs).unwrap().items.push(serde_json::json!({"metadata":{"name":key}}));
+        assert!(app.reading_custom(key));
+    }
 
     #[test]
     fn summaries_and_order() {

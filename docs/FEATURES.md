@@ -157,6 +157,7 @@ The short version is in the [README](../README.md). This is the whole list.
     the last ten filters. Pages that aren't lists of objects show them faint, filter only on the plain words, and
     say so in the chip's tip. When there's no room for them all in the top bar, a "+3" stands for the rest (its
     tip names them, a click puts them back in the box).
+  - When a resource list has no matches, **Clear filter** removes the search text and chips while keeping the namespace selection.
   - Buttons answer the mouse: lighter under it, and lit for a moment after a click. Copy in a pod's logs also says how many lines it copied.
   - Columns you can show, hide and reorder: the sliders icon at the top right opens a list where you
     drag rows to order them and tick them to show them (or drag the table's headers). Extra columns
@@ -191,31 +192,36 @@ The short version is in the [README](../README.md). This is the whole list.
   before, when that was the start, becomes the last 100 lines once (also from an imported settings file); "10m"
   chosen again after that stays. kubectl counts the
   lines per container (and per pod of a workload), so the page says "of each container" where there are several.
+  - **Display** groups timestamps, source names when available, structured fields and text size. **Wrap** stays on the toolbar.
+    **Copy all** copies the entire retained log, including filtered lines. **Copy shown** respects the filters.
+    **Warnings+** shows warnings, errors and fatal lines. Shift-click a level to isolate it. **All** brings the other levels back without clearing your search.
+    When no lines match, **Reset log filters** clears the text and restores all levels.
+    **Previous** pauses Follow while you read the previous container's logs.
   - A workload's logs, and a pod's with several containers, start every line with where it's from, such as
-    `[pod/web-1/app]`. **Pod names** (or **Container names** for one pod) next to Wrap shows or hides that; it's
+    `[pod/web-1/app]`. **Pod names** (or **Container names** for one pod) under **Display** shows or hides that; it's
     remembered, and also in Settings > Logs. While hidden it isn't searched by the filter and isn't in what Copy
     gives. Side by side, the same switch is there when a pod shows several containers.
   - The text typed in the filter box is marked in every line that has it (dark letters on bright yellow, so it
     stands out on warning and error lines too), in any case, and the page says how many
-    lines have it ("340 lines, 12 with it"). **Highlight only** next to the box keeps every line on screen and
+    lines have it ("12 matches · 340 lines"). **Highlight only** next to the box keeps every line on screen and
     only marks the text, so you see what happened around it; it's remembered. The same box and switch work on
     the logs of pods side by side and on their merged list.
   - The ↑ and ↓ buttons next to the count (or Enter and Shift+Enter in the box) go to the line with the text
     before and the next one, round at the ends; the line gone to gets a ground of its own and the count says
     "3 of 12 with it". From the end of a log, ↑ goes to the last one. Side by side, the lines of all pods are gone
     through in time order: the pod with the line scrolls to it and, with Scroll together, the others to that moment.
-  - **Fields** (next to Wrap) shows JSON lines, and `key=value` (logfmt) lines with a level, time or message, as
+  - **Display → Fields** shows JSON lines, and `key=value` (logfmt) lines with a level, time or message, as
     their level, their time (without the day) and their message, then the other fields as small `key=value` chips
     (nested ones as `trace.id`). Up to six are shown, then "+4 more"; a click on the line shows all of them, one
     under the other, and a click again closes it. A click on a field's value puts it in the filter box, to see only
     the lines with it. Other lines are shown as they are. It works on a pod's logs, side by side and merged; it
     isn't saved, and Copy still copies the lines as kubectl gave them.
   - **Marked lines:** a click in the narrow gutter in front of a line marks it (a bar in the accent colour), again
-    unmarks it. "Marked 2" next to Clear lists them (time, level and message, or the line's start; side by side,
+    unmarks it. "Marked 2" beside the search controls lists them (time, level and message, or the line's start; side by side,
     with the pod's short name) and a click goes to one; "Unmark all" is at the end of the list. A marked line
     hidden by the filter or the levels is greyed in the list. Marks live only in memory, with that log: reading the
     log again, Clear, or leaving it forgets them, and they're never saved (logs can hold secrets).
-  - **Download** (next to the Since box, also on the pods side by side) saves a log as a file in Downloads
+  - **Download** (beside **Copy all** or **Copy shown** for multiple pods) saves a log as a file in Downloads
     (`<pod>[-<container>]-<YYYYMMDD-HHMMSS>.log`, the time in UTC; the home folder when there is no Downloads; never
     replacing a file, a second one gets -2, -3; readable by you only). The menu has **What's shown** (the lines in the view
     now: levels that are switched off aren't in it, and the filter hides lines unless Highlight only is on), **Only
@@ -332,7 +338,7 @@ The short version is in the [README](../README.md). This is the whole list.
   OVN itself, not yet in a cluster.) **Packets:** opens pcap and pcapng files and says what went wrong in them, from
   headers only: names not found, refused and unanswered connections, resets, packets sent again, TLS alerts,
   packets that are too big; each conversation as a picture of arrows. None of it goes to AI. **Helpers** (off for every
-  cluster until switched on in Settings > Superpowers > Network > Health (Network Lab), then behind the lock and a confirmation): a short
+  cluster until switched on in Settings > Helpers, then behind the lock and a confirmation): a short
   capture at a pod or node, and tests beside an app that has no tools, from a namespace or from a node. A helper has
   Kubedog's label only, no token, ends by itself and is removed. (Tried in a kind cluster, not on OpenShift.)
 - **Shell:** full-size terminals, each set up for one cluster: kubectl, helm, argocd (`acd` uses your cluster rights
@@ -691,8 +697,12 @@ The short version is in the [README](../README.md). This is the whole list.
 - **Settings > Superpowers:** Auto, On or Off for each; Off reads nothing for it. Where several pages were made one (Monitoring), the
   merged superpower is a heading and the switches of its tabs sit indented under it, with the same ids as before, so what was
   chosen earlier still holds.
-- **Superpowers:** a sidebar section under Workloads with what the open clusters really have:
-  Monitoring, Postgres, Elasticsearch, Pulsar, Silo, vLLM, Dex. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
+- **Superpowers → Overview** shows available pages by category. Open a card or resume the last Superpower. Search reaches pages in folded groups. Categories without visible pages disappear.
+  An amber dot indicates an unready pod in a supported component or S3 page. Counts use loaded Kubernetes pod conditions in the selected namespaces. Missing counts give no assurance about service health.
+- Kubedog remembers sidebar expansion, starred pages in the order added, Superpower switches, the last page, the last Superpower and namespace selections by active kubeconfig context. Each combination of ticked contexts has its own layout, independent of order. Focusing one context through the namespace filter keeps the combined layout.
+  Existing stars and switches seed new layouts. Settings changed before connecting set defaults for future layouts. Appearance stays global. Typed filters are kept only in memory while switching contexts.
+- **Superpowers** includes tools discovered in the open clusters, including
+  Monitoring, Postgres, Elasticsearch, Pulsar, S3 storage, vLLM, Dex. Needs a look, Incident Room, Ai Agent, Readiness, Security, Network (with its tabs: the Network Lab, Gateways when found, MetalLB when found), Shell
   Pod Hive, Releases and Autoscaling are always there.
 - **Pod Hive:** a honeycomb of pods, filled as far as each uses its memory or CPU limit (by namespace,
   workload or node), usage over time, workloads close to their limits, workloads that ask for far more
@@ -833,6 +843,12 @@ The short version is in the [README](../README.md). This is the whole list.
   metric templates and alert providers. Reading only.
 - **Pulsar:** topics with their writers and readers, waiting messages, brokers, health checks. Found by
   its pods (the Helm chart, or a standalone pod).
+- **S3 storage** groups object stores running inside Kubernetes. The existing Silo switch and saved page still work.
+  Ceph RADOS Gateway (including Rook), SeaweedFS S3, RustFS, Garage, NooBaa, MinIO AIStor, Zenko CloudServer, VersityGW and Cloudian HyperStore endpoints appear as pod rows with their Kubernetes state, restarts and node.
+  Select a row to inspect the pod. Detection uses known images and gateway roles, so custom deployments may be missed.
+  Kubedog recognizes the AIStor image path `minio/aistor/minio` and treats both `pgsty/minio` and `pgsty/silo` as Silo.
+  HyperStore matches `hyperstore-s3` or `cloudian-hyperstore-s3` images, or pods named by the `app.kubernetes.io/name` label as `hyperstore` or `cloudian-hyperstore` with an S3 component, container or port. Private images can also be identified by the pod label `kubedog.io/s3-provider=cloudian-hyperstore`. Kubedog never writes labels.
+  These rows never use MinIO credentials or query bucket APIs. Hosted services are outside this view.
 - **Silo and MinIO** (S3 storage in the cluster; Silo is MinIO's community-kept continuation and answers the same
   way): whether it can be written to and read (its quorum), nodes and drives that don't answer, healing, how full it
   is, its buckets with size, objects and quota (largest first, near their quota marked), each pod's drives, and the
@@ -1042,6 +1058,8 @@ The short version is in the [README](../README.md). This is the whole list.
     until they're allowed for the session.
   - Every change asks for confirmation first.
 - **Shells:** a built-in terminal docked at the bottom (⌘J), or your terminal app.
+  - The terminal starts at 40% of the window height. Drag the divider to adjust it.
+    Each tab has its own × button inside it.
   - Every shell opened there is a tab. A right-click on a tab: **Close**, **Close all others**, **Close all**, and
     **Side by side (up to 4)**: the shown one and the ones before it next to each other, each with its name; typing
     goes to the one clicked, which is framed. **One at a time** (in the menu and at the right of the tabs) goes
@@ -1085,9 +1103,138 @@ The short version is in the [README](../README.md). This is the whole list.
     free to be claimed). One list, worst first; a click opens the claim or the volume. What your account can't
     read is named instead of shown as "none".
 - **Comfort:**
+  - New installations start with the Dark theme, Blue accent and Inter at size 16. Upgrades keep your appearance settings.
   - Back and Forward as in a browser: ⌘[ ⌘] or ⌘← ⌘→ (Alt+← Alt+→ elsewhere) and the mouse's side buttons, all the same as the ← on a page;
   - picks up where you left off (clusters, page, namespace, zoom, window size);
   - themes Auto (follows the system), Dark, Light and Sand, and apart from that a colour for names,
     links and buttons: orange, blue, green, teal, purple, pink or grey;
   - five fonts (Ubuntu, Inter, IBM Plex Sans, Atkinson Hyperlegible, JetBrains Mono) and seven text sizes;
   - a macOS menu bar, "G then a letter" page shortcuts, and ⌃1–9 for cluster groups.
+
+
+## Component and operator inventories
+
+Settings → Superpowers offers Auto, On and Off per page. Auto uses the available pod list for component pages and looks for instances of installed resource kinds for operator pages. On makes a page available even without a match. Off stops reads for that page. Other pages can still use the same Kubernetes resources.
+
+Component pages match known container image names. Renamed images can be missed and an unrelated image with the same name can match. Completed pods are excluded. Readiness, node and restart counts describe pods. They do not prove application health, replication, model availability, vault seal state or downstream cluster connectivity. Select a row to inspect the pod. No application credentials or service connections are needed.
+
+| Page | Components |
+|---|---|
+| Vault & OpenBao | Vault and OpenBao |
+| Data stores | Cassandra, CockroachDB, ClickHouse, Milvus, IndentiaDB and Apache Jena Fuseki |
+| Inference servers | Ollama, SGLang, Text Embeddings Inference, Triton and LMCache. vLLM retains its own page. |
+| NVIDIA components | GPU Operator, Network Operator, DRA driver, Confidential Computing Manager, NIM Operator and DCGM Exporter |
+| Network services | CoreDNS, ExternalDNS, Traefik, NGINX Ingress, Cilium, Envoy Gateway and Istio |
+| Telemetry | OpenTelemetry Collector, Grafana, Loki, Tempo, Jaeger and kube-state-metrics |
+| Runtime security | OPA, Trivy and Falco |
+| Platform tools | Backstage, OpenCost and Kubecost |
+| Registry & delivery | Harbor, Spegel, vCluster and Goldilocks |
+| Service runtimes | Linkerd, Dapr, NATS and SPIRE |
+| Rancher | Server and agent pods visible in the selected clusters |
+
+Component diagnostics use the named container's status, including image pulls, startup failures, crash loops and memory terminations. Additional clues include GPU limits, PVC mounts, component roles and configured readiness probes. For unready pods, Kubedog shows the most recent recognised warning in the past 30 minutes by pod UID. It does not show the raw event message in the diagnostics column.
+
+The Services table matches selectors to component pods in the same context and namespace. Counts cover every backend of the matched Service. An unreadable EndpointSlice list means unknown. Services publishing unready addresses are marked separately. Select a row to inspect the Service.
+
+Vault and OpenBao show seal and active state when published as Kubernetes labels. These labels can lag behind the application. No requests are sent to the vault. When available, related operator tables show Rancher connections, database and NVIDIA resources, Cilium address pool conflicts, collector and telemetry resources, vertical scaling recommendations and Rook or NooBaa object stores. They are read only while the relevant page is open. These are separate resource lists, not inferred ownership links.
+
+Operator pages show Kubernetes status, controller signals, age and up to two standard columns from the installed definitions. Select a row for the resource. Conditions depend on the operator version. A missing status is unknown.
+
+- **KServe** lists inference services, LLM inference services and serving runtimes. **Inference pools** covers both inference pool API groups.
+- **KubeRay** lists Ray services, clusters and jobs. **LeaderWorkerSet** lists worker groups. **Kueue** lists cluster queues, local queues and resource flavors.
+- **Elastic observability** lists ECK Kibana, APM Server, Agent, Beat and Logstash resources.
+- **CSI snapshots** lists snapshots, content and classes. Snapshot errors take precedence over readiness. **LINSTOR (Piraeus)** lists clusters and satellite configurations. **Trident Operator** lists orchestrators.
+- **KubeVirt** lists virtual machines and instances. **Argo Rollouts** lists rollouts and analysis runs. **Knative Serving** lists services, revisions and routes.
+
+
+When status fields are available, the diagnostics column distinguishes outdated observations, inactive queues, unavailable workers, failed Ray Serve applications, failed model copies, Elasticsearch association failures, paused rollouts, failed analysis metrics, intentionally stopped VMs and Knative scale-to-zero. Inference pools count matching non-terminating pods in the pool namespace using label selectors. This does not test inference requests. No new application login, control action or external network destination is involved.
+
+### What the additional checks mean
+
+- **Vault and data stores** group active labels by StatefulSet UID. A partial set of labels leaves the leader count uncertain. Mounted claims show binding, resizing and provisioned capacity. Recent pod events distinguish missing Secrets or ConfigMaps, attachment failures, access denials and timeouts. Event text and Secret names stay out of these summaries.
+- **Rancher** separates Ready, Connected and Provisioned conditions and their transition ages. Provisioning resources refer to management clusters by explicit ID. Switching requires a unique existing context with the same HTTPS proxy prefix and exact downstream ID. No kubeconfig or token is downloaded. Fleet bundles and individual deployments report rollout counts and revision mismatches independently.
+- **Serving** checks KServe pod labels, inference pool selectors and endpoint picker Services. Ray Serve reports the active RayCluster when identified. LeaderWorkerSet uses group labels to compare visible membership with requested group size. Kueue reports workload quota, admission and eviction. KAI placement and Karpenter provisioning are distinct from model readiness.
+- **Storage and delivery** link source claims from snapshots and match StorageClasses by CSI provisioner for LINSTOR and Trident. KubeVirt instances and rollout ReplicaSets must match controller UID and namespace. Ceph RGW counts use Rook gateway labels. These counts do not measure backend health. Knative shows reported traffic shares.
+- **Routing, policy and recovery** show Gateway programming, HTTPRoute acceptance and reference resolution, policy and Trivy summary counts, and Velero restore results separately from backups. Missing controller reports do not establish success. Only installed related kinds are requested when visiting a page.
+
+### Helpers, timings and sign-in
+
+**Settings → Helpers** has a master switch and a choice per cluster. Existing enabled clusters retain their selection.
+Local helper permissions and image choices stay out of settings transfers. OpenShift keeps its own tools image by default.
+Other clusters keep the existing netshoot default. For a custom mirror without a tag, Kubedog uses the app version.
+Use a fixed tag or digest when the mirror uses a different scheme. The DNS test creates a short-lived pod without a
+service account token, asks for the addresses of kubernetes.default and requests deletion even on failure. Cleanup
+lists recognised helper pods from the current pod inventory and requires confirmation for each cluster.
+
+The following actions require an unlocked cluster and confirmation.
+
+- **Tools shell** opens the built-in terminal using exec in a non-root pod in the configured namespace for up to 15 minutes. It has no service account token. The shell runs separately from the pod’s main process so its output does not go into the pod log. Exit to request removal. If the terminal disconnects, check Helpers for leftover pods.
+- **Network Lab → Packets** uses an ephemeral container in the selected pod by default. It runs as root with all capabilities dropped except `NET_RAW`. The output travels over exec. No automatic retry with higher privileges. The explicit node option creates a privileged pod with host networking and host PID access. Capturing a host-network pod through the node covers the whole node.
+- **Pod → Files** can offer a five-minute helper when `ls` is missing. It requires a reported non-root user and a private process namespace. The helper targets that container as the same user and reads through `/proc/1/root`. File previews keep the usual blurring. Folder-size scans are disabled in this mode. Runtime support and file permissions can still prevent access.
+- **Claim → Overview** can measure an unused, bound filesystem claim. Kubedog checks the claim UID and pod references again, mounts it read-only and runs `df`. Attaching it can delay a workload that starts at the same time. Pending and block claims are excluded.
+
+Separate helper pods have the label `kubedog-helper=netlab`. They require create, get, exec and delete permissions for the operation. Ephemeral containers need permission to patch `pods/ephemeralcontainers` and use exec. They stop automatically and remain listed until the original pod goes away.
+
+For an offline cluster, verify the release checksums and load the archive for the Linux node architecture with `docker load -i <archive.tar>`. Mirror the loaded image to a registry reachable from the cluster. Set the repository and tag or digest under **Settings → Helpers**. Loading an image on the desktop alone does not install it on cluster nodes.
+
+**General → Refresh → Measure** gives a separate reading for each cluster. Copy timings omits cluster names,
+addresses and error text. Missing AWS or Google executables are identified separately from expired logins.
+Where native cloud login is available, the alternative opens the relevant sign-in form and waits for user input.
+
+For AWS China, choose a local profile, keys or IAM Identity Center for that partition and enter `cn-north-1` or `cn-northwest-1`.
+The EKS and STS endpoints use the AWS China suffix. Browse [Beijing endpoints](https://docs.amazonaws.cn/en_us/general/latest/gr/endpoints-Beijing.html)
+and [Ningxia endpoints](https://docs.amazonaws.cn/en_us/general/latest/gr/endpoints-Ningxia.html).
+The [China sign-in](https://docs.amazonaws.cn/en_us/aws/latest/userguide/iam-identity-center.html) uses its regional device and portal endpoints. Add other AWS regions separately.
+AWS account and role lists and the Google project picker follow continuation tokens. A repeated token stops the read with an error.
+
+Flux compares the full applied revision of a Kustomization against its referenced source artifact before shortening
+the revision for display. A difference may be temporary during reconciliation. VPA comparisons match containers by
+name in the referenced Deployment, StatefulSet or DaemonSet. NVIDIA operand counts come from the owning DaemonSet.
+Exporter visibility alone supplies no GPU measurements or proof of attestation.
+
+Inference pools list HTTPRoutes with explicit InferencePool references. The lookup preserves API group,
+namespace and cluster and skips zero-weight backends. Parent status describes the whole route. A ready
+endpoint picker or a ready llm-d pod does not prove that inference requests succeed.
+
+S3 storage also shows claims mounted by server containers and Services selecting their pods.
+Endpoint counts describe those Services. A bound claim only gives provisioned capacity, and a ready
+gateway cannot establish replication health or free space behind it.
+
+### Additional evidence on component pages
+
+- Workload checks follow controller UIDs in the same context and namespace. A pod may be ready while
+  its StatefulSet, Deployment or DaemonSet has fewer ready replicas than requested. Hover over the pod
+  row for the full diagnosis. Missing counts remain unknown.
+- Cassandra displays rack and datacenter labels. Medusa jobs show per-node progress and failures, and
+  backup records compare finished nodes with the total. These records cannot prove recoverability.
+  ClickHouse shows shard and replica labels. Milvus, telemetry services and service runtimes show
+  component or instance labels where available.
+- The GPU page lists each allocated device by claim, request, driver and pool. The existing waiting
+  table explains claims without allocations. Allocation and utilisation are separate measurements.
+- Network services groups explicit ExternalDNS hostname annotations on Ingresses and Services within
+  each cluster. Shared declarations may be intentional. This check never queries a DNS provider.
+- Registry and delivery shows current image pull failures with explicit registry hosts. Matching a
+  Harbor route requires an exact Ingress host, a backend Service and a matching Harbor pod selector.
+  The endpoint count describes the Service. A matching host alone does not establish a cause.
+
+**DNS tests** in Settings → Helpers use the cluster resolver or a selected running kube-dns pod
+visible in the current inventory in kube-system. Each test requires confirmation and reports the
+slowest DNS response time. A direct query can be blocked by network policy even if the resolver works.
+
+**AWS web identity** supports an AWS profile with a role ARN and a signed OIDC token file directly
+under `~/.aws/web-identity/`. Use an absolute path or a path beginning with `~/`. The file must be
+regular, with no symlink at the file or web-identity directory. Kubedog reads it on demand, sends
+the token in the HTTPS body to regional STS and does not copy it into settings. External credential
+programs are never started. See the [AWS web identity API](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html).
+
+Timing reports now separate time to the first row from remaining list time and show the number of
+active watches per cluster. Inference pool counts are cached per namespace and selector for the
+lifetime of the current pod list and reset on list updates.
+
+
+### Linked diagnostics
+
+- Inference routes show ready pods selected by each visible pool alongside parent conditions. A ready pod does not confirm a successful model request.
+- Database, telemetry and NVIDIA operators show rollout counts for directly controlled Deployments, StatefulSets and DaemonSets. These links require matching controller UIDs within a cluster and namespace. Missing status remains unknown.
+- The S3 view can show owning workload counts, Ceph health and cluster-wide capacity with the operator's timestamp. A gateway links to a Ceph cluster only with an explicit matching controller reference. Capacity and health belong to the cluster, not individual buckets.
+- With live lists and Incident Room enabled, Deployments and StatefulSets can keep using free watch slots in the background. Foreground lists take priority within the same eight-watch limit. The regular refresh remains available when watches cannot run.

@@ -80,3 +80,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Diagnostic helper image
+
+The separate helper image uses [Alpine Linux](https://alpinelinux.org/) and its package repositories.
+The recipe in `helper/Dockerfile` lists the requested packages. Each package retains its own licence.
+The installed package inventory is in `/etc/kubedog-packages`. See the [Alpine package sources](https://gitlab.alpinelinux.org/alpine/aports) and [source archives](https://distfiles.alpinelinux.org/distfiles/). Use `apk info --license <package>` inside the image
+to inspect package licences. Review source distribution obligations before redistributing this image.

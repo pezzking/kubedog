@@ -438,6 +438,9 @@ impl KubedogApp {
 
     /// Confirmed.
     pub(super) fn start_tries(&mut self, v: Vec<Try>) {
+        if v.iter().any(|t|t.helper.as_ref().is_some_and(|h|self.helper_ready(&t.ctx).as_ref().ok()!=Some(&h.image))){
+            return self.toast("Helper settings changed. Review the test again.".into(),true);
+        }
         let t = &mut self.netlab.tries;
         if t.queue.is_empty() && t.running == 0 {
             t.total = 0;

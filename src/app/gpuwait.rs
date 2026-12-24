@@ -194,6 +194,12 @@ pub(super) fn devices(slices: &[Value]) -> Vec<Device> {
     out
 }
 
+fn assignments(cl:&Value)->impl Iterator<Item=(&str,&str,&str,&str)>{
+    cl["status"]["allocation"]["devices"]["results"].as_array().into_iter().flatten().filter_map(|r|{
+        Some((r["request"].as_str().unwrap_or("—"),r["driver"].as_str()?,r["pool"].as_str()?,r["device"].as_str()?))
+    })
+}
+
 /// Devices given to claims: (driver, pool, device).
 pub(super) fn taken(claims: &[Value]) -> HashSet<(String, String, String)> {
     claims
@@ -433,6 +439,20 @@ impl KubedogApp {
         }
     }
 
+    pub(super) fn allocated_devices(&self)->Vec<Item>{
+        let mut rows=vec![];
+        for c in self.active.iter().filter(|c|self.ctx_shown(c)){
+            let Some(Ok(v))=self.answer(&Self::dra_key(c)) else{continue};
+            let Some(claims)=v["claims"]["items"].as_array() else{continue};
+            for cl in claims.iter().filter(|cl|self.ns_ok(ns_of(cl))){
+                for (request,driver,pool,device) in assignments(cl){
+                    rows.push(Item::new(Tone::Info,vec![self.full_name(c,cl),request.into(),driver.into(),pool.into(),device.into()]));
+                }
+            }
+        }
+        rows
+    }
+
     /// Pods and device claims that wait for a GPU, with why; and what couldn't be read or looked at.
     pub(super) fn gpu_waits(&self) -> (Vec<Item>, Vec<String>) {
         let (mut items, mut notes) = (vec![], vec![]);
@@ -589,6 +609,12 @@ mod tests {
         assert_eq!(cel(r#"device.attributes["gpu.example.com"].model.startsWith("A")"#, &d), None);
     }
 
+    #[test]
+    fn assigned_devices_keep_request_and_driver(){
+        let claim=json!({"status":{"allocation":{"devices":{"results":[{"request":"gpu","driver":"gpu.example.com","pool":"node-1","device":"card-1"},{"device":"unknown"}]}}}});
+        assert_eq!(assignments(&claim).collect::<Vec<_>>(),[("gpu","gpu.example.com","node-1","card-1")]);
+        assert_eq!(assignments(&json!({})).count(),0);
+    }
     #[test]
     fn claims_that_wait() {
         let class = json!({"metadata": {"name": "gpu.example.com"}, "spec": {"selectors": [{"cel": {"expression": "device.driver == \"gpu.example.com\""}}]}});

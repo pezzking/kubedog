@@ -37,6 +37,11 @@ mod face;
 mod work;
 mod objects;
 mod powers;
+mod power_menu;
+mod components;
+mod diagnostics;
+mod evidence;
+mod service_checks;
 mod ops;
 mod argo;
 mod argoview;
@@ -90,6 +95,8 @@ mod nettry;
 mod ovntrace;
 mod packets;
 mod nethelp;
+mod companion_tools;
+mod helper_pods;
 mod picks;
 mod shells;
 mod split;
@@ -159,9 +166,10 @@ const METRICS_EVERY: Duration = Duration::from_secs(15);
 const REFRESH_CHOICES: [u64; 5] = [2, 5, 10, 30, 60];
 const METRICS_CHOICES: [u64; 4] = [10, 15, 30, 60];
 /// Pages that can open first after connecting: (setting value, label).
-const FIRST_PAGES: [(&str, &str); 6] = [
+const FIRST_PAGES: [(&str, &str); 7] = [
     ("pods", "Pods"),
     ("cluster", "Cluster overview"),
+    ("powers", "Superpowers overview"),
     ("workloads", "Workloads overview"),
     ("deployments", "Deployments"),
     ("nodes", "Nodes"),
@@ -172,6 +180,7 @@ const FIRST_PAGES: [(&str, &str); 6] = [
 enum View {
     ClusterOverview,
     WorkloadsOverview,
+    PowerOverview,
     Resource(Kind),
     PortForwards,
     Helm,
@@ -230,6 +239,12 @@ struct ListState {
     error: Option<String>,
     items: Vec<Value>,
     positions: HashMap<String, usize>,
+    warnings_by_uid: std::sync::OnceLock<diagnostics::Warnings>,
+    pull_errors: std::sync::OnceLock<Vec<(usize,String)>>,
+    pool_counts: std::cell::RefCell<HashMap<(String,String),(usize,usize)>>,
+    relations: std::sync::OnceLock<evidence::Relations>,
+    components: std::sync::OnceLock<components::Index>,
+    s3: std::sync::OnceLock<Vec<(usize, &'static str)>>,
     by_name: std::sync::OnceLock<HashMap<(String, String), usize>>,
     endpoints: std::sync::OnceLock<HashMap<(String, String), (usize, usize)>>,
     rows: Vec<Row>,
@@ -243,6 +258,12 @@ struct ListState {
 
 impl ListState {
     fn invalidate_lookups(&mut self) {
+        self.warnings_by_uid.take();
+        self.pull_errors.take();
+        self.pool_counts.get_mut().clear();
+        self.relations.take();
+        self.components.take();
+        self.s3.take();
         self.by_name.take();
         self.endpoints.take();
     }
@@ -488,6 +509,11 @@ enum Action {
     /// Tests from inside pods (Network Lab), all in one cluster.
     NetTry { tries: Vec<nettry::Try> },
     /// Several objects of a list, all in one cluster.
+    HelperShell {ctx:String,ns:String,image:String},
+    MeasureClaim {sel:Selected,uid:String,image:String},
+    FileTools { sel: Selected, uid:String, target:String, user:i64, image:String },
+    HelperDns { ctx: String, ns:String, image:String, target:Option<nethelp::DnsPod> },
+    RemoveHelpers { ctx: String, pods: Vec<(String, String, String)> },
     Many { ctx: String, what: picks::What, verb: picks::Verb, items: Vec<picks::Key3> },
     /// A capture of packets (Network Lab).
     Grab { grab: Box<packets::Grab> },
@@ -512,11 +538,11 @@ impl Action {
             | Action::Apply(s, _)
             | Action::Patch(s, _) => &s.ctx,
             Action::HelmUninstall { ctx, .. } => ctx,
-            Action::Many { ctx, .. } => ctx,
+            Action::HelperShell{ctx,..} | Action::HelperDns {ctx,..} | Action::RemoveHelpers {ctx,..} | Action::Many { ctx, .. } => ctx,
             Action::OvnTrace { ask } => &ask.ctx,
             Action::Grab { grab } => &grab.ctx,
             Action::NetTry { tries } => tries.first().map(|t| t.ctx.as_str()).unwrap_or(""),
-            Action::Run { sel, .. } | Action::Create { sel, .. } => &sel.ctx,
+            Action::MeasureClaim{sel,..} | Action::FileTools {sel,..} | Action::Run { sel, .. } | Action::Create { sel, .. } => &sel.ctx,
             Action::DeleteRaw { ctx, .. } | Action::Cnpg { ctx, .. } => ctx,
         }
     }
@@ -719,6 +745,8 @@ pub struct KubedogApp {
     /// API groups unfolded in the sidebar.
     crd_open: HashSet<String>,
     custom_sel: Option<crds::CustomSel>,
+    layout_key: String,
+    layout_filters: HashMap<String, (String, String, String)>,
     powers: powers::Powers,
     ai: ai::AiState,
     companion: companion::Companion,
@@ -766,7 +794,6 @@ pub struct KubedogApp {
     served: HashMap<String, login::Served>,
     /// Whether there's a Pulsar, for a state of the pod lists.
     pulsar_seen: std::cell::Cell<(u64, bool)>,
-    silo_seen: std::cell::Cell<(u64, bool)>,
     vllm_seen: std::cell::Cell<(u64, bool)>,
     redis_seen: std::cell::Cell<(u64, bool)>,
     /// What's being typed in a cluster's namespaces box (context -> text).
@@ -914,6 +941,8 @@ impl KubedogApp {
             crd_filter: String::new(),
             crd_open: HashSet::new(),
             custom_sel: None,
+            layout_key: String::new(),
+            layout_filters: HashMap::new(),
             powers: Default::default(),
             ai: Default::default(),
             companion: Default::default(),
@@ -951,7 +980,6 @@ impl KubedogApp {
             aqua: aqua::Aqua::default(),
             served: HashMap::new(),
             pulsar_seen: std::cell::Cell::new((0, false)),
-            silo_seen: std::cell::Cell::new((0, false)),
             vllm_seen: std::cell::Cell::new((0, false)),
             redis_seen: std::cell::Cell::new((0, false)),
             open_columns: false,
@@ -1501,6 +1529,7 @@ impl KubedogApp {
             View::Resource(Kind::NetworkPolicies) => vec![Kind::NetworkPolicies, Kind::Pods],
             View::Resource(k) => vec![k],
             View::ClusterOverview => vec![Kind::Nodes, Kind::PersistentVolumes, Kind::Namespaces, Kind::CustomResourceDefinitions, Kind::Pods, Kind::Events, Kind::Deployments],
+            View::PowerOverview => vec![],
             View::WorkloadsOverview => vec![
                 Kind::Pods,
                 Kind::Deployments,
@@ -1513,7 +1542,16 @@ impl KubedogApp {
                 Kind::Events,
             ],
             View::PortForwards | View::Helm | View::Settings | View::Custom(_) => vec![],
-            View::Postgres | View::Elastic | View::Pulsar | View::Silo => vec![Kind::Pods],
+            View::Postgres | View::Elastic | View::Pulsar => vec![Kind::Pods],
+            View::Silo if self.power_off("silo") => vec![],
+            View::Silo if self.silo_sel.is_some() => vec![Kind::Pods],
+            View::Silo => {
+                let mut kinds=vec![Kind::Pods,Kind::Services,Kind::EndpointSlices,Kind::PersistentVolumeClaims];
+                for c in self.active.iter().filter(|c|self.ctx_shown(c)) {
+                    if let Some(pods)=self.readable_list(c,Kind::Pods).filter(|l|l.error.is_none()) {pods.component_kinds("silo",&mut kinds)}
+                }
+                kinds
+            },
             View::Vllm => self.vllm_kinds(),
             View::Dex => self.dex_kinds(),
             View::Releases => self.releases_kinds(),
@@ -1908,6 +1946,12 @@ impl KubedogApp {
                         self.helm.insert(key, (false, r));
                     }
                 }
+                Msg::ToolsClosed(result) => {
+                    if let Err(e)=result {self.toast(format!("Tools shell failed: {e}"),true)}
+                }
+                Msg::ToolsReady{ctx,ns,name,image,session} => {
+                    self.attach_tools(&ctx,&ns,&name,&image,session);
+                }
                 Msg::ActionDone { what, result } => {
                     self.busy = self.busy.saturating_sub(1);
                     match result {
@@ -2073,6 +2117,26 @@ impl KubedogApp {
             self.start_tries(tries);
             return;
         }
+        if let Action::HelperShell{ctx,ns,image}=&action {
+            self.helper_shell(ctx,ns,image);
+            return;
+        }
+        if let Action::MeasureClaim{sel,uid,image}=action {
+            self.measure_claim(sel,uid,image);
+            return;
+        }
+        if let Action::FileTools {sel,uid,target,user,image} = action {
+            self.start_file_tools(sel,uid,target,user,image);
+            return;
+        }
+        if let Action::HelperDns {ctx,ns,image,target}=&action {
+            self.start_helper_dns(ctx,ns,image,target.clone());
+            return;
+        }
+        if let Action::RemoveHelpers {ctx,pods}=&action {
+            self.remove_helpers(ctx,pods);
+            return;
+        }
         if let Action::Many { ctx, what, verb, items } = &action {
             self.start_many(ctx, what, *verb, items);
             return;
@@ -2087,7 +2151,7 @@ impl KubedogApp {
         }
         self.busy += 1;
         match action {
-            Action::DeleteRaw { .. } | Action::NetTry { .. } | Action::OvnTrace { .. } | Action::Grab { .. } | Action::Many { .. } => {}
+            Action::MeasureClaim{..} | Action::HelperShell{..} | Action::FileTools { .. } | Action::HelperDns { .. } | Action::RemoveHelpers { .. } | Action::DeleteRaw { .. } | Action::NetTry { .. } | Action::OvnTrace { .. } | Action::Grab { .. } | Action::Many { .. } => {}
             Action::Create { sel, manifest, what } => {
                 let args: Vec<String> = ["--context", &sel.ctx, "create", "-f", "-"].iter().map(|x| x.to_string()).collect();
                 self.spawn(move |k| Msg::ActionDone { what, result: k.run_with_input(&args, &manifest) })
@@ -2432,6 +2496,7 @@ impl KubedogApp {
 
     /// Away with the sample cluster and everything read from it.
     pub(crate) fn leave_demo(&mut self) {
+        self.leave_layout();
         self.demo = false;
         self.contexts.clear();
         self.active.clear();
@@ -3043,6 +3108,7 @@ fn view_from_name(name: &str) -> Option<View> {
     let simple = [
         View::ClusterOverview,
         View::WorkloadsOverview,
+        View::PowerOverview,
         View::PortForwards,
         View::Helm,
         View::Settings,
@@ -3083,6 +3149,7 @@ fn view_from_name(name: &str) -> Option<View> {
 fn first_page_view(v: &str) -> View {
     match v {
         "cluster" => View::ClusterOverview,
+        "powers" => View::PowerOverview,
         "workloads" => View::WorkloadsOverview,
         "deployments" => View::Resource(Kind::Deployments),
         "nodes" => View::Resource(Kind::Nodes),
@@ -3256,6 +3323,7 @@ pub(crate) struct Prefs {
     font: String,
     text_size: u8,
     /// Where the person was when Kubedog closed, to carry on from there.
+    layouts: HashMap<String, power_menu::Layout>,
     session: Session,
     /// Where the Ai Agent reports to (never a secret: those are in the keychain, see report.rs).
     channels: Vec<report::Channel>,
@@ -3264,7 +3332,8 @@ pub(crate) struct Prefs {
 }
 
 /// The page, namespace, cluster pick, zoom and folded sidebar groups of the last session.
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct Session {
     view: String,
     ns: Option<String>,
@@ -3277,7 +3346,8 @@ pub(crate) struct Session {
 }
 
 /// A choice in the namespace menu: one namespace, several, and with several clusters open, which one.
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct NsPick {
     ns: Option<String>,
     multi: Vec<String>,
@@ -3388,15 +3458,16 @@ impl Default for Prefs {
             ctx_namespaces: HashMap::new(),
             rights: Value::Null,
             theme: "dark".into(),
-            accent: "orange".into(),
+            accent: "blue".into(),
             logins: vec![],
             grafana: HashMap::new(),
             authorities: String::new(),
             proxmox: vec![],
             aqua: HashMap::new(),
             netlab: nethelp::Prefs::default(),
-            font: "ubuntu".into(),
+            font: "inter".into(),
             text_size: crate::theme::NORMAL_TEXT,
+            layouts: HashMap::new(),
             session: Session::default(),
             channels: vec![],
             report_names: HashMap::new(),
@@ -3419,6 +3490,8 @@ fn prefs_from_json(v: &Value) -> Prefs {
         v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
     };
     let d = Prefs::default();
+    // A nonempty legacy file can imply Orange and Ubuntu even without explicit keys.
+    let fresh = v.is_null() || v.as_object().is_some_and(|o| o.is_empty());
     let terminal_chosen = v["terminal_chosen"].as_bool().unwrap_or(false);
     Prefs {
         contexts: strs("contexts"),
@@ -3471,6 +3544,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
             Some("start") => "start".into(),
             _ => d.startup.clone(),
         },
+        layouts: serde_json::from_value(v["layouts"].clone()).unwrap_or_default(),
         session: Session {
             view: v["session"]["view"].as_str().unwrap_or("").to_string(),
             ns: v["session"]["ns"].as_str().map(String::from),
@@ -3541,9 +3615,9 @@ fn prefs_from_json(v: &Value) -> Prefs {
         grafana: v["grafana"].as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), grafana::Conf::from_json(c))).collect()).unwrap_or_default(),
         aqua: v["aqua"].as_object().map(|m| m.iter().map(|(k, c)| (k.clone(), aqua::Conf::from_json(c))).collect()).unwrap_or_default(),
         authorities: v["authorities"].as_str().unwrap_or("").to_string(),
-        font: v["font"].as_str().filter(|f| crate::theme::FONTS.iter().any(|x| x.0 == *f)).unwrap_or("ubuntu").to_string(),
+        font: if fresh { d.font } else { v["font"].as_str().filter(|f| crate::theme::FONTS.iter().any(|x| x.0 == *f)).unwrap_or("ubuntu").to_string() },
         text_size: v["text_size"].as_u64().map(|n| n as u8).filter(|n| crate::theme::TEXT_SIZES.contains(n)).unwrap_or(crate::theme::NORMAL_TEXT),
-        accent: crate::theme::read_look(v["theme"].as_str(), v["accent"].as_str()).1,
+        accent: if fresh { d.accent } else { crate::theme::read_look(v["theme"].as_str(), v["accent"].as_str()).1 },
         rights: v["rights"].clone(),
         ctx_namespaces: v["ctx_namespaces"]
             .as_object()
@@ -3616,6 +3690,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "shell": p.shell,
         "wsl_app": p.wsl_app,
         "startup2": p.startup,
+        "layouts": p.layouts,
         "session": {
             "view": p.session.view,
             "ns": p.session.ns,
@@ -4171,7 +4246,10 @@ fn nav_item_star(ui: &mut Ui, selected: bool, label: &str, suffix: Option<&str>,
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
-    let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(z(14.0)), TEXT_DEFAULT());
+    let room = rect.width() - u(if star.is_some() { 36.0 } else { 12.0 });
+    let clipped = fit(ui, label, room, z(14.0));
+    if clipped != label { resp.clone().on_hover_text(label); }
+    let g = ui.painter().layout_no_wrap(clipped, FontId::proportional(z(14.0)), TEXT_DEFAULT());
     let w = g.size().x;
     ui.painter().galley(rect.left_center() + egui::vec2(8.0, -g.size().y / 2.0), g, TEXT_DEFAULT());
     if let Some(sfx) = suffix {
@@ -4392,7 +4470,7 @@ impl KubedogApp {
             argo_ns: self.argo_ns.clone(),
             other_ns: self.other_ns.clone(),
         };
-        if now != self.prefs.session {
+        if self.record_layout(&now) || now != self.prefs.session {
             self.prefs.session = now;
             self.save();
         }
@@ -4504,22 +4582,16 @@ impl KubedogApp {
             self.prefs.contexts_aside = self.aside.clone();
             self.save();
         }
+        let legacy = self.prefs.layouts.is_empty();
+        self.select_layout();
         self.view = first_page_view(&self.prefs.first_page);
         self.ns_filter = None;
         self.ns_multi.clear();
         self.ns_ctx = None;
-        if same && !self.session_restored {
-            let s = self.prefs.session.clone();
-            if let Some(v) = view_from_name(&s.view).filter(|v| !powers::power_of(*v).map(|p| self.power_off(p)).unwrap_or(false)) {
-                self.view = self.keda_alias(v);
-            }
-            self.ns_ctx = s.ns_ctx.filter(|c| self.active.len() > 1 && self.active.contains(c));
-            self.ns_filter = s.ns;
-            if s.ns_multi.len() > 1 {
-                self.set_ns_choice(s.ns_multi);
-            }
-            self.argo_ns = s.argo_ns;
-            self.other_ns = s.other_ns;
+        self.argo_ns = None;
+        self.other_ns = None;
+        if !self.restore_layout() && same && !self.session_restored && legacy {
+            self.restore_page(self.prefs.session.clone());
         }
         self.session_restored = true;
         self.back.clear();
@@ -4543,6 +4615,7 @@ impl KubedogApp {
     }
 
     fn disconnect(&mut self) {
+        self.leave_layout();
         self.close_detail();
         // Logs of pods side by side are for the clusters that were open. (Shells end only when asked.)
         if self.split.as_ref().map(|s| s.kind == split::SplitKind::Logs).unwrap_or(false) {
@@ -4812,6 +4885,7 @@ impl KubedogApp {
         }
         let new_page = self.view != nav.view;
         self.view = nav.view;
+        if new_page { self.reveal_power(); }
         match nav.selected {
             Some(s) => self.open_object(s),
             None => self.close_object(),
@@ -5482,8 +5556,12 @@ impl KubedogApp {
                     ui.label(RichText::new(format!("Loading {}…", noun.to_lowercase())).color(TEXT_SUBTLE()));
                 } else if errors.is_empty() {
                     ui.label(RichText::new(format!("No {} found", noun.to_lowercase())).color(TEXT_SUBTLE()));
-                    if !self.search.is_empty() || self.ns_any() {
-                        ui.label(RichText::new("Try clearing the filter or namespace.").color(TEXT_PLACEHOLDER()).size(z(12.0)));
+                    if !self.search.is_empty() {
+                        if button(ui, "Clear filter", false, false) {
+                            self.search.clear();
+                        }
+                    } else if kind.namespaced() && self.ns_any() {
+                        ui.label(RichText::new("Try another namespace.").color(TEXT_PLACEHOLDER()).size(z(12.0)));
                     }
                 }
             });
@@ -6574,7 +6652,7 @@ impl KubedogApp {
         let mut rows: Vec<(String, Value)> = vec![];
         let mut errors = vec![];
         let mut loading = false;
-        for c in &self.active {
+        for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
             match self.helm.get(&format!("helm|{c}")) {
                 Some((l, r)) => {
                     loading |= *l;
@@ -6593,21 +6671,30 @@ impl KubedogApp {
                 && (search.is_empty() || v.to_string().to_lowercase().contains(&search))
         });
         rows.sort_by(|a, b| a.1["name"].as_str().cmp(&b.1["name"].as_str()));
-        self.header(ui, true, Some(format!("{} Releases", rows.len())), true);
+        let title = if rows.is_empty() && loading { "Releases".into() } else { format!("{} Releases", rows.len()) };
+        self.header(ui, true, Some(title), true);
         if self.kubectl.helm.is_none() && !self.demo {
             ui.label(RichText::new("helm was not found on this computer, so releases can't be listed.").color(WARNING()));
             return;
         }
-        for (c, e) in errors {
-            ui.label(RichText::new(format!("{}: {}", ctx_label(&c), truncate(&e, 300))).color(WARNING()));
+        for (c, e) in &errors {
+            ui.label(RichText::new(format!("{}: {}", ctx_label(c), truncate(e, 300))).color(WARNING()));
         }
         if rows.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
                 if loading {
                     ui.spinner();
-                } else {
+                    ui.label("Loading Helm releases…");
+                } else if errors.is_empty() {
                     ui.label(RichText::new("No Helm releases found").color(TEXT_SUBTLE()));
+                    if !self.search.is_empty() {
+                        if button(ui, "Clear filter", false, false) {
+                            self.search.clear();
+                        }
+                    } else if self.ns_any() {
+                        ui.label(RichText::new("Try another namespace.").color(TEXT_PLACEHOLDER()).size(z(12.0)));
+                    }
                 }
             });
             return;
@@ -6979,6 +7066,7 @@ impl KubedogApp {
             }
             if sel.kind == Kind::PersistentVolumeClaims {
                 self.claim_detail(ui, sel);
+                if self.claim_usage(&sel.ctx,&sel.ns,&sel.name).is_none() {self.offer_volume_helper(ui,sel,o);}
             }
 
             // Data (config maps & secrets): key in the first column, value in the second.
@@ -7437,33 +7525,15 @@ impl KubedogApp {
             if let (Some(w), Some(_)) = (each, since_lines(self.log_prefs.since)) {
                 ui.label(RichText::new(w).size(z(12.0)).color(TEXT_SUBTLE()));
             }
-            save = self.log_download_button(ui, false);
-            restart |= ui.checkbox(&mut self.log_prefs.follow, "Follow").changed();
-            restart |= ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)").changed();
-            // Only where kubectl puts it there: several pods or containers read together.
-            if each.is_some() {
-                ui.checkbox(&mut self.log_prefs.source, if sel.kind != Kind::Pods { "Pod names" } else { "Container names" })
-                    .on_hover_text("Which pod and container a line is from, in front of it: [pod/web-1/app]. Hidden, it isn't searched or copied either.");
-            }
-            restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed container").changed();
+            let running = self.log.as_ref().is_some_and(|l| l.running);
+            restart |= self.log_stream_controls(ui, usize::from(running), false);
+            ui.separator();
             ui.checkbox(&mut self.log_prefs.wrap, "Wrap");
-            ui.checkbox(&mut self.log_prefs.fields, "Fields").on_hover_text(logfields::FIELDS_TIP);
-            resized = text_size_buttons(ui, &mut self.prefs.log_size, LOG_SIZES, false);
-        });
-        if resized {
-            self.save();
-        }
-        if let Some(p) = save {
-            self.log_save_one(sel, p);
-        }
-        let mut go: Option<(u8, usize)> = None;
-        ui.horizontal(|ui| {
-            let (n, running) = self.log.as_ref().map(|l| (l.lines.len(), l.running)).unwrap_or((0, false));
-            self.log_filter_box(ui, "Filter lines…", 220.0, n);
-            if running {
-                ui.label(RichText::new("● live").color(SUCCESS()).size(z(12.0)));
-            }
-            if button(ui, "Copy", false, false) {
+            // All-containers reads include a prefix even on a single-container pod.
+            let source = if sel.kind != Kind::Pods { Some("Pod names") } else { self.log_prefs.container.is_empty().then_some("Container names") };
+            resized = self.log_display_menu(ui, source, false, &mut restart);
+            ui.separator();
+            if button(ui, "Copy all", false, false) {
                 if let Some(l) = &self.log {
                     // As shown: without where a line is from, when that is hidden.
                     let source = self.log_prefs.source;
@@ -7472,11 +7542,34 @@ impl KubedogApp {
                     copied = Some(t.len());
                 }
             }
+            save = self.log_download_button(ui, false);
             if button(ui, "Clear", false, false) {
                 if let Some(l) = self.log.as_mut() {
                     l.lines.clear();
                     l.search = LogSearch::default();
                     l.marks.clear();
+                }
+            }
+        });
+        if resized {
+            self.save();
+        }
+        if let Some(p) = save {
+            self.log_save_one(sel, p);
+        }
+        let mut go: Option<(u8, usize)> = None;
+        ui.horizontal_wrapped(|ui| {
+            let n = self.log.as_ref().map_or(0, |l| l.lines.len());
+            let excluded = self.log.as_ref().map_or(0, |l| self.log_prefs.hidden_levels.iter().filter_map(|lv| l.search.counts.get(lv)).sum());
+            self.log_filter_box(ui, "Filter lines…", 220.0, n, excluded);
+            let filtered = !self.log_prefs.hidden_levels.is_empty() || (!self.log_prefs.keep_all && !self.log_prefs.filter.is_empty());
+            if filtered && button(ui, "Copy shown", false, false) {
+                if let Some(l) = &self.log {
+                    let lines = logsave::view_lines(&l.lines, &self.log_prefs.hidden_levels, &self.log_hide(), self.log_prefs.source);
+                    if !lines.is_empty() {
+                        ui.ctx().copy_text(lines.join("\n"));
+                    }
+                    copied = Some(lines.len());
                 }
             }
             // The marked lines, to go to one.
@@ -7509,19 +7602,7 @@ impl KubedogApp {
             l.search.update(&l.lines, &mark, self.log_prefs.keep_all, self.log_prefs.source, &self.log_prefs.hidden_levels);
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Levels").size(z(12.0)).color(TEXT_SUBTLE()));
-            for lv in Level::ALL {
-                let n = self.log.as_ref().and_then(|l| l.search.counts.get(&lv)).copied().unwrap_or(0);
-                let on = !self.log_prefs.hidden_levels.contains(&lv);
-                let text = RichText::new(format!("{} {n}", lv.label())).size(z(11.5)).color(if on { level_color(lv) } else { TEXT_PLACEHOLDER() });
-                if ui.add(egui::Button::new(text).fill(if on { BG_MUTED() } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, BORDER_SUBTLE()))).clicked() {
-                    if on {
-                        self.log_prefs.hidden_levels.insert(lv);
-                    } else {
-                        self.log_prefs.hidden_levels.remove(&lv);
-                    }
-                }
-            }
+            logfind::level_filters(ui, &mut self.log_prefs.hidden_levels, self.log.as_ref().map(|l| &l.search.counts));
             if let Some(d) = self.log.as_ref().map(|l| l.dropped).filter(|d| *d > 0) {
                 ui.label(RichText::new(format!("{d} older lines dropped")).size(z(11.5)).color(TEXT_PLACEHOLDER()));
             }
@@ -7566,7 +7647,9 @@ impl KubedogApp {
                 // A few lines above it stay in sight.
                 sa = sa.vertical_scroll_offset(row.saturating_sub(3) as f32 * step);
             }
-            if lines.is_empty() {
+            if lines.is_empty() && !log.lines.is_empty() {
+                logfind::no_matches(ui, &mut self.log_prefs);
+            } else if lines.is_empty() {
                 ui.label(RichText::new(if log.running { "Waiting for log lines…" } else { "No log lines." }).color(TEXT_SUBTLE()).monospace());
             }
             if flow {
@@ -8255,6 +8338,7 @@ impl KubedogApp {
                     if let Some(v) = other.strip_prefix("go:") {
                         let view = match v {
                             "cluster" => View::ClusterOverview,
+                            "powers" => View::PowerOverview,
                             "workloads" => View::WorkloadsOverview,
                             "nodes" => View::Resource(Kind::Nodes),
                             "pods" => View::Resource(Kind::Pods),
@@ -8343,6 +8427,7 @@ impl KubedogApp {
                         "namespaces" => View::Resource(Kind::Namespaces),
                         "events" => View::Resource(Kind::Events),
                         "cluster" => View::ClusterOverview,
+                        "powers" => View::PowerOverview,
                         "workloads" => View::WorkloadsOverview,
                         "helm" => View::Helm,
                         "servicemap" => View::ServiceMap,
@@ -8926,10 +9011,12 @@ impl eframe::App for KubedogApp {
 
         // Built-in terminal dock along the bottom (Kubedog addition).
         if self.term.open && self.term.has_sessions() {
-            let r = egui::Panel::bottom("terminal-dock")
+            // Use a fresh panel id so saved 260-point docks also get the proportional default.
+            let initial = terminal::dock_height(ctx.content_rect().height());
+            egui::Panel::bottom("terminal-dock-v2")
                 .resizable(true)
-                .default_size(self.term.height())
-                .size_range(120.0..=900.0)
+                .default_size(initial)
+                .size_range(120.0..=(ui.available_height() - 120.0).max(120.0))
                 .frame(Frame::new().fill(BG_DEFAULT()).inner_margin(Margin::symmetric(8, 6)).stroke(Stroke::new(1.0, BORDER_SUBTLE())))
                 .show(ui, |ui| {
                     self.term.text_size = self.prefs.term_size;
@@ -8939,7 +9026,6 @@ impl eframe::App for KubedogApp {
                 self.prefs.term_size = self.term.text_size;
                 KubedogApp::save(self);
             }
-            self.term.set_height(r.response.rect.height());
         } else if self.term.has_sessions() {
             egui::Panel::bottom("terminal-tab")
                 .exact_size(26.0)
@@ -8978,6 +9064,7 @@ impl eframe::App for KubedogApp {
                             }
                             View::ClusterOverview => self.cluster_overview(ui),
                             View::WorkloadsOverview => self.workloads_overview(ui),
+                            View::PowerOverview => self.power_overview(ui),
                             View::PortForwards => self.port_forward_view(ui),
                             View::Helm => self.helm_view(ui),
                             View::Settings => self.settings_view(ui),
@@ -9609,6 +9696,16 @@ mod tests {
         assert!(starts_unlocked(&old, "test") && starts_unlocked(&old, "prod") && !old.protect_all);
         let old = prefs_from_json(&serde_json::json!({"open_all": true}));
         assert!(starts_unlocked(&old, "prod"));
+    }
+
+    #[test]
+    fn fresh_install_appearance() {
+        use super::*;
+        for p in [Prefs::default(), prefs_from_json(&Value::Null), prefs_from_json(&serde_json::json!({}))] {
+            assert_eq!((p.theme.as_str(), p.accent.as_str(), p.font.as_str(), p.text_size), ("dark", "blue", "inter", 16));
+        }
+        let saved = prefs_from_json(&serde_json::json!({"theme":"light","accent":"orange","font":"ubuntu","text_size":18}));
+        assert_eq!((saved.theme.as_str(), saved.accent.as_str(), saved.font.as_str(), saved.text_size), ("light", "orange", "ubuntu", 18));
     }
 
     #[test]

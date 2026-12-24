@@ -176,7 +176,6 @@ pub(crate) struct Dock {
     active: usize,
     pub(crate) open: bool,
     pub(crate) focused: bool,
-    height: f32,
     /// The screen size the dock had last time it was drawn (rows, cols).
     last_size: Option<(u16, u16)>,
     /// The text size of the dock at the bottom; its A− and A+ change it, the app keeps it.
@@ -207,7 +206,7 @@ enum TabDo {
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { sessions: vec![], active: 0, open: false, focused: false, height: 260.0, last_size: None, text_size: 13.0, side: false }
+        Dock { sessions: vec![], active: 0, open: false, focused: false, last_size: None, text_size: 13.0, side: false }
     }
 }
 
@@ -248,7 +247,7 @@ impl Dock {
     pub(crate) fn spawn_for(&mut self, title: String, program: &str, args: &[String], env: &[(String, String)], input: Option<String>, ctx: &egui::Context, cluster: String, dir: Option<PathBuf>) -> Result<(), String> {
         let pty = native_pty_system();
         // Start at the dock's real size so nothing is cut when it first draws.
-        let size = self.last_size.unwrap_or_else(|| (((self.height - 46.0) / 15.0).max(5.0) as u16, 160u16));
+        let size = self.last_size.unwrap_or_else(|| (((dock_height(ctx.content_rect().height()) - 46.0) / 15.0).max(5.0) as u16, 160u16));
         let pair = pty
             .openpty(PtySize { rows: size.0, cols: size.1, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| e.to_string())?;
@@ -340,6 +339,10 @@ impl Dock {
         }
     }
 
+    pub(crate) fn active_alive(&self) -> Option<Arc<AtomicBool>> {
+        self.sessions.get(self.active).map(|s|s.alive.clone())
+    }
+
     /// (title, whether it runs) of every session, and which one is shown.
     pub(crate) fn tabs(&self) -> (Vec<(String, bool)>, usize) {
         (self.sessions.iter().map(|s| (s.title.clone(), s.alive.load(Ordering::SeqCst))).collect(), self.active)
@@ -429,38 +432,40 @@ impl Dock {
                                 let on = i == self.active;
                                 let dead = !s.alive.load(Ordering::SeqCst);
                                 let label = format!("{}{}", if dead { "◌ " } else { "" }, super::truncate(&s.title, 32));
-                                let r = ui.add(
-                                    egui::Button::new(RichText::new(label).size(z(12.5)).color(if on { TEXT_DEFAULT() } else if side_on && shown.contains(&i) { TEXT_MUTED() } else { TEXT_SUBTLE() }))
-                                        .fill(if on { BG_MUTED() } else { Color32::TRANSPARENT })
-                                        .stroke(Stroke::NONE),
-                                );
-                                if r.clicked() {
-                                    self.active = i;
-                                    self.focused = true;
-                                }
-                                let r = r.on_hover_text("Right-click for more");
-                                r.context_menu(|ui| {
-                                    if ui.button("Close").clicked() {
-                                        todo = Some(TabDo::Close(i));
+                                egui::Frame::new().fill(if on { BG_MUTED() } else { Color32::TRANSPARENT }).corner_radius(5).inner_margin(Margin::symmetric(3, 0)).show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 1.0;
+                                    let r = ui.add(
+                                        egui::Button::new(RichText::new(label).size(z(12.5)).color(if on { TEXT_DEFAULT() } else if side_on && shown.contains(&i) { TEXT_MUTED() } else { TEXT_SUBTLE() }))
+                                            .frame(false),
+                                    );
+                                    if r.clicked() {
+                                        self.active = i;
+                                        self.focused = true;
                                     }
-                                    if ui.add_enabled(many > 1, egui::Button::new("Close all others")).clicked() {
-                                        todo = Some(TabDo::CloseOthers(i));
-                                    }
-                                    if ui.button("Close all").clicked() {
-                                        todo = Some(TabDo::CloseAll);
-                                    }
-                                    ui.separator();
-                                    if self.side {
-                                        if ui.button("One at a time").clicked() {
-                                            todo = Some(TabDo::Side(false));
+                                    let r = r.on_hover_text(format!("{}\nRight-click for more", s.title));
+                                    r.context_menu(|ui| {
+                                        if ui.button("Close").clicked() {
+                                            todo = Some(TabDo::Close(i));
                                         }
-                                    } else if ui.add_enabled(many > 1, egui::Button::new(format!("Side by side (up to {SIDE_MOST})"))).clicked() {
-                                        todo = Some(TabDo::Side(true));
+                                        if ui.add_enabled(many > 1, egui::Button::new("Close all others")).clicked() {
+                                            todo = Some(TabDo::CloseOthers(i));
+                                        }
+                                        if ui.button("Close all").clicked() {
+                                            todo = Some(TabDo::CloseAll);
+                                        }
+                                        ui.separator();
+                                        if self.side {
+                                            if ui.button("One at a time").clicked() {
+                                                todo = Some(TabDo::Side(false));
+                                            }
+                                        } else if ui.add_enabled(many > 1, egui::Button::new(format!("Side by side (up to {SIDE_MOST})"))).clicked() {
+                                            todo = Some(TabDo::Side(true));
+                                        }
+                                    });
+                                    if ui.add(egui::Button::new(RichText::new("×").size(z(14.0)).color(if on { TEXT_MUTED() } else { TEXT_PLACEHOLDER() })).min_size(egui::vec2(u(20.0), u(20.0))).frame_when_inactive(false)).on_hover_text("Close this session").clicked() {
+                                        close = Some(i);
                                     }
                                 });
-                                if ui.add(egui::Button::new(RichText::new("×").size(z(14.0)).color(TEXT_PLACEHOLDER())).frame(false)).on_hover_text("Close this session").clicked() {
-                                    close = Some(i);
-                                }
                             }
                         });
                     });
@@ -713,13 +718,10 @@ impl Dock {
         ui.advance_cursor_after_rect(avail);
     }
 
-    pub(crate) fn height(&self) -> f32 {
-        self.height
-    }
+}
 
-    pub(crate) fn set_height(&mut self, h: f32) {
-        self.height = h.clamp(120.0, 900.0);
-    }
+pub(crate) fn dock_height(window: f32) -> f32 {
+    (window * 0.4).max(120.0)
 }
 
 /// Bytes a key press sends to a terminal.
@@ -823,6 +825,14 @@ fn _margin() -> Margin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_uses_two_fifths_of_the_window() {
+        assert_eq!(dock_height(900.0), 360.0);
+        assert_eq!(dock_height(560.0), 224.0);
+        assert_eq!(dock_height(1440.0), 576.0);
+        assert_eq!(dock_height(0.0), 120.0);
+    }
 
     #[test]
     fn answers_questions() {

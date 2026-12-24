@@ -48,6 +48,7 @@ impl KubedogApp {
         // Pages.
         let mut pages: Vec<(View, String)> = vec![
             (View::ClusterOverview, "Cluster Overview".into()),
+            (View::PowerOverview, "Superpowers Overview".into()),
             (View::WorkloadsOverview, "Workloads Overview".into()),
             (View::Helm, "Helm Releases".into()),
             (View::ServiceMap, "Service Map".into()),
@@ -64,6 +65,8 @@ impl KubedogApp {
         for (v, label) in pages {
             if let Some(s) = score(&label) {
                 out.push((s, Hit::Page(v), label, "page".into()));
+            } else if let Some(product) = self.matching_product(v, &q) {
+                out.push((1, Hit::Page(v), format!("{label} · {product}"), "page".into()));
             }
         }
         for (t, label) in self.mon_search() {

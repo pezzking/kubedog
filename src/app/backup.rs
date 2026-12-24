@@ -7,7 +7,7 @@ use work::said;
 /// holds (the Aqua consoles too, with their own), and which clusters start with changes allowed (a file never takes
 /// protection away).
 /// (Protection travels, but a file only adds to it: see `import_into`. The old "open_*" keys aren't read any more.)
-const LOCAL: [&str; 17] = ["aqua", "rights", "filters", "kubeconfigs", "session", "contexts", "kubectl_path", "logins", "open_at_start", "open_all", "update_last", "update_latest", "update_notes", "update_skip", "update_tried", "update_fails", "airgapped_auto"];
+const LOCAL: [&str; 19] = ["netlab", "layouts", "aqua", "rights", "filters", "kubeconfigs", "session", "contexts", "kubectl_path", "logins", "open_at_start", "open_all", "update_last", "update_latest", "update_notes", "update_skip", "update_tried", "update_fails", "airgapped_auto"];
 
 #[derive(Default)]
 pub(super) struct Backup {
@@ -507,6 +507,17 @@ mod tests {
         assert_eq!(import_into(&here, &file, &|_| true).unwrap().0.ctx_namespaces["shop"], ["web", "team-*"]);
     }
 
+    #[test]
+    fn helper_permissions_are_local() {
+        let mut p=Prefs::default();
+        p.netlab.enabled=true;
+        p.netlab.on.push("shop".into());
+        let mut file=export_json(&p);
+        assert!(file["settings"].get("netlab").is_none());
+        file["settings"]["netlab"]=p.netlab.json();
+        let (after,_)=import_into(&Prefs::default(),&file,&|_|false).unwrap();
+        assert!(!after.netlab.enabled && after.netlab.on.is_empty());
+    }
     #[test]
     fn out_and_in_again() {
         let mut p = Prefs::default();

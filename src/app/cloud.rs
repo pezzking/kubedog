@@ -40,6 +40,7 @@ pub(super) fn profile_rows(all: &[cloudauth::Profile]) -> Vec<ProfileRow> {
             region: p.region.clone(),
             kind: match &p.how {
                 cloudauth::How::Keys(_) => ProfileKind::Usable("keys"),
+                cloudauth::How::WebIdentity { .. } => ProfileKind::Usable("web identity"),
                 cloudauth::How::Role { .. } => ProfileKind::Usable("a role"),
                 cloudauth::How::Sso { start_url, sso_region, account, role } => ProfileKind::Browser { start_url: start_url.clone(), sso_region: sso_region.clone(), account: account.clone(), role: role.clone() },
                 cloudauth::How::No(why) => ProfileKind::No(why.clone()),
@@ -62,7 +63,7 @@ pub(super) enum Event {
     Added(Result<Vec<Entry>, String>),
 }
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub(super) enum Which {
     #[default]
     Aws,
@@ -121,6 +122,9 @@ pub(super) fn regions_typed(text: &str) -> Result<Vec<String>, String> {
     if all.len() > 12 {
         return Err("At most 12 regions at a time.".into());
     }
+    if all.iter().any(|r|cloudauth::china_region(r)) && all.iter().any(|r|!cloudauth::china_region(r)){
+        return Err("Use a separate AWS China profile or keys and select only China regions.".into());
+    }
     match all.iter().find(|r| !cloudauth::region_ok(r)) {
         Some(bad) => Err(format!("{} isn't a region as AWS writes them (like eu-west-1).", truncate(bad, 30))),
         None => Ok(all),
@@ -167,7 +171,7 @@ fn aws_keys(login: &Login, region: &str) -> Result<cloudauth::Keys, String> {
     with_world(|w| match login {
         Login::Profile(p) => cloudauth::profile_keys(w, p, region, 0),
         Login::Keys(l) => cloudauth::typed_keys(w, l),
-        Login::Sso { login, account, role } => cloudauth::sso_way_keys(w, login, account, role),
+        Login::Sso { login, account, role } => cloudauth::sso_way_keys(w, login, account, role, region),
         _ => Err("That isn't an AWS login.".into()),
     })
 }
@@ -189,7 +193,16 @@ fn cloud_file() -> Option<std::path::PathBuf> {
 
 impl KubedogApp {
     /// Why cloud clusters can't be added here and now, if so.
-    fn cloud_closed(&self) -> Option<&'static str> {
+    pub(super) fn offer_cloud(&mut self, provider:Which){
+        if self.cloud_closed().is_none() && self.screenshot.is_none() && self.cloud.busy.is_none(){
+            self.cloud_tidy();
+            self.cloud.open=Some(provider);
+            self.cloud.error=None;
+            self.cloud.picks.clear();
+        }
+    }
+
+    pub(super) fn cloud_closed(&self) -> Option<&'static str> {
         if self.demo {
             Some("Not in the demo.")
         } else if self.prefs.airgapped {
@@ -912,6 +925,8 @@ mod tests {
 
     #[test]
     fn regions_as_typed() {
+        assert!(regions_typed("cn-north-1, cn-northwest-1").is_ok());
+        assert!(regions_typed("cn-north-1, us-east-1").is_err());
         assert_eq!(regions_typed("eu-west-1, US-East-1\n ap-southeast-2").unwrap(), ["eu-west-1", "us-east-1", "ap-southeast-2"]);
         assert!(regions_typed("  ").unwrap_err().contains("at least one"));
         assert!(regions_typed("eu-west-1, example.com").unwrap_err().contains("example.com isn't a region"));

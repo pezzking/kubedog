@@ -623,15 +623,28 @@ impl KubedogApp {
         true
     }
 
+    // Keep the two rollout lists current between Incident Room reads. Reserve two slots
+    // for navigation and give an active page priority when all slots are occupied.
+    fn incident_watch(&self,kind:Kind)->bool {
+        matches!(kind,Kind::Deployments|Kind::StatefulSets) && !self.power_off("incident")
+    }
+
+    fn recently_visible(&self,key:&str)->bool {
+        self.live_front.get(key).is_some_and(|t|t.elapsed().as_secs()<IDLE_SECS)
+    }
+
     /// After a list was read whole: watch it from there, when a page in front shows it.
     pub(super) fn live_start(&mut self, key: &str, ctx: &str, kind: Kind, rv: String) {
-        let front = self.live_front.get(key).map(|t| t.elapsed().as_secs() < IDLE_SECS).unwrap_or(false);
-        let off = self.live_is_off(key);
-        let here = format!("list|{ctx}|");
-        if !self.live_on() || !front || off || self.live.contains_key(key) || self.live.keys().filter(|k| k.starts_with(&here)).count() >= MOST {
-            return;
-        }
+        let front=self.recently_visible(key);
+        if !self.live_on() || self.live_is_off(key) || self.live.contains_key(key) || (!front && !self.incident_watch(kind)) {return}
         let (Some(path), Some(names)) = (path(kind, None), gv(kind)) else { return };
+        let here = format!("list|{ctx}|");
+        let used=self.live.keys().filter(|k|k.starts_with(&here)).count();
+        if !front && used >= MOST-2 {return}
+        if used>=MOST {
+            let Some(idle)=self.live.keys().find(|k|k.starts_with(&here) && !self.recently_visible(k)).cloned() else {return};
+            self.live.remove(&idle);
+        }
         let w = Live { stop: Arc::new(AtomicBool::new(false)), child: Arc::new(Mutex::new(None)), got: Arc::new(Mutex::new(Got::default())), applied: Instant::now(), started: Instant::now(), rows_at: Instant::now() };
         let (k, ctx, stop, child, got, egui_ctx) = (self.kubectl.clone(), ctx.to_string(), w.stop.clone(), w.child.clone(), w.got.clone(), self.egui_ctx.clone());
         std::thread::spawn(move || watch_loop(k, ctx, path, names, rv, stop, child, got, egui_ctx));
@@ -650,7 +663,7 @@ impl KubedogApp {
                 self.live.remove(&key);
                 continue;
             };
-            let front = self.live_front.get(&key).map(|t| t.elapsed().as_secs() < IDLE_SECS).unwrap_or(false);
+            let front = self.recently_visible(&key) || self.incident_watch(kind);
             if !on || !front || !self.active.contains(&ctx) {
                 self.live.remove(&key);
                 continue;
@@ -826,10 +839,29 @@ impl KubedogApp {
         self.speed = speed_read(result.as_deref().unwrap_or(""));
     }
 
-    /// The slowest of the last list reads of the open clusters, in ms.
-    pub(super) fn slowest_list_ms(&self) -> Option<u64> {
-        self.lists.iter().filter(|(key, _)| key.split('|').nth(1).is_some_and(|c| self.active.iter().any(|a| a == c))).filter_map(|(_, l)| l.took.as_ref().map(|t| t.all_ms)).max()
+    /// Each row uses one context only. Omit names, addresses and error text from copied timings.
+    pub(super) fn timing_summary(&self) -> String {
+        let ms=|v:Option<u64>|v.map(secs_said).unwrap_or_else(||"unknown".into());
+        let start=self.speed.start.as_ref().and_then(|r|r.as_ref().ok()).copied();
+        let mut lines=vec![format!("kubectl start · {}",ms(start))];
+        for (i,c) in self.active.iter().enumerate(){
+            let ask=self.speed.asks.iter().find(|(ctx,_)|ctx==c).and_then(|(_,r)|r.as_ref().ok()).copied();
+            let prefix=format!("list|{c}|");
+            let watches=self.live.keys().filter(|k|k.starts_with(&prefix)).count();
+            let mut line=format!("Cluster {} · version {} · watches {watches}/{MOST}",i+1,ms(ask));
+            let mut longest=None;
+            for k in [Kind::Pods,Kind::Deployments,Kind::Events]{
+                let Some(t)=self.lists.get(&Self::list_key(c,k)).filter(|l|l.error.is_none()).and_then(|l|l.took.as_ref()) else{continue};
+                longest=longest.max(Some(t.all_ms));
+                let mode=if self.live.contains_key(&Self::list_key(c,k)){"watching"}else{"list"};
+                line.push_str(&format!(" · {} {} (first {}, remaining {}, {} bytes, {mode})",k.label(),secs_said(t.all_ms),secs_said(t.first_ms),secs_said(t.all_ms.saturating_sub(t.first_ms)),t.bytes));
+            }
+            lines.push(line);
+            if let Some(word)=speed_reading(start,ask,longest){lines.push(word.into())}
+        }
+        lines.join("\n")
     }
+
 }
 
 fn secs_said(ms: u64) -> String {

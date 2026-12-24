@@ -529,12 +529,23 @@ impl KubedogApp {
                 if !shown(&x.id) {
                     continue;
                 }
+                let mismatch = if x.id.0=="Kustomization" {
+                    x.needs.iter().find(|(need,_)|*need==Need::Source).and_then(|(_,source)|{
+                        let key=KINDS.iter().find(|k|k.0==source.0)?.1;
+                        let source=self.current_custom(c,key)?.named(&source.1,&source.2)?;
+                        let applied=self.current_custom(c,KS)?.named(&x.id.1,&x.id.2)?;
+                        let artifact=source["status"]["artifact"]["revision"].as_str()?;
+                        let running=applied["status"]["lastAppliedRevision"].as_str()?;
+                        (!artifact.is_empty() && !running.is_empty() && artifact!=running).then(||short_rev(artifact))
+                    })
+                }else{None};
                 let stop = ch.stops.iter().any(|s| s.0 == i);
                 let tone = if stop && x.st == St::Suspended { Tone::Warning } else if ch.broken(i, nodes) { Tone::Danger } else { x.st.tone() };
                 let word = if stop { "Stopped".to_string() } else if ch.lacks(i).is_some() { "Missing a need".into() } else { x.st.word().into() };
                 let waits: Vec<String> = x.needs.iter().map(|(n, id)| format!("{}{}", match n { Need::Source => "source: ", Need::DependsOn => "depends on: ", Need::AppliedBy => "applied by: " }, id_name(id))).collect();
                 let causes = causes_of(ch, nodes, i);
                 let said = if causes.is_empty() { why_of(ch, nodes, i) } else { why_cell(&causes) };
+                let said=if let Some(source)=mismatch{format!("Source {source} differs from applied revision · {said}")}else{said};
                 let tip = format!("{}\n{}{}{}", label(c, &x.id), if causes.is_empty() { why_of(ch, nodes, i) } else { causes.iter().map(cause_text).collect::<Vec<_>>().join("\n\n") }, if waits.is_empty() { String::new() } else { format!("\n\n{}", waits.join("\n")) }, if x.tried.is_empty() { String::new() } else { format!("\n\nRuns {}; tried {}", x.applied, x.tried) });
                 items.push(
                     Item::new(tone, vec![(ch.depth[i] + 1).to_string(), label(c, &x.id).replacen(&format!("{} ", x.id.0), "", 1), x.id.0.clone(), word, said, if x.applied.is_empty() { "-".into() } else { x.applied.clone() }, if x.tried.is_empty() { "-".into() } else { x.tried.clone() }, ago(now, x.since)])

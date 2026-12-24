@@ -58,14 +58,53 @@ fn ready(p: &Value) -> bool {
     p["status"]["conditions"].as_array().into_iter().flatten().any(|c| c["type"] == "Ready" && c["status"] == "True")
 }
 
+/// These use their own APIs. Only inspect Kubernetes evidence for them.
+pub(super) fn gateway(p: &Value, c: &Value) -> Option<&'static str> {
+    let repo = c["image"].as_str()?.split('@').next()?;
+    let image = repo.rsplit('/').next()?.split(':').next()?;
+    let labels = &p["metadata"]["labels"];
+    let name = c["name"].as_str().unwrap_or("");
+    let args = || c["command"].as_array().into_iter().flatten().chain(c["args"].as_array().into_iter().flatten()).filter_map(Value::as_str);
+    let s3_port = || c["ports"].as_array().into_iter().flatten().any(|port| port["name"] == "s3");
+    match image {
+        "minio" if repo.split('/').any(|part| part == "aistor") => Some("MinIO AIStor"),
+        "cloudserver" if repo.split('/').any(|part| matches!(part, "zenko" | "scality")) => Some("Zenko CloudServer"),
+        "versitygw" if !args().any(|a| matches!(a, "iam" | "admin" | "--version")) => Some("VersityGW"),
+        "hyperstore-s3" | "cloudian-hyperstore-s3" => Some("Cloudian HyperStore"),
+        _ if labels["kubedog.io/s3-provider"] == "cloudian-hyperstore" ||
+            (matches!(labels["app.kubernetes.io/name"].as_str(), Some("cloudian-hyperstore" | "hyperstore")) &&
+            (labels["app.kubernetes.io/component"] == "s3" || name == "s3" || s3_port())) => Some("Cloudian HyperStore"),
+        "ceph" | "ceph-rgw" | "radosgw" if name == "rgw" || name == "radosgw" || args().any(|a| a.rsplit('/').next() == Some("radosgw")) => Some("Ceph RGW"),
+        "seaweedfs" if name == "s3" || s3_port() || args().any(|a| matches!(a, "s3" | "-s3" | "-s3=true" | "-s3.enabled=true")) => Some("SeaweedFS"),
+        "rustfs" => Some("RustFS"),
+        "garage" if name == "garage" || s3_port() || args().any(|a| a == "server") => Some("Garage"),
+        _ if name == "endpoint" && p["metadata"]["labels"]["noobaa-s3"].is_string() || name == "noobaa-endpoint" && image == "noobaa-core" => Some("NooBaa"),
+        _ => None,
+    }
+}
+
+impl ListState {
+    /// Index only positions and provider names. Never cache credentials here.
+    pub(super) fn s3_pods(&self) -> &[(usize, &'static str)] {
+        self.s3.get_or_init(|| self.items.iter().enumerate().filter_map(|(i,p)| {
+            if p["status"]["phase"] == "Succeeded" || p["metadata"]["ownerReferences"][0]["kind"] == "Job" { return None; }
+            let kind = p["spec"]["containers"].as_array()?.iter().find_map(|c| gateway(p,c))
+                .or_else(|| if p["status"]["phase"] == "Failed" { None } else { server(p).map(|(_, what)| what) })?;
+            Some((i, kind))
+        }).collect())
+    }
+}
+
 /// The server's container: by its image's name, or (an image kept under another name) by its root account and
 /// its `server` argument together. Consoles, clients and operators aren't it.
-fn server(p: &Value) -> Option<(&Value, &'static str)> {
+pub(super) fn server(p: &Value) -> Option<(&Value, &'static str)> {
     p["spec"]["containers"].as_array().into_iter().flatten().find_map(|c| {
+        if gateway(p, c).is_some() { return None; }
         let img = c["image"].as_str().unwrap_or("").split('@').next().unwrap_or("");
         let repo = img.rsplit_once(':').filter(|x| !x.1.contains('/')).map(|x| x.0).unwrap_or(img);
         match repo.rsplit('/').next() {
             Some("silo") => Some((c, "Silo")),
+            Some("minio") if repo == "pgsty/minio" || repo.ends_with("/pgsty/minio") => Some((c, "Silo")),
             Some("minio") => Some((c, "MinIO")),
             _ => {
                 let serves = c["command"].as_array().into_iter().flatten().chain(c["args"].as_array().into_iter().flatten()).any(|a| a == "server");
@@ -125,10 +164,10 @@ fn account(p: &Value, c: &Value) -> (Vec<Src>, Vec<Src>, bool) {
     (user, pass, public)
 }
 
-fn find(ctx: &str, pods: &[Value]) -> Vec<Found> {
+fn find<'a>(ctx: &str, pods: impl IntoIterator<Item = &'a Value>) -> Vec<Found> {
     let mut out: Vec<Found> = vec![];
     // A pod that isn't running yet still belongs to it: it's counted, and not asked.
-    for p in pods.iter().filter(|p| !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))) {
+    for p in pods.into_iter().filter(|p| !matches!(p["status"]["phase"].as_str(), Some("Succeeded" | "Failed"))) {
         let Some((c, what)) = server(p) else { continue };
         let m = &p["metadata"];
         let (ns, name) = (m["namespace"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""));
@@ -416,18 +455,12 @@ fn checks(v: Option<&Value>, pods: (usize, usize)) -> Vec<Check> {
 
 impl KubedogApp {
     pub(super) fn silos(&self, ctx: &str) -> Vec<Found> {
-        self.lists.get(&Self::list_key(ctx, Kind::Pods)).map(|l| find(ctx, &l.items)).unwrap_or_default()
+        let Some(list) = self.readable_list(ctx, Kind::Pods) else { return vec![] };
+        find(ctx, list.s3_pods().iter().filter(|(_, what)| matches!(*what, "Silo" | "MinIO")).map(|(i, _)| &list.items[*i]))
     }
 
     pub(super) fn has_silo(&self) -> bool {
-        let gen: u64 = self.active.iter().map(|c| self.lists.get(&Self::list_key(c, Kind::Pods)).map(|l| l.gen).unwrap_or(0)).sum::<u64>() + 1;
-        let (at, yes) = self.silo_seen.get();
-        if at == gen {
-            return yes;
-        }
-        let yes = self.active.iter().any(|c| !self.silos(c).is_empty());
-        self.silo_seen.set((gen, yes));
-        yes
+        self.active.iter().any(|c| self.readable_list(c, Kind::Pods).is_some_and(|l| !l.s3_pods().is_empty()))
     }
 
     fn silo_key(id: &PgId) -> String {
@@ -445,6 +478,10 @@ impl KubedogApp {
 
     pub(super) fn refresh_silo(&mut self, force: bool) {
         if self.power_off("silo") || self.view != View::Silo {
+            return;
+        }
+        if self.silo_sel.is_none() {
+            for k in diagnostics::related("silo") { self.read_custom(k,60,force); }
             return;
         }
         let Some(f) = self.silo_sel.clone().and_then(|id| self.silo_found(&id)) else { return };
@@ -465,26 +502,84 @@ impl KubedogApp {
         }
         let search = self.search_words();
         let mut cards = vec![];
+        let mut rows = vec![];
+        let mut missing = vec![];
         for c in self.active.iter().filter(|c| self.ctx_shown(c)) {
+            if let Some(reason) = self.missing(c, Kind::Pods) {
+                missing.push(format!("{} · {reason}", ctx_label(c)));
+                continue;
+            }
+            let Some(list) = self.readable_list(c, Kind::Pods) else { continue };
+            if list.error.is_some() {
+                missing.push(format!("{} · Could not refresh pods", ctx_label(c)));
+                continue;
+            }
+            for &(i, what) in list.s3_pods() {
+                if matches!(what, "Silo" | "MinIO") { continue; }
+                let p = &list.items[i];
+                let full = self.full_name(c, p);
+                if !self.ns_ok(ops::ns_of(p)) || !(search.is_empty() || full.to_lowercase().contains(&search) || what.to_lowercase().contains(&search)) { continue; }
+                let line = opwhy::pod_line(p);
+                let node = p["spec"]["nodeName"].as_str().unwrap_or("Unassigned");
+                let (t,mut signal)=p["spec"]["containers"].as_array().into_iter().flatten().find(|c|gateway(p,c)==Some(what))
+                    .map(|c|diagnostics::pod_signal(p,c,what)).unwrap_or((Tone::Muted,"—".into()));
+                let mut tone=if t==Tone::Danger || (t==Tone::Warning && line.tone!=Tone::Danger){t}else{line.tone};
+                if let Some((level,count))=self.workload_signal(c,p) {
+                    signal.push_str(&format!(" · {count}"));
+                    if level==Tone::Warning && tone!=Tone::Danger {tone=level}
+                }
+                rows.push(ops::Item::new(tone, vec![full, line.status, what.into(),signal.clone(), line.restarts.to_string(), node.into()]).tip(signal)
+                    .go(Some(ops::obj(c, Kind::Pods, &line.ns, &line.name))));
+            }
             for f in self.silos(c) {
-                if !self.ns_ok(&f.id.ns) || !(search.is_empty() || f.id.name.contains(&search) || f.id.ns.contains(&search)) {
+                if !self.ns_ok(&f.id.ns) || !(search.is_empty() || f.what.to_lowercase().contains(&search) || f.id.name.contains(&search) || f.id.ns.contains(&search)) {
                     continue;
                 }
                 let (r, t) = self.silo_pods(&f);
-                let tone = if r >= t { Tone::Success } else if r == 0 { Tone::Danger } else { Tone::Warning };
-                cards.push((f.id.clone(), tone_color(tone), vec![(if r >= t { "Every pod is ready".to_string() } else { "Not every pod is ready".to_string() }, tone_color(tone)), (format!("{} · {r}/{t} pods", f.what), TEXT_MUTED())]));
+                let tone = if t==0 {Tone::Muted} else if r >= t { Tone::Success } else if r == 0 { Tone::Danger } else { Tone::Warning };
+                cards.push((f.id.clone(), tone_color(tone), vec![(if t==0 {"No server pods visible".to_string()} else if r >= t { "Every pod is ready".to_string() } else { "Not every pod is ready".to_string() }, tone_color(tone)), (format!("{} · {r}/{t} pods", f.what), TEXT_MUTED())]));
             }
         }
-        self.header(ui, true, Some(format!("{} S3 storage", cards.len())), true);
+        self.header(ui, true, Some("S3 storage".into()), true);
         ui.add_space(8.0);
         let mut open = None;
+        let mut go = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if cards.is_empty() {
-                let why = self.active.iter().filter(|c| self.ctx_shown(c)).find_map(|c| self.missing(c, Kind::Pods)).unwrap_or_else(|| "No pod runs Silo or MinIO, in the namespaces that are shown.".into());
-                ui.label(RichText::new(why).color(TEXT_SUBTLE()));
+            for reason in &missing {
+                ui.label(RichText::new(reason).color(TEXT_SUBTLE()));
             }
-            open = self.super_cards(ui, &cards);
+            if cards.is_empty() && rows.is_empty() && missing.is_empty() {
+                if search.is_empty() {
+                    ui.label("No supported S3 server pods found in the selected namespaces.");
+                } else if button(ui, "Clear filter", false, false) {
+                    self.search.clear();
+                }
+            }
+            if !cards.is_empty() {
+                panel(ui, "MinIO and Silo", "Select a store for quorum, capacity and bucket details");
+                open = self.super_cards(ui, &cards);
+            }
+            go=self.diagnostic_tables(ui,diagnostics::related("silo").iter().copied(),true);
+            go=self.storage_evidence(ui,"silo").or(go.take());
+            let mut services=vec![];
+            for c in self.active.iter().filter(|c|self.ctx_shown(c)){
+                let Some(list)=self.readable_list(c,Kind::Pods).filter(|l|l.error.is_none()) else{continue};
+                let mut candidates:HashMap<&str,Vec<&Value>>=HashMap::new();
+                for &(i,_) in list.s3_pods(){
+                    let pod=&list.items[i];
+                    let ns=ops::ns_of(pod);
+                    if self.ns_ok(ns){candidates.entry(ns).or_default().push(pod);}
+                }
+                self.match_services(ui,c,candidates,&mut services);
+            }
+            go=self.component_services(ui,services).or(go.take());
+            if !rows.is_empty() {
+                ops::worst_first(&mut rows);
+                go = ops::table(ui, "S3 server pods", "Kubernetes status only. Select a pod to inspect it.",
+                    &[("Pod", 0.29), ("State", 0.14), ("Provider", 0.14), ("Diagnostics",0.23), ("Restarts", 0.09), ("Node", 0.12)], &rows, 100, "").or(go.take());
+            }
         });
+        if let Some(g) = go { self.go_to(g); }
         if open.is_some() {
             self.silo_sel = open;
             self.refresh_current(false);
@@ -492,7 +587,7 @@ impl KubedogApp {
     }
 
     fn silo_page(&mut self, ui: &mut Ui, id: &PgId) {
-        if self.super_back(ui, id, "Silo") {
+        if self.super_back(ui, id, "S3 storage") {
             self.silo_sel = None;
             return;
         }
@@ -686,6 +781,47 @@ mod tests {
             c[k] = v.clone();
         }
         json!({"metadata": {"name": name, "namespace": "shop", "ownerReferences": [{"kind": "StatefulSet", "name": name.rsplit_once('-').map(|x| x.0).unwrap_or(name)}]}, "spec": {"containers": [c]}, "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}})
+    }
+
+    #[test]
+    fn s3_gateways_are_distinct_from_minio_and_storage_workers() {
+        let mut list = ListState::default();
+        list.items = vec![
+            pod("gateway-0", "mirror.example.com:5000/ceph/ceph:v1", json!({"name":"rgw"})),
+            pod("disk-0", "ceph/ceph:v1", json!({"name":"osd"})),
+            pod("weed-0", "seaweedfs@sha256:abc", json!({"args":["s3"]})),
+            pod("volume-0", "seaweedfs", json!({"args":["volume"]})),
+            pod("rust-0", "rustfs/rustfs:latest", json!({"args":["server"],"env":[{"name":"MINIO_ROOT_USER"}]})),
+            pod("garage-0", "dxflrs/garage:v1", json!({"args":["server"]})),
+            pod("endpoint-0", "noobaa-core", json!({"name":"noobaa-endpoint"})),
+        ];
+        let mut endpoint = pod("endpoint-1", "example.com/mirror:v1", json!({"name":"endpoint"}));
+        endpoint["metadata"]["labels"]["noobaa-s3"] = json!("noobaa");
+        assert_eq!(gateway(&endpoint, &endpoint["spec"]["containers"][0]), Some("NooBaa"));
+        assert_eq!(list.s3_pods(), &[(0,"Ceph RGW"),(2,"SeaweedFS"),(4,"RustFS"),(5,"Garage"),(6,"NooBaa")]);
+        assert!(find("shop", &list.items).is_empty());
+        list.items.clear();
+        list.invalidate_lookups();
+        assert!(list.s3_pods().is_empty());
+    }
+
+    #[test]
+    fn vendor_images_and_legacy_silo() {
+        let mut list = ListState::default();
+        list.items = vec![
+            pod("enterprise-0", "quay.io/minio/aistor/minio:latest", json!({"args":["server"],"env":[{"name":"MINIO_ROOT_USER"}]})),
+            pod("zenko-0", "zenko/cloudserver:latest", json!({})),
+            pod("gateway-0", "ghcr.io/versity/versitygw:latest", json!({"args":["posix","/data"]})),
+            pod("identity-0", "versity/versitygw:latest", json!({"args":["iam"]})),
+            pod("store-0", "mirror.example.com/private:v1", json!({"name":"s3"})),
+            pod("old-0", "docker.io/pgsty/minio:latest", json!({})),
+            pod("other-0", "other/cloudserver:latest", json!({})),
+        ];
+        list.items[4]["metadata"]["labels"]["app.kubernetes.io/name"] = json!("hyperstore");
+        assert_eq!(list.s3_pods(), &[(0,"MinIO AIStor"),(1,"Zenko CloudServer"),(2,"VersityGW"),(4,"Cloudian HyperStore"),(5,"Silo")]);
+        let stores = find("shop", &list.items);
+        assert_eq!(stores.len(), 1);
+        assert_eq!(stores[0].what, "Silo");
     }
 
     #[test]

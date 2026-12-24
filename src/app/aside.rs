@@ -71,6 +71,7 @@ impl KubedogApp {
             let all = self.open_rows();
             self.aside.retain(|c| c != ctx);
             self.active = all.into_iter().filter(|c| !self.aside.contains(c)).collect();
+            self.switch_layout();
             self.keep_open_set();
             self.list_cache = None;
             self.refresh_current(true);
@@ -110,6 +111,7 @@ impl KubedogApp {
         }
         self.ns_ctx = alone_after(self.ns_ctx.take(), &self.active);
         self.split_keep_clusters();
+        self.switch_layout();
         self.keep_open_set();
         self.refresh_current(false);
     }
@@ -237,6 +239,20 @@ mod tests {
         assert_eq!(a.incident.changes[0].ctx, "a");
         assert!(!a.companion.started.contains("b"));
         assert!(a.powers.answers.contains_key("kasten|a") && !a.powers.answers.contains_key("kasten|b"));
+    }
+
+    #[test]
+    fn ticking_contexts_restores_the_matching_menu() {
+        let mut a = app(&["shop","web"]);
+        a.select_layout();
+        a.switches_mut().insert("dex".into(), "off".into());
+        a.tick_cluster("web", false);
+        assert!(!a.power_off("dex"));
+        a.favorites_mut().push(("Silo".into(), "S3 storage".into()));
+        a.tick_cluster("web", true);
+        assert!(a.power_off("dex") && a.favorites().is_empty());
+        a.tick_cluster("web", false);
+        assert_eq!(a.favorites()[0].0, "Silo");
     }
 
     #[test]

@@ -444,14 +444,12 @@ impl KubedogApp {
             for line in live::speed_lines(&self.speed, self.active.len() > 1) {
                 ui.add(egui::Label::new(RichText::new(line).size(z(12.0)).color(TEXT_SUBTLE())).wrap());
             }
-            let start = self.speed.start.as_ref().and_then(|r| r.as_ref().ok().copied());
-            let ask = self.speed.asks.iter().filter_map(|a| a.1.as_ref().ok().copied()).max();
-            match live::speed_reading(start, ask, self.slowest_list_ms()) {
-                Some(t) => {
-                    ui.add(egui::Label::new(RichText::new(t).size(z(12.0)).color(TEXT_MUTED())).wrap());
-                }
-                None if self.speed.start.is_none() && !self.speed.running => settings::hint(ui, "Starts kubectl once without asking a cluster, and asks each open cluster for its version. Reading only."),
-                None => {}
+            if self.speed.start.is_some() && !self.speed.running {
+                let report=self.timing_summary();
+                ui.add(egui::Label::new(RichText::new(&report).size(z(12.0)).color(TEXT_MUTED())).wrap());
+                if button(ui,"Copy timings without cluster names",false,false){ui.ctx().copy_text(report);}
+            } else if !self.speed.running {
+                settings::hint(ui,"Measures kubectl startup and each cluster separately. Open Pods, Deployments and Events to include their read times.");
             }
         });
     }

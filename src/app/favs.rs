@@ -37,7 +37,7 @@ impl KubedogApp {
     /// A page of the sidebar with its star. `fav` is what it's called in Favorites.
     pub(super) fn nav_fav(&mut self, ui: &mut Ui, selected: bool, view: View, label: &str, fav: &str, suffix: Option<&str>) -> bool {
         let Some(key) = self.fav_key(view) else { return nav_item(ui, selected, label, suffix) };
-        let on = self.prefs.fav_pages.iter().any(|f| f.0 == key);
+        let on = self.favorites().iter().any(|f| f.0 == key);
         let (go, star) = nav_item_star(ui, selected, label, suffix, Some(on));
         if star {
             self.toggle_fav(&key, fav);
@@ -46,10 +46,10 @@ impl KubedogApp {
     }
 
     fn toggle_fav(&mut self, key: &str, label: &str) {
-        if let Some(i) = self.prefs.fav_pages.iter().position(|f| f.0 == key) {
-            self.prefs.fav_pages.remove(i);
+        if let Some(i) = self.favorites().iter().position(|f| f.0 == key) {
+            self.favorites_mut().remove(i);
         } else {
-            self.prefs.fav_pages.push((key.to_string(), label.to_string()));
+            self.favorites_mut().push((key.to_string(), label.to_string()));
         }
         self.save();
     }
@@ -66,6 +66,9 @@ impl KubedogApp {
                 self.es_sel = None;
                 self.pu_sel = None;
                 self.silo_sel = None;
+                self.vllm_sel = None;
+                self.redis_sel = None;
+                self.dex.sel = None;
                 self.hive.node = None;
                 self.grafana.sel = None;
                 self.set_view(v);
@@ -75,7 +78,7 @@ impl KubedogApp {
 
     /// The Favorites part of the sidebar: the starred pages, in the order they were starred.
     pub(super) fn sidebar_favs(&mut self, ui: &mut Ui) {
-        let l: Vec<(String, String, View)> = self.prefs.fav_pages.iter().filter_map(|(k, n)| Some((k.clone(), n.clone(), self.fav_view(k)?))).collect();
+        let l: Vec<(String, String, View)> = self.favorites().iter().filter_map(|(k, n)| Some((k.clone(), n.clone(), self.fav_view(k)?))).collect();
         if l.is_empty() || !self.group_header(ui, "Favorites", "★") {
             return;
         }

@@ -760,35 +760,39 @@ impl KubedogApp {
             if since_lines(self.log_prefs.since).is_some() {
                 ui.label(RichText::new("of each pod and container").size(z(12.0)).color(TEXT_SUBTLE()));
             }
-            save = self.log_download_button(ui, true);
-            restart |= ui.checkbox(&mut self.log_prefs.follow, "Follow").changed();
-            ui.checkbox(&mut self.log_prefs.timestamps, "Timestamps (UTC)");
-            ui.checkbox(&mut self.log_prefs.source, "Container names").on_hover_text("Which container a line is from, in front of it, for pods with several: [app]. Hidden, it isn't searched or copied either.");
-            restart |= ui.checkbox(&mut self.log_prefs.previous, "Previous").on_hover_text("Logs of the previous, crashed containers").changed();
+            let live = self.split.as_ref().map_or(0, |s| s.logs.iter().filter(|p| p.running).count());
+            restart |= self.log_stream_controls(ui, live, true);
+            ui.separator();
             ui.checkbox(&mut self.log_prefs.wrap, "Wrap");
-            ui.checkbox(&mut self.log_prefs.fields, "Fields").on_hover_text(logfields::FIELDS_TIP);
-            resized = text_size_buttons(ui, &mut self.prefs.log_size, LOG_SIZES, false);
+            resized = self.log_display_menu(ui, Some("Container names"), true, &mut restart);
             if !merged {
                 if let Some(s) = self.split.as_mut() {
                     ui.checkbox(&mut s.together, "Scroll together").on_hover_text("Scrolling one part moves the others to the same moment");
                 }
             }
+            ui.separator();
+            if button(ui, "Copy shown", false, false) {
+                copied = Some(self.split_copy(ui.ctx()));
+            }
+            save = self.log_download_button(ui, true);
+            if button(ui, "Clear", false, false) {
+                clear = true;
+            }
         });
         if resized {
             self.save();
         }
-        ui.horizontal(|ui| {
-            let (n, live) = self.split.as_ref().map(|s| (s.logs.iter().map(|p| p.lines.len()).sum::<usize>(), s.logs.iter().filter(|p| p.running).count())).unwrap_or((0, 0));
-            self.log_filter_box(ui, "Filter lines of all pods…", 260.0, n);
-            if live > 0 {
-                ui.label(RichText::new(format!("● {live} live")).color(SUCCESS()).size(z(12.0)));
+        // One toggle per level, with the count of all of them.
+        let mut counts: HashMap<Level, usize> = HashMap::new();
+        for p in self.split.iter().flat_map(|s| s.logs.iter()) {
+            for (k, v) in &p.counts {
+                *counts.entry(*k).or_default() += v;
             }
-            if button(ui, "Copy", false, false) {
-                copied = Some(self.split_copy(ui.ctx()));
-            }
-            if button(ui, "Clear", false, false) {
-                clear = true;
-            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            let n = self.split.as_ref().map(|s| s.logs.iter().map(|p| p.lines.len()).sum()).unwrap_or(0);
+            let excluded = self.log_prefs.hidden_levels.iter().filter_map(|lv| counts.get(lv)).sum();
+            self.log_filter_box(ui, "Filter lines of all pods…", 260.0, n, excluded);
             // The marked lines of all pods, to go to one.
             let (hide, hidden) = (self.log_hide(), &self.log_prefs.hidden_levels);
             let mut list: Vec<(u8, usize, String, bool)> = vec![];
@@ -811,27 +815,8 @@ impl KubedogApp {
                 }
             }
         });
-        // One toggle per level, with the count of all of them.
-        let mut counts: HashMap<Level, usize> = HashMap::new();
-        for p in self.split.iter().flat_map(|s| s.logs.iter()) {
-            for (k, v) in &p.counts {
-                *counts.entry(*k).or_default() += v;
-            }
-        }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Levels").size(z(12.0)).color(TEXT_SUBTLE()));
-            for lv in Level::ALL {
-                let n = counts.get(&lv).copied().unwrap_or(0);
-                let on = !self.log_prefs.hidden_levels.contains(&lv);
-                let text = RichText::new(format!("{} {n}", lv.label())).size(z(11.5)).color(if on { level_color(lv) } else { TEXT_PLACEHOLDER() });
-                if ui.add(egui::Button::new(text).fill(if on { BG_MUTED() } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, BORDER_SUBTLE()))).clicked() {
-                    if on {
-                        self.log_prefs.hidden_levels.insert(lv);
-                    } else {
-                        self.log_prefs.hidden_levels.remove(&lv);
-                    }
-                }
-            }
+            logfind::level_filters(ui, &mut self.log_prefs.hidden_levels, Some(&counts));
             // Lining up by time needs times.
             let s = self.split.as_ref();
             let any = s.map(|s| s.logs.iter().any(|p| !p.lines.is_empty())).unwrap_or(false);
@@ -1120,9 +1105,11 @@ impl KubedogApp {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height());
             if shown.is_empty() {
-                let t = if !part.lines.is_empty() {
-                    "No line passes the filter and the levels."
-                } else if part.error.is_some() {
+                if !part.lines.is_empty() {
+                    logfind::no_matches(ui, &mut self.log_prefs);
+                    return;
+                }
+                let t = if part.error.is_some() {
                     "No lines: see above."
                 } else if part.running {
                     "Waiting for log lines…"
@@ -1284,7 +1271,11 @@ impl KubedogApp {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height() - u(8.0));
             if order.is_empty() {
-                let t = if logs.iter().any(|p| !p.lines.is_empty()) { "No line passes the filter and the levels." } else if logs.iter().any(|p| p.running) { "Waiting for log lines…" } else { "No log lines." };
+                if logs.iter().any(|p| !p.lines.is_empty()) {
+                    logfind::no_matches(ui, &mut self.log_prefs);
+                    return;
+                }
+                let t = if logs.iter().any(|p| p.running) { "Waiting for log lines…" } else { "No log lines." };
                 ui.label(RichText::new(t).color(TEXT_SUBTLE()).monospace());
                 return;
             }

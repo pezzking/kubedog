@@ -434,7 +434,6 @@ pub(super) fn marks_menu(ui: &mut Ui, list: &[(u8, usize, String, bool)]) -> (Op
     let mut go = None;
     let mut clear = false;
     if list.is_empty() {
-        ui.label(RichText::new("No marked lines").size(z(12.0)).color(TEXT_PLACEHOLDER())).on_hover_text("Click in the gutter in front of a line to mark it, to come back to it. Marks stay with this log only, while it's open.");
         return (None, false);
     }
     ui.menu_button(RichText::new(format!("Marked {}", list.len())).size(z(12.5)).color(PRIMARY_TEXT()), |ui| {

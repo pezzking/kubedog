@@ -165,7 +165,7 @@ fn sources() -> Vec<Src> {
         Src { power: "ceph", kinds: vec![], custom: vec![CEPH], gather: Gather::Fn(ceph_looks) },
     ];
     for (i, o) in powers::OPS.iter().enumerate() {
-        if !NOT_GENERIC.contains(&o.id) {
+        if !o.inventory && !NOT_GENERIC.contains(&o.id) {
             v.push(Src { power: o.id, kinds: vec![], custom: o.find.to_vec(), gather: Gather::Generic(i) });
         }
     }
@@ -843,7 +843,7 @@ mod tests {
         }
         // Every operator is either handled here by its own function, generic, or left out on purpose.
         for o in powers::OPS {
-            assert!(ids.contains(&o.id) || NOT_GENERIC.contains(&o.id), "{}", o.id);
+            assert!(o.inventory || ids.contains(&o.id) || NOT_GENERIC.contains(&o.id), "{}", o.id);
         }
     }
 

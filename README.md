@@ -9,6 +9,14 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
 
 ![Workloads at a glance: what runs, what fails and why](docs/images/workloads.png)
 
+New installs start with Dark, Blue and Inter at size 16. Change them in **Settings → General**.
+
+Superpowers can also show pod readiness for Vault, OpenBao, inference servers, data stores, Rancher and other services. Operator pages include KServe, KubeRay, CSI snapshots and Argo Rollouts. See the [coverage list](docs/FEATURES.md#component-and-operator-inventories).
+
+Superpowers can connect a failing mount to its storage claim, show Vault leader labels and distinguish a waiting inference workload from a failed model. **Settings → Helpers** controls temporary diagnostic pods. New installations start with helpers off. Enable them per cluster for a DNS test, a short-lived tools shell, read-only usage checks on unused claims, or a file browser for containers without `ls`. Pod capture uses only `NET_RAW` by default. See [helper permissions and offline setup](docs/FEATURES.md#helpers-timings-and-sign-in).
+
+The GPU page lists device allocations. Data stores shows replica and backup evidence, while Registry & delivery links failed pulls to matching Harbor routes. AWS profiles can use [web identity](docs/FEATURES.md#additional-evidence-on-component-pages).
+
 ## Why Kubedog
 
 - **See what's wrong first.** Every page starts with what is, then why, then what to do: "2 workloads failing", "No
@@ -27,7 +35,7 @@ A short tour with pictures and tips: [pezzking.github.io/kubedog](https://pezzki
   namespace first, each with how to fix it as text to copy), **Access** (who may do what), **Images** (Aqua) and
   **Policies** (Kyverno, Gatekeeper) when you have them. It only reads.
 - **Logs you can search:** the text you look for is marked, with every other line hidden or kept (Highlight only),
-  and ↑ ↓ go from one match to the next. JSON lines can be shown as fields, and lines marked to come back to.
+  and ↑ ↓ go from one match to the next. Use **Display** for timestamps, JSON fields and text size. Use **Warnings+** to see warnings and errors, or Shift-click a level to see just that level.
   Logs is a tab right after Overview, and **Download** saves what's shown, only the lines that match, or a fresh read
   from the cluster (the last 100 lines up to everything) as a file in Downloads.
 - **Filter with chips:** type `namespace:shop status:crash restarts:>3 label:app=web` in a list's filter and each
@@ -75,14 +83,21 @@ Compare clusters, Drift from Git. Each tab keeps its own switch in Settings > Su
 
 ![Shell](docs/images/shell.png)
 
+The built-in terminal opens at 40% of the window height. Drag its top edge to resize it.
+
 **Shell:** full-size terminals, each set up for one cluster, with ready commands for the tools you have. On a
 protected cluster, zsh and bash ask before a command that changes something.
+
+**Superpowers → Overview** groups the tools available in your clusters. Star pages for quick access or use search to reach a collapsed group. Kubedog remembers favourites, open groups, page and namespace choices separately for each cluster and combination of clusters.
+
+**Diagnostics** show what controllers report, including rejected inference routes, queued workloads, failed rollout checks and disconnected Rancher agents. Component pages connect pod failures to recent warnings and show whether matching Services have ready endpoints.
 
 Found by themselves when a cluster has them:
 
 - **Argo CD** (what needs a look and why, with what to do; the tree of what an app made and its pods; will it put a drift back by itself; apps of apps; ApplicationSets), **Flux** (where a deploy stopped, and what waits behind it), **Flagger** canaries (traffic moved, the check that failed) and Tekton
 - **OpenShift:** updates, known risks and what's in the way; and when your login has ended, a Log in button that opens the sign-in in your browser (`oc login --web`)
-- **Postgres** (CloudNativePG, with a "needs a look" list and a plain verdict on whether each cluster can be restored), **Elasticsearch** (ECK, with the operator's licence), **Pulsar**, **Silo/MinIO** (S3 storage), **vLLM** (model servers as cards with live load and a plain-words verdict, GPUs, settings explained, why one doesn't start, KServe and inference pools) and **Dex** (login servers: a verdict, connectors, apps, signing keys and settings read without their secrets)
+- **S3 storage** brings MinIO and Silo together with pod status for Ceph RGW, SeaweedFS, RustFS, Garage, NooBaa, MinIO AIStor, Zenko CloudServer, VersityGW and Cloudian HyperStore.
+- **Postgres** (CloudNativePG, with a "needs a look" list and a plain verdict on whether each cluster can be restored), **Elasticsearch** (ECK, with the operator's licence), **Pulsar**, **vLLM** (model servers as cards with live load and a plain-words verdict, GPUs, settings explained, why one doesn't start, KServe and inference pools) and **Dex** (login servers: a verdict, connectors, apps, signing keys and settings read without their secrets)
 - External Secrets and Vault, **cert-manager** (why a certificate is stuck, from its request, order and challenge, with what to do, and what uses it), Kyverno and Gatekeeper, Crossplane
 - Kafka (Strimzi), Redis (operators), MongoDB, RabbitMQ, Tekton, Keycloak, Longhorn, MetalLB: each object says why it isn't well, in plain words, with what to do and the pods behind it; the ones that need a look come first. Flux and External Secrets say it the same way
 - Rook Ceph and Longhorn, Velero and Kasten backups (failed ones first with why, and disks nobody backs up in red), **Monitoring** (one page, three tabs: Prometheus' firing alerts by the workload they're about, with what to do; its servers, monitors and rules; and, with a Grafana set up, the nodes), GPUs, gateways and routes
