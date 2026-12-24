@@ -1157,12 +1157,14 @@ impl KubedogApp {
         if beside.is_some() && uid.is_empty() {
             return Err("This pod has no private network. Select its node explicitly to capture node traffic.".into());
         }
-        Ok(Grab { beside, ctx: s.ctx.clone(), control: self.control_plane(&s.ctx, &node), node, uid, label, filter, secs: TIMES[p.secs.min(3)], count: COUNT, contents: p.contents, image, ns: self.helper_home() })
+        let ns = if beside.is_some() { s.ns.clone() } else { self.node_namespace(&s.ctx)? };
+        Ok(Grab { beside, ctx: s.ctx.clone(), control: self.control_plane(&s.ctx, &node), node, uid, label, filter, secs: TIMES[p.secs.min(3)], count: COUNT, contents: p.contents, image, ns })
     }
 
     /// Only after a confirmation.
     pub(super) fn start_grab(&mut self, g: Grab) {
-        if !self.unlocked.contains(&g.ctx) || self.helper_ready(&g.ctx).as_ref().ok()!=Some(&g.image){
+        if !self.unlocked.contains(&g.ctx) || self.helper_ready(&g.ctx).as_ref().ok()!=Some(&g.image)
+            || (g.beside.is_none() && self.node_namespace(&g.ctx).as_ref().ok() != Some(&g.ns)) {
             return self.toast("Helper settings changed. Review the capture again.".into(),true);
         }
         if self.netlab.packets.busy {

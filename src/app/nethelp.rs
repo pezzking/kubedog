@@ -21,24 +21,38 @@ pub(super) struct Prefs {
     pub on: Vec<String>,
     /// (image, tag) per cluster; under "": for all.
     pub images: HashMap<String, (String, String)>,
-    /// Where helpers for nodes are made.
-    pub ns: String,
+    fallbacks: HashMap<String, String>,
 }
 
 impl Prefs {
     pub fn json(&self) -> Value {
-        serde_json::json!({"enabled": self.enabled, "on": self.on, "images": self.images, "ns": self.ns})
+        serde_json::json!({"enabled": self.enabled, "on": self.on, "images": self.images, "fallbacks": self.fallbacks})
     }
     pub fn from_json(v: &Value) -> Prefs {
+        let on: Vec<String> = v["on"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+        let mut fallbacks: HashMap<String, String> = v["fallbacks"].as_object().into_iter().flatten()
+            .filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_owned()))).collect();
+        if let Some(old) = v["ns"].as_str().filter(|n| !n.is_empty()) {
+            for ctx in &on {
+                fallbacks.entry(ctx.clone()).or_insert_with(|| old.to_owned());
+            }
+        }
         Prefs {
             enabled: v["enabled"].as_bool().unwrap_or_else(|| v["on"].as_array().is_some_and(|a| a.iter().any(|c| c.as_str().is_some_and(|n|!n.is_empty())))),
-            on: v["on"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect(),
+            on,
             images: v["images"].as_object().into_iter().flatten().map(|(k, x)| (k.clone(), (text(&x[0]), text(&x[1])))).collect(),
-            ns: text(&v["ns"]),
+            fallbacks,
         }
     }
-    fn home(&self) -> String {
-        if self.ns.is_empty() { "default".into() } else { self.ns.clone() }
+    fn namespace(&self, ctx: &str, selected: Option<&str>, selected_ctx: Option<&str>, default: &str) -> Result<String, String> {
+        let ns = selected.filter(|_| selected_ctx.is_none_or(|c| c == ctx))
+            .or_else(|| self.fallbacks.get(ctx).map(String::as_str))
+            .unwrap_or(default);
+        if ns.is_empty() || ns.len() > 63 || ns.starts_with('-') || ns.ends_with('-')
+            || !ns.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            return Err("Choose a valid namespace in Settings → Helpers.".into());
+        }
+        Ok(ns.to_owned())
     }
 }
 
@@ -323,7 +337,7 @@ impl KubedogApp {
             let current=self.readable_list(ctx,Kind::Pods).filter(|l|l.error.is_none()).and_then(|l|l.named("kube-system",&server.name)).and_then(dns_pod);
             if current.as_ref()!=Some(server){return self.toast("DNS pod changed. Review the test again.".into(),true)}
         }
-        if self.demo || self.screenshot.is_some() || !self.unlocked.contains(ctx) || self.helper_ready(ctx).as_deref().ok()!=Some(image) || ns!=self.helper_home(){return}
+        if self.demo || self.screenshot.is_some() || !self.unlocked.contains(ctx) || self.helper_ready(ctx).as_deref().ok()!=Some(image) || self.tools_namespace(ctx).as_deref().ok()!=Some(ns){return}
         let openshift=self.is_openshift(ctx);
         let (ctx,ns,image)=(ctx.to_string(),ns.to_string(),image.to_string());
         self.busy+=1;
@@ -446,16 +460,36 @@ impl KubedogApp {
         });
         ui.add_space(8.0);
         card(ui, |ui| {
-            panel(ui, "Namespace for node, DNS and shell helpers", "empty: default");
-            let r = ui.add(egui::TextEdit::singleline(&mut self.prefs.netlab.ns).hint_text("default").desired_width(u(220.0)));
-            if r.changed() {
-                self.prefs.netlab.ns.retain(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            panel(ui, "Helper namespaces", "Automatic");
+            said(ui, "Pod and volume tools run in the target namespace. Network tests use the source namespace.", TEXT_MUTED());
+            said(ui, "DNS and shell use the selected namespace. With all or several selected, they use the fallback. Node helpers always use the fallback.", TEXT_MUTED());
+            for c in &names {
+                if !self.prefs.netlab.on.contains(c) { continue; }
+                let default = self.default_ns(c);
+                let mut value = self.prefs.netlab.fallbacks.get(c).cloned().unwrap_or_default();
+                ui.push_id(c, |ui| ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{} fallback", ctx_label(c)));
+                    let r = ui.add(egui::TextEdit::singleline(&mut value).hint_text(&default).desired_width(u(180.0)));
+                    if r.changed() {
+                        if value.is_empty() {
+                            self.prefs.netlab.fallbacks.remove(c);
+                        } else {
+                            self.prefs.netlab.fallbacks.insert(c.clone(), value);
+                        }
+                    }
+                    changed |= r.lost_focus();
+                    match self.node_namespace(c) {
+                        Err(e) => said(ui, &e, WARNING()),
+                        Ok(_) => if let Ok(ns) = self.tools_namespace(c) {
+                            said(ui, &format!("DNS and shell → {ns}"), TEXT_MUTED());
+                        },
+                    }
+                }));
             }
-            changed |= r.lost_focus();
         });
         for c in names.iter().filter(|c|self.active.contains(c)).cloned().collect::<Vec<_>>(){
             let Ok(image)=self.helper_ready(&c) else{continue};
-            let ns=self.helper_home();
+            let Ok(ns) = self.tools_namespace(&c) else { continue };
             let mut targets=vec![None];
             if let Some(list)=self.readable_list(&c,Kind::Pods).filter(|l|l.error.is_none()){
                 targets.extend(list.items.iter().filter_map(dns_pod).map(Some));
@@ -480,8 +514,13 @@ impl KubedogApp {
         }
     }
 
-    pub(super) fn helper_home(&self) -> String {
-        self.prefs.netlab.home()
+    pub(super) fn node_namespace(&self, ctx: &str) -> Result<String, String> {
+        self.prefs.netlab.namespace(ctx, None, None, &self.default_ns(ctx))
+    }
+
+    pub(super) fn tools_namespace(&self, ctx: &str) -> Result<String, String> {
+        let selected = self.ns_filter.as_deref().filter(|_| self.ns_multi.is_empty());
+        self.prefs.netlab.namespace(ctx, selected, self.ns_ctx.as_deref(), &self.default_ns(ctx))
     }
 }
 
@@ -576,7 +615,7 @@ pub(super) mod tests {
 
     #[test]
     fn kept() {
-        let p = Prefs { enabled:true, on: vec!["a".into()], images: [("a".to_string(), ("x".to_string(), "v1".to_string()))].into(), ns: "tools".into() };
+        let p = Prefs { enabled:true, on: vec!["a".into()], images: [("a".to_string(), ("x".to_string(), "v1".to_string()))].into(), fallbacks: [("a".into(), "tools".into())].into() };
         assert_eq!(Prefs::from_json(&p.json()), p);
         assert_eq!(Prefs::from_json(&Value::Null), Prefs::default());
         // Nothing is on by itself.
@@ -584,7 +623,22 @@ pub(super) mod tests {
         assert!(Prefs::default().on.is_empty());
         assert!(Prefs::from_json(&serde_json::json!({"on":["shop"]})).enabled);
         assert!(!Prefs::from_json(&serde_json::json!({"enabled":false,"on":["shop"]})).enabled);
-        assert_eq!(Prefs::default().home(), "default");
+    }
+
+    #[test]
+    fn namespace_selection_is_scoped_to_the_cluster() {
+        let mut p = Prefs::from_json(&serde_json::json!({"on":["a","b"],"ns":"tools"}));
+        p.fallbacks.insert("b".into(), "diagnostics".into());
+        let p = Prefs::from_json(&p.json());
+        let pick = |ctx, selected, owner| p.namespace(ctx, selected, owner, "team").unwrap();
+        assert_eq!(pick("a", Some("shop"), Some("a")), "shop");
+        assert_eq!(pick("a", None, None), "tools");
+        assert_eq!(pick("b", Some("shop"), Some("a")), "diagnostics");
+        assert_eq!(pick("b", Some("shop"), None), "shop");
+        assert_eq!(pick("c", None, None), "team");
+        for bad in ["", "-n", "bad name", "a-", "a.b", &"x".repeat(64)] {
+            assert!(p.namespace("a", Some(bad), None, "default").is_err());
+        }
     }
 
     /// The throwaway cluster, and nothing else.

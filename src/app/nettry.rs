@@ -368,7 +368,7 @@ impl KubedogApp {
     fn needed_helper(&self, from: &Selected) -> Result<Option<Helper>, String> {
         let (make, ns) = match from.kind {
             Kind::Namespaces => (Make::Plain, from.name.clone()),
-            Kind::Nodes => (Make::NodeNet(from.name.clone()), self.helper_home()),
+            Kind::Nodes => (Make::NodeNet(from.name.clone()), self.node_namespace(&from.ctx)?),
             _ => return Ok(None),
         };
         Ok(Some(Helper { image: self.helper_ready(&from.ctx)?, openshift: self.is_openshift(&from.ctx), make: Some(make), user: None, ns }))
@@ -438,7 +438,7 @@ impl KubedogApp {
 
     /// Confirmed.
     pub(super) fn start_tries(&mut self, v: Vec<Try>) {
-        if v.iter().any(|t|t.helper.as_ref().is_some_and(|h|self.helper_ready(&t.ctx).as_ref().ok()!=Some(&h.image))){
+        if v.iter().any(|t|t.helper.as_ref().is_some_and(|h|self.helper_ready(&t.ctx).as_ref().ok()!=Some(&h.image) || (t.from.kind == Kind::Nodes && self.node_namespace(&t.ctx).as_ref().ok() != Some(&h.ns)))){
             return self.toast("Helper settings changed. Review the test again.".into(),true);
         }
         let t = &mut self.netlab.tries;

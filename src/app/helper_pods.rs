@@ -97,7 +97,7 @@ impl KubedogApp {
             || self.screenshot.is_some()
             || !self.unlocked.contains(ctx)
             || self.helper_ready(ctx).as_deref().ok() != Some(image)
-            || ns != self.helper_home()
+            || self.tools_namespace(ctx).as_deref().ok() != Some(ns)
         {
             return;
         }
@@ -146,7 +146,7 @@ impl KubedogApp {
             || !self.active.iter().any(|c| c == ctx)
             || !self.unlocked.contains(ctx)
             || self.helper_ready(ctx).as_deref().ok() != Some(image)
-            || ns != self.helper_home()
+            || self.tools_namespace(ctx).as_deref().ok() != Some(ns)
         {
             return;
         }

@@ -549,7 +549,16 @@ impl KubedogApp {
             pa = match s.kind {
                 // A helper that isn't there yet: a pod with our label only, or on a node's network.
                 Kind::Namespaces => Some(serde_json::json!({"metadata": {"name": "a-new-pod", "namespace": s.name, "labels": {"kubedog-helper": "netlab"}}, "spec": {"containers": []}, "status": {"phase": "Running"}})),
-                Kind::Nodes => Some(serde_json::json!({"metadata": {"name": format!("on-{}", s.name), "namespace": self.helper_home()}, "spec": {"containers": [], "hostNetwork": true, "nodeName": s.name}, "status": {"phase": "Running"}})),
+                Kind::Nodes => {
+                    let ns = match self.node_namespace(&s.ctx) {
+                        Ok(ns) => ns,
+                        Err(e) => {
+                            out.add(Say::Unknown, e, None);
+                            return out;
+                        }
+                    };
+                    Some(serde_json::json!({"metadata": {"name": format!("on-{}", s.name), "namespace": ns}, "spec": {"containers": [], "hostNetwork": true, "nodeName": s.name}, "status": {"phase": "Running"}}))
+                }
                 _ => self.pod_at(s).cloned(),
             };
             match &pa {
