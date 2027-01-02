@@ -1,5 +1,5 @@
-//! Is there a newer Kubedog? Asked at every start and every four hours from GitHub's public list of releases; nothing is
-//! installed by itself.
+//! Is there a newer Kubedog? Asked at every start and every four hours from GitHub's public list of releases. Where
+//! Homebrew installed Kubedog, it gets a newer one ready in the background; nothing is installed without a click.
 use super::*;
 use std::sync::{Arc, Mutex};
 
@@ -39,6 +39,16 @@ pub(super) struct Update {
     said: Option<(String, bool)>,
     /// Homebrew updating Kubedog, after a click.
     brew: Option<brew::Job>,
+    /// Homebrew getting a newer version ready, before any click.
+    ahead: Option<brew::Ahead>,
+    /// The newest version runs, and comes from the old tap: the move to the new one can be offered.
+    movable: Arc<std::sync::atomic::AtomicBool>,
+    /// Held by the thread that runs Homebrew.
+    one: Arc<Mutex<()>>,
+    /// How this Kubedog got here; looked at once, at the first use.
+    how: Option<How>,
+    /// The words that stand out in the top bar, and when they were first drawn.
+    lit: Option<(String, f64)>,
     /// The top bar's note that Air-gapped, switched on by itself, pauses channels of the Ai Agent was clicked: put
     /// away until Air-gapped switches on by itself again (or Kubedog starts again, while it's still paused).
     paused_seen: bool,
@@ -87,7 +97,7 @@ pub(super) fn app_bundle(exe: &str) -> Option<&str> {
 }
 
 /// How this Kubedog got here, which decides what "update" means.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum How {
     /// Homebrew keeps it: the line to run.
     Brew(&'static str),
@@ -206,6 +216,96 @@ pub(super) fn how(exe: &str, cask: bool) -> How {
     }
 }
 
+/// The newer version Homebrew should get ready, and the line for this Kubedog: only where Homebrew installed it, where
+/// Kubedog may look for new versions, and for one that isn't skipped or ready already.
+fn ahead_wanted(p: &Prefs, airgapped: bool, how: How, mine: &str) -> Option<(&'static str, String)> {
+    let How::Brew(line) = how else { return None };
+    let v = &p.update_latest;
+    (p.update_check && !airgapped && newer(v, mine) && *v != p.update_skip && *v != p.update_ready).then(|| (line, v.clone()))
+}
+
+/// Whether to find out if the app comes from the old tap: where nothing newer is known, which a move would come with.
+fn move_wanted(p: &Prefs, airgapped: bool, how: How, mine: &str) -> bool {
+    p.update_check && !airgapped && how == How::Brew("brew upgrade --cask kubedog-app") && !newer(&p.update_latest, mine)
+}
+
+/// How the words in the top right corner look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Look {
+    Plain,
+    Bright,
+    Warn,
+}
+
+/// The top right corner about a newer version.
+#[derive(Debug, PartialEq)]
+struct Corner {
+    words: String,
+    look: Look,
+    tip: String,
+    /// A click updates and restarts; else it leads to Settings > About.
+    restarts: bool,
+}
+
+/// What the corner says about the move to the new tap, for the newest version from the old one.
+fn move_corner(state: BrewState, smooth: bool) -> Corner {
+    let (words, look, tip, restarts) = match state {
+        BrewState::No => ("Restart to move to the new tap", Look::Bright, "Not a new version: you have the newest. Homebrew has it from its old tap, pezzking/tap. A click installs the same version from the new one, eagletlabs/tap, and starts Kubedog again; shells open in Kubedog end. More in Settings > About.", true),
+        BrewState::Running => ("Moving Kubedog…", Look::Plain, "Homebrew is moving Kubedog to the new tap. Click to see what it says.", false),
+        BrewState::Done if smooth => ("Restart Kubedog", Look::Bright, "Kubedog comes from the new tap now. A click closes this one and opens it; shells open in Kubedog end.", true),
+        BrewState::Done => ("Moved, but not all of it", Look::Warn, "Click for what is left to do.", false),
+        BrewState::Failed | BrewState::Gone => ("The move didn't finish", Look::Warn, "Click for what happened and what to do.", false),
+    };
+    Corner { words: words.into(), look, tip: tip.into(), restarts }
+}
+
+/// What the corner says. `brews`: Homebrew can update this Kubedog. `smooth`: it did, and a restart is all that's left.
+/// `ready`: the download is there. `failed`: it couldn't be had before a click.
+fn corner(v: &str, brews: bool, state: BrewState, smooth: bool, ready: bool, failed: bool) -> Corner {
+    let mine = env!("CARGO_PKG_VERSION");
+    let to_about = |words: &str, look, tip: &str| Corner { words: words.into(), look, tip: tip.into(), restarts: false };
+    let there = format!("{v} is available");
+    let out = format!("Kubedog {v} is out; you have {mine}. Click for how to update.");
+    match state {
+        _ if !brews => to_about(&there, Look::Plain, &out),
+        BrewState::Running => to_about("Updating Kubedog…", Look::Plain, "Homebrew is updating Kubedog. Click to see what it says."),
+        BrewState::Done if smooth => Corner { words: format!("Restart to update · {v}"), look: Look::Bright, tip: "The new Kubedog is installed. A click closes this one and opens it; shells open in Kubedog end.".into(), restarts: true },
+        BrewState::Done => to_about("Updated, but not all of it", Look::Warn, "Click for what is left to do."),
+        BrewState::Failed | BrewState::Gone => to_about("The update didn't finish", Look::Warn, "Click for what happened and what to do."),
+        BrewState::No if ready => Corner { words: format!("Restart to update · {v}"), look: Look::Bright, tip: format!("Kubedog {v} is downloaded; you have {mine}. A click lets Homebrew install it and then starts Kubedog again; shells open in Kubedog end. What comes from the old tap moves to the new one. What's new is in Settings > About."), restarts: true },
+        BrewState::No if failed => to_about(&there, Look::Bright, &format!("{out} Homebrew couldn't download it beforehand; Settings > About says why.")),
+        BrewState::No => to_about(&there, Look::Plain, &out),
+    }
+}
+
+/// How long something new in the top bar pulses, in seconds. After that it stays bright and still.
+const PULSES: f64 = 10.0;
+
+/// How strong the pulse is, 0 to 1, this long after the words appeared; nothing once it's over.
+fn pulse(since: f64) -> Option<f32> {
+    (since < PULSES).then(|| (0.5 - 0.5 * (since * std::f64::consts::TAU / 1.25).cos()) as f32)
+}
+
+/// A bright button for the top bar. Only while it pulses does it ask for the next picture.
+fn bright(ui: &mut Ui, words: &str, pulse: Option<f32>) -> egui::Response {
+    let p = pulse.unwrap_or(0.0);
+    if pulse.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_millis(40));
+    }
+    // An id of its own: a press that began on other words doesn't end as a click on these.
+    let b = ui.push_id(words, |ui| {
+        ui.add(egui::Button::new(RichText::new(words).size(z(12.5)).strong().color(Color32::WHITE)).fill(mix(PRIMARY(), Color32::WHITE, 0.22 * p)).corner_radius(CornerRadius::same(18)))
+    }).inner;
+    ui.painter().rect_stroke(b.rect, CornerRadius::same(18), Stroke::new(2.0, PRIMARY_TEXT().gamma_multiply(p)), egui::StrokeKind::Outside);
+    b
+}
+
+/// The end of what Homebrew wrote to its file, whatever is in it.
+fn log_end(log: &std::path::Path) -> String {
+    let bytes = std::fs::read(log).unwrap_or_default();
+    String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(20_000)..]).to_string()
+}
+
 /// How many channels of the Ai Agent Air-gapped pauses: those switched on whose kind isn't Slack, Mattermost or
 /// Email. A channel that is off sends nothing either way, so it isn't counted.
 pub(super) fn paused_count(channels: &[report::Channel]) -> usize {
@@ -296,6 +396,7 @@ impl KubedogApp {
         if self.screenshot.is_some() {
             return;
         }
+        self.brew_tick();
         if self.update.asking {
             let Some(got) = self.update.got.lock().ok().and_then(|mut g| g.take()) else { return };
             self.update.asking = false;
@@ -323,6 +424,8 @@ impl KubedogApp {
                     if by_hand {
                         self.update.said = Some(if newer(&v, env!("CARGO_PKG_VERSION")) { (format!("Kubedog {v} is available."), false) } else { ("You have the newest version.".into(), false) });
                     }
+                    self.brew_ahead();
+                    self.move_look();
                 }
                 // Not said unless it was asked by hand: no internet is normal in many places.
                 // GitHub was reached but gave nothing to use (too many requests from this address, say): there
@@ -355,6 +458,9 @@ impl KubedogApp {
         }
         if !self.prefs.update_check || self.airgapped() {
             self.update.started = true;
+            if let Some(a) = &self.update.ahead {
+                a.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             return;
         }
         let first = !std::mem::replace(&mut self.update.started, true) && !self.demo;
@@ -463,13 +569,45 @@ impl KubedogApp {
                 }
             }
         }
-        let Some(v) = self.update_there().filter(|v| *v != self.prefs.update_skip) else { return };
-        // Only where the bar has room for it: Settings > About says it too.
-        if ui.available_width() < z(130.0) + u(96.0) {
+        let there = self.update_there();
+        if there.is_none() && !self.move_there() && self.update.brew.is_none() {
             return;
         }
-        let b = ui.add(egui::Button::new(RichText::new(format!("{v} is available")).size(z(12.5)).color(PRIMARY())).frame(false)).on_hover_text(format!("Kubedog {v} is out; you have {}. Click for how to update.", env!("CARGO_PKG_VERSION")));
-        if b.clicked() {
+        // The move is put away like a version is: by the number of the one that runs.
+        let v = there.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
+        let state = self.brew_state();
+        // Only where the bar has room for it: Settings > About says it too.
+        let room = ui.available_width() - u(96.0);
+        let long = if there.is_none() && state == BrewState::No { 220.0 } else { 130.0 };
+        if (state == BrewState::No && v == self.prefs.update_skip) || room < z(long) {
+            return;
+        }
+        let brews = matches!(self.how_here(), How::Brew(_)) && (state != BrewState::No || !self.airgapped());
+        let failed = self.update.ahead.as_ref().is_some_and(|a| a.version == v && matches!(a.ended(), Some(Err(_))));
+        let smooth = self.brew_ended().is_some_and(|e| e.smooth());
+        let c = match there {
+            Some(_) => corner(&v, brews, state, smooth, self.brew_ready(&v), failed),
+            None if brews => move_corner(state, smooth),
+            None => return,
+        };
+        let b = if c.look == Look::Bright {
+            let now = ui.input(|i| i.time);
+            if self.update.lit.as_ref().is_none_or(|l| l.0 != c.words) {
+                self.update.lit = Some((c.words.clone(), now));
+            }
+            let since = self.update.lit.as_ref().map_or(0.0, |l| now - l.1);
+            // Without the version where the bar is narrow; it's in the tip.
+            let words = if room < z(200.0) { c.words.split(" · ").next().unwrap_or(&c.words) } else { &c.words };
+            bright(ui, words, pulse(since).filter(|_| self.screenshot.is_none()))
+        } else {
+            ui.add(egui::Button::new(RichText::new(c.words).size(z(12.5)).color(if c.look == Look::Warn { WARNING() } else { PRIMARY() })).frame(false))
+        };
+        if !b.on_hover_text(c.tip).clicked() {
+            return;
+        }
+        if c.restarts {
+            self.brew_click();
+        } else {
             self.settings_section = "About";
             if self.view != View::Settings {
                 self.navigate(View::Settings, None);
@@ -477,10 +615,121 @@ impl KubedogApp {
         }
     }
 
+    /// Whether the move to the new tap is offered: nothing newer is there, and the app comes from the old one.
+    fn move_there(&self) -> bool {
+        if self.screenshot.is_some() {
+            return std::env::var("KUBEDOG_SHOT_BREW").as_deref() == Ok("move");
+        }
+        self.prefs.update_check && self.update_there().is_none() && self.update.movable.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// After an answer from GitHub: does the newest version run, and come from the old tap? Homebrew's record of the app
+    /// is read, and only when that names the old tap is Homebrew asked what is there. No answer: nothing is offered.
+    fn move_look(&mut self) {
+        let (gap, how) = (self.airgapped(), self.how_here());
+        if self.screenshot.is_some() || self.demo || self.update.brew.is_some() || !move_wanted(&self.prefs, gap, how, env!("CARGO_PKG_VERSION")) {
+            return;
+        }
+        let (movable, ctx) = (self.update.movable.clone(), self.egui_ctx.clone());
+        std::thread::spawn(move || {
+            let Some(program) = crate::kube::find_program("brew").filter(|p| brew::from_old_tap(p)) else { return };
+            // What it says while it is asked isn't kept.
+            let Ok(file) = std::fs::File::options().write(true).open(if cfg!(windows) { "NUL" } else { "/dev/null" }) else { return };
+            let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            let can = brew::Run { brew: &program, file: &file, tick: &|| {}, here: app_bundle(&exe), ready: false, newest: true }.can_move();
+            movable.store(can, std::sync::atomic::Ordering::Relaxed);
+            ctx.request_repaint();
+        });
+    }
+
+    /// How this Kubedog got here. While Homebrew replaces the app, its place says nothing: then as it was before.
+    fn how_here(&mut self) -> How {
+        if let Some(b) = &self.update.brew {
+            return How::Brew(b.line);
+        }
+        if self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_BREW").is_ok() {
+            return How::Brew("brew upgrade --cask kubedog-app");
+        }
+        *self.update.how.get_or_insert_with(|| {
+            let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            let cask = ["/opt/homebrew/Caskroom/kubedog-app", "/usr/local/Caskroom/kubedog-app"].iter().any(|d| std::path::Path::new(d).is_dir());
+            how(&exe, cask)
+        })
+    }
+
+    /// Whether Homebrew downloaded this version already, now or in a run of Kubedog before this one.
+    fn brew_ready(&self, v: &str) -> bool {
+        if self.screenshot.is_some() {
+            return std::env::var("KUBEDOG_SHOT_BREW").as_deref() == Ok("ready");
+        }
+        self.prefs.update_ready == v
+    }
+
+    /// A click on "Restart to update": the install with a restart after it, or the restart when that is all that's left.
+    fn brew_click(&mut self) {
+        if self.brew_ended().is_some_and(|e| e.smooth()) {
+            self.restart();
+        } else if let How::Brew(line) = self.how_here() {
+            self.brew_start(line, true);
+        }
+    }
+
+    /// Every frame: remembers what Homebrew got ready, and ends a click on "Restart to update".
+    fn brew_tick(&mut self) {
+        let got = self.update.ahead.as_ref().filter(|a| a.version != self.prefs.update_ready && a.ended() == Some(Ok(())));
+        if let Some(v) = got.map(|a| a.version.clone()) {
+            self.prefs.update_ready = v;
+            self.save();
+        }
+        let Some(end) = self.update.brew.as_ref().filter(|b| b.auto).and_then(brew::Job::ended) else { return };
+        if let Some(b) = &mut self.update.brew {
+            b.auto = false;
+        }
+        if end.smooth() {
+            self.restart();
+        } else {
+            self.toast(format!("{} Settings > About says why, and what to do.", if end.restart { "Kubedog was updated, but not all of it went well." } else { "Kubedog's update didn't finish." }), true);
+        }
+    }
+
+    /// After an answer from GitHub: when it names a newer version, Homebrew gets it ready in the background. So at most
+    /// once per look (at start and every four hours), and not again once it's there. What goes wrong is said in
+    /// Settings > About; the next look tries again.
+    fn brew_ahead(&mut self) {
+        let busy = self.update.brew.is_some() || self.update.ahead.as_ref().is_some_and(|a| a.ended().is_none());
+        if self.screenshot.is_some() || self.demo || busy {
+            return;
+        }
+        let (gap, how) = (self.airgapped(), self.how_here());
+        let Some((line, version)) = ahead_wanted(&self.prefs, gap, how, env!("CARGO_PKG_VERSION")) else { return };
+        let job = self.update.ahead.insert(brew::Ahead::new(version.clone()));
+        let (out, end, stop, one, ctx) = (job.out.clone(), job.end.clone(), job.stop.clone(), self.update.one.clone(), self.egui_ctx.clone());
+        std::thread::spawn(move || {
+            let _one = brew::turn(&one, &|| {});
+            let log = std::env::temp_dir().join(format!("kubedog-homebrew-ahead-{}.log", std::process::id()));
+            let how = match (crate::kube::find_program("brew"), std::fs::File::create(&log)) {
+                (Some(program), Ok(file)) => {
+                    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                    brew::Run { brew: &program, file: &file, tick: &|| {}, here: app_bundle(&exe), ready: false, newest: false }.ahead(line, &version, &stop)
+                }
+                (None, _) => Err("Homebrew (brew) wasn't found on this computer.".into()),
+                _ => Err("A file for what Homebrew says couldn't be made.".into()),
+            };
+            if let Ok(mut o) = out.lock() {
+                *o = log_end(&log);
+            }
+            let _ = std::fs::remove_file(&log);
+            if let Ok(mut e) = end.lock() {
+                *e = Some(how);
+            }
+            ctx.request_repaint();
+        });
+    }
+
     /// How the last run of Homebrew ended; made up in a screenshot (KUBEDOG_SHOT_BREW).
     fn brew_ended(&self) -> Option<brew::End> {
         if self.screenshot.is_some() {
-            return std::env::var("KUBEDOG_SHOT_BREW").ok().filter(|v| !matches!(v.as_str(), "1" | "running")).map(|v| brew::End::sample(&v));
+            return std::env::var("KUBEDOG_SHOT_BREW").ok().filter(|v| !matches!(v.as_str(), "1" | "running" | "ready" | "move")).map(|v| brew::End::sample(&v));
         }
         self.update.brew.as_ref()?.ended()
     }
@@ -490,12 +739,20 @@ impl KubedogApp {
         self.brew_ended().map_or(if running { BrewState::Running } else { BrewState::No }, |e| e.state())
     }
 
-    /// Starts Homebrew, after a click. Never in a screenshot.
-    fn brew_start(&mut self, line: &'static str) {
+    /// Starts Homebrew, after a click. `auto`: Kubedog starts again by itself when it went well. Never in a screenshot.
+    fn brew_start(&mut self, line: &'static str, auto: bool) {
         if self.screenshot.is_some() || self.brew_state() == BrewState::Running || self.airgapped() {
             return;
         }
-        let job = brew::Job::next(self.update.brew.as_ref(), line);
+        // A second try reads the lists again.
+        let newest = !newer(&self.prefs.update_latest, env!("CARGO_PKG_VERSION"));
+        let ready = self.update.brew.is_none() && self.update_there().is_some_and(|v| self.brew_ready(&v));
+        if let Some(a) = &self.update.ahead {
+            a.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let one = self.update.one.clone();
+        let mut job = brew::Job::next(self.update.brew.as_ref(), line);
+        job.auto = auto;
         let (out, end, before, ctx) = (job.out.clone(), job.end.clone(), job.before.clone(), self.egui_ctx.clone());
         let job = self.update.brew.insert(job);
         let Some(program) = crate::kube::find_program("brew") else { return job.fail("Homebrew (brew) wasn't found on this computer.") };
@@ -504,11 +761,8 @@ impl KubedogApp {
         let Ok(file) = std::fs::File::create(&log) else { return job.fail("A file for what Homebrew says couldn't be made.") };
         std::thread::spawn(move || {
             let show = |out: &Arc<Mutex<String>>| {
-                // Only the end is kept, whatever is in it.
-                let bytes = std::fs::read(&log).unwrap_or_default();
-                let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(20_000)..]).to_string();
                 if let Ok(mut o) = out.lock() {
-                    *o = text;
+                    *o = log_end(&log);
                 }
                 ctx.request_repaint();
             };
@@ -523,7 +777,12 @@ impl KubedogApp {
                 }
             }
             let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-            let how = brew::Run { brew: &program, file: &file, tick: &|| show(&out), here: app_bundle(&exe) }.go(&steps, &before);
+            let run = brew::Run { brew: &program, file: &file, tick: &|| show(&out), here: app_bundle(&exe), ready, newest };
+            let _one = brew::turn(&one, &|| {
+                run.note("Waiting for the Homebrew that runs in the background to end its step.");
+                show(&out);
+            });
+            let how = run.go(&steps, &before);
             show(&out);
             let _ = std::fs::remove_file(&log);
             if let Ok(mut e) = end.lock() {
@@ -540,18 +799,26 @@ impl KubedogApp {
         }
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
         let started = match app_bundle(&exe) {
-            Some(app) => std::process::Command::new("/usr/bin/open").args(["-n", app]).spawn(),
+            // Where Homebrew put the new one: this may be another copy, which would only offer the same update again.
+            Some(app) => {
+                let new = crate::kube::find_program("brew").map(|b| brew::app_place(&b)).filter(|p| p.is_dir()).unwrap_or_else(|| app.into());
+                std::process::Command::new("/usr/bin/open").arg("-n").arg(new).spawn()
+            }
             // Homebrew's own folder for the old version is gone; its link leads to the new one.
             None => std::process::Command::new(crate::kube::find_program("kubedog").unwrap_or_else(|| exe.clone().into())).spawn(),
         };
         match started {
             Ok(_) => self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(e) => self.update.said = Some((format!("Kubedog couldn't be started again: {e}. Close it and open it yourself."), true)),
+            Err(e) => {
+                let t = format!("Kubedog couldn't be started again: {e}. Close it and open it yourself.");
+                self.update.said = Some((t.clone(), true));
+                self.toast(t, true);
+            }
         }
     }
 
     /// Where Homebrew installed Kubedog: a button that lets Homebrew update it, and the line to do it by hand.
-    fn settings_brew(&mut self, ui: &mut Ui, line: &'static str, airgapped: bool) {
+    fn settings_brew(&mut self, ui: &mut Ui, v: &str, line: &'static str, airgapped: bool) {
         let state = self.brew_state();
         let ended = self.brew_ended().unwrap_or_default();
         let by_hand = |ui: &mut Ui, line: &str| {
@@ -568,10 +835,17 @@ impl KubedogApp {
                 by_hand(ui, line);
             }
             BrewState::No => {
+                let ready = self.brew_ready(v);
+                match self.update.ahead.as_ref().filter(|a| !ready && a.version == v).map(|a| a.ended()) {
+                    Some(None) => settings::hint(ui, &format!("Homebrew is downloading {v} in the background. Nothing is installed before a click.")),
+                    Some(Some(Err(why))) => work::said(ui, &format!("{v} couldn't be downloaded beforehand. {why} What Homebrew said is below. The button tries it all again."), WARNING()),
+                    _ if ready => settings::hint(ui, &format!("{v} is downloaded. The button installs it and then starts Kubedog again; shells open in Kubedog end.")),
+                    _ => {}
+                }
                 settings::hint(ui, "Homebrew installed this Kubedog and can update it. It downloads the new version from GitHub and replaces this one; nothing else is updated. What came from the old tap, pezzking/tap, moves to the new one, eagletlabs/tap, and Homebrew is told to trust Kubedog there. Kubedog keeps running meanwhile.");
                 ui.add_space(4.0);
-                if button(ui, "Update with Homebrew", true, false) {
-                    self.brew_start(line);
+                if button(ui, if ready { "Restart to update" } else { "Update with Homebrew" }, true, false) {
+                    self.brew_start(line, ready);
                 }
                 ui.add_space(6.0);
                 settings::hint(ui, "Or close Kubedog and run this in a terminal:");
@@ -580,20 +854,21 @@ impl KubedogApp {
             BrewState::Running => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Homebrew is updating Kubedog. This can take a few minutes.").color(TEXT_DEFAULT()));
+                    let then = if self.update.brew.as_ref().is_some_and(|b| b.auto) { " Kubedog starts again by itself when it's done." } else { "" };
+                    ui.label(RichText::new(format!("Homebrew is updating Kubedog. This can take a few minutes.{then}")).color(TEXT_DEFAULT()));
                 });
             }
             BrewState::Done | BrewState::Failed | BrewState::Gone => {
                 work::said(ui, &ended.words(), if ended.well() { SUCCESS() } else { WARNING() });
                 let line_by_hand = ended.by_hand();
-                if state != BrewState::Done && !line_by_hand.is_empty() {
+                if !line_by_hand.is_empty() {
                     ui.add_space(6.0);
                     by_hand(ui, &line_by_hand);
                 }
                 if state != BrewState::Done && !airgapped {
                     ui.add_space(4.0);
                     if button(ui, "Try again", false, false) {
-                        self.brew_start(line);
+                        self.brew_start(line, false);
                     }
                 }
                 if ended.restart {
@@ -608,10 +883,36 @@ impl KubedogApp {
                 }
             }
         }
-        let said = if self.screenshot.is_some() && state != BrewState::No { "brew update\nAlready up-to-date.\nbrew upgrade --cask kubedog-app\n==> Upgrading 1 outdated package".to_string() } else { self.update.brew.as_ref().and_then(|b| b.out.lock().ok().map(|o| tail(&o, 8))).unwrap_or_default() };
+        let said = if self.screenshot.is_some() && state != BrewState::No { "brew update\nAlready up-to-date.\nbrew upgrade --cask kubedog-app\n==> Upgrading 1 outdated package".to_string() } else {
+            // A download in the background is only worth its words when it failed.
+            let ahead = self.update.ahead.as_ref().filter(|a| matches!(a.ended(), Some(Err(_)))).map(|a| &a.out);
+            self.update.brew.as_ref().map(|b| &b.out).or(ahead).and_then(|o| o.lock().ok().map(|o| tail(&o, 8))).unwrap_or_default()
+        };
         if !said.is_empty() {
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new(said).monospace().size(z(11.5)).color(TEXT_MUTED())).wrap());
+        }
+    }
+
+    /// Settings > About, without a newer version: the move to the new tap, and how it went.
+    fn settings_move(&mut self, ui: &mut Ui, airgapped: bool) {
+        let How::Brew(line) = self.how_here() else { return };
+        if self.brew_state() != BrewState::No {
+            return self.settings_brew(ui, "", line, airgapped);
+        }
+        work::said(ui, "Homebrew has this Kubedog from its old tap, pezzking/tap.", TEXT_DEFAULT());
+        settings::hint(ui, "You have the newest version, and the old tap gets the same ones for now. The button installs the same version from the new tap, eagletlabs/tap, tells Homebrew to trust Kubedog there, and starts Kubedog again; shells open in Kubedog end. Your settings stay. The program kubedog comes along when that brings it a newer version.");
+        ui.add_space(4.0);
+        if button(ui, "Restart to move to the new tap", true, false) {
+            self.brew_start(line, true);
+        }
+        ui.add_space(6.0);
+        let mine = env!("CARGO_PKG_VERSION");
+        if self.prefs.update_skip == mine {
+            settings::hint(ui, "Not shown in the top bar for this version.");
+        } else if button(ui, "Don't remind me of the move", false, false) {
+            self.prefs.update_skip = mine.into();
+            self.save();
         }
     }
 
@@ -665,19 +966,20 @@ impl KubedogApp {
                 self.update.said = None;
                 self.save();
             }
-            settings::hint(ui, "With automatic checks on, the star button also checks once per session through the GitHub CLI whether your account has starred Kubedog. At every start and every four hours Kubedog asks github.com which version is the newest. The version check sends no account or cluster information and installs nothing. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
+            settings::hint(ui, "With automatic checks on, the star button also checks once per session through the GitHub CLI whether your account has starred Kubedog. At every start and every four hours Kubedog asks github.com which version is the newest. The version check sends no account or cluster information. When there is a newer one and Homebrew installed this Kubedog, Homebrew updates itself and its lists (brew update) and downloads that version (brew fetch) in the background; Kubedog is installed only after a click. After a look that couldn't reach GitHub it waits a day; after three of those it stops and switches Air-gapped on.");
             ui.add_space(8.0);
+            if self.update_there().is_none() && (self.move_there() && !gap || self.update.brew.is_some()) {
+                self.settings_move(ui, gap);
+                ui.add_space(8.0);
+            }
             match self.update_there() {
                 Some(v) => {
                     work::said(ui, &format!("Kubedog {v} is available. You have {}.", env!("CARGO_PKG_VERSION")), TEXT_DEFAULT());
                     ui.add_space(6.0);
                     self.update_notes_show(ui, &v, gap);
                     ui.add_space(6.0);
-                    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-                    let cask = ["/opt/homebrew/Caskroom/kubedog-app", "/usr/local/Caskroom/kubedog-app"].iter().any(|d| std::path::Path::new(d).is_dir());
-                    let shot_brew = self.screenshot.is_some() && std::env::var("KUBEDOG_SHOT_BREW").is_ok();
-                    match if let Some(b) = &self.update.brew { How::Brew(b.line) } else if shot_brew { How::Brew("brew upgrade --cask kubedog-app") } else { how(&exe, cask) } {
-                        How::Brew(line) => self.settings_brew(ui, line, gap),
+                    match self.how_here() {
+                        How::Brew(line) => self.settings_brew(ui, &v, line, gap),
                         How::Page => {
                             settings::hint(ui, "The download page has the installer for Windows and the files for Linux and macOS. It opens in your browser.");
                             if button(ui, "Open the download page", true, false) {
@@ -857,6 +1159,87 @@ mod tests {
         assert_eq!(paused_note(0), None);
         assert_eq!(paused_note(1).as_deref(), Some("Air-gapped switched on by itself: 1 channel is paused"));
         assert_eq!(paused_note(3).as_deref(), Some("Air-gapped switched on by itself: 3 channels are paused"));
+    }
+
+    #[test]
+    fn when_homebrew_gets_a_version_ready() {
+        let app = How::Brew("brew upgrade --cask kubedog-app");
+        let p = Prefs { update_latest: "0.9.0".into(), ..Default::default() };
+        let asks = |p: &Prefs| ahead_wanted(p, false, app, "0.8.0").is_some();
+        assert_eq!(ahead_wanted(&p, false, app, "0.8.0"), Some(("brew upgrade --cask kubedog-app", "0.9.0".into())));
+        // Not an installation of Homebrew's; Air-gapped, however it came on; no newer version, or none known.
+        assert_eq!(ahead_wanted(&p, false, How::Page, "0.8.0"), None);
+        assert_eq!(ahead_wanted(&p, true, app, "0.8.0"), None);
+        assert_eq!(ahead_wanted(&p, false, app, "0.9.0"), None);
+        assert!(!asks(&Prefs::default()));
+        // The look is switched off, the version is skipped, or it's there already: not again at every start.
+        assert!(!asks(&Prefs { update_check: false, ..p.clone() }));
+        assert!(!asks(&Prefs { update_skip: "0.9.0".into(), ..p.clone() }));
+        assert!(!asks(&Prefs { update_ready: "0.9.0".into(), ..p.clone() }));
+        // The one after it is a new reason; and what is there is remembered.
+        let next = Prefs { update_ready: "0.8.5".into(), ..p };
+        assert!(asks(&next));
+        assert_eq!(prefs_from_json(&prefs_to_json(&next)).update_ready, "0.8.5");
+    }
+
+    #[test]
+    fn what_the_corner_says() {
+        use BrewState::*;
+        // Not Homebrew's (or Air-gapped): as it always was, whatever else is known.
+        let old = corner("9.9.9", false, No, false, true, true);
+        assert_eq!((old.words.as_str(), old.look, old.restarts), ("9.9.9 is available", Look::Plain, false));
+        assert_eq!(corner("9.9.9", true, No, false, false, false), old);
+        // Ready: the words say what a click does.
+        let c = corner("9.9.9", true, No, false, true, false);
+        assert_eq!((c.words.as_str(), c.look, c.restarts), ("Restart to update · 9.9.9", Look::Bright, true));
+        // It couldn't be had beforehand: still there, and the click leads to the button.
+        let c = corner("9.9.9", true, No, false, false, true);
+        assert_eq!((c.words.as_str(), c.look, c.restarts), ("9.9.9 is available", Look::Bright, false));
+        // A click restarts only where nothing failed.
+        assert!(!corner("9.9.9", true, Running, false, true, false).restarts);
+        assert!(corner("9.9.9", true, Done, true, true, false).restarts);
+        for state in [Done, Failed, Gone] {
+            let c = corner("9.9.9", true, state, false, true, false);
+            assert!(c.look == Look::Warn && !c.restarts, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn when_the_move_is_offered() {
+        let app = How::Brew("brew upgrade --cask kubedog-app");
+        let p = Prefs { update_latest: "0.9.0".into(), ..Default::default() };
+        assert!(move_wanted(&p, false, app, "0.9.0"));
+        // A newer version brings the move with it. Never for the program alone, or what isn't Homebrew's.
+        assert!(!move_wanted(&p, false, app, "0.8.0"));
+        assert!(!move_wanted(&p, false, How::Brew("brew upgrade kubedog"), "0.9.0") && !move_wanted(&p, false, How::Page, "0.9.0"));
+        assert!(!move_wanted(&p, true, app, "0.9.0") && !move_wanted(&Prefs { update_check: false, ..p }, false, app, "0.9.0"));
+        let c = move_corner(BrewState::No, false);
+        assert!(c.restarts && c.words.contains("new tap") && c.tip.starts_with("Not a new version"));
+        assert!(move_corner(BrewState::Done, true).restarts);
+        for state in [BrewState::Running, BrewState::Done, BrewState::Failed, BrewState::Gone] {
+            assert!(!move_corner(state, false).restarts);
+        }
+    }
+
+    #[test]
+    fn the_pulse_ends_and_then_nothing_is_drawn_again() {
+        assert!(pulse(0.0) == Some(0.0) && pulse(0.625).unwrap() > 0.99 && pulse(PULSES).is_none());
+        // How soon the next picture is asked for, with the button on screen for a while.
+        let next = |since: f64| {
+            let ctx = egui::Context::default();
+            let mut delay = Duration::ZERO;
+            for i in 0..5 {
+                let input = egui::RawInput { time: Some(i as f64), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    bright(ui, "Restart to update", pulse(since));
+                });
+                delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                out.textures_delta.clear();
+            }
+            delay
+        };
+        assert!(next(1.0) <= Duration::from_millis(40));
+        assert_eq!(next(PULSES), Duration::MAX);
     }
 
     #[test]

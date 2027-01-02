@@ -239,7 +239,7 @@ reads from clusters and never saves settings. Environment variables choose what 
   container only run with `KUBEDOG_SHOT_EXEC=1` (`KUBEDOG_SHOT_FILES=container`, `_PATH`, `_FILE`, `_DF=container`)
 - `KUBEDOG_SHOT_RELOGIN=oc` (or `none`: no oc on the computer) shows the card of a login that has ended, with a made-up OpenShift address; oc is never started in a screenshot
 - `KUBEDOG_SHOT_UPDATE=9.9.9` makes up a newer version for the top bar and Settings > About; GitHub is never asked in a screenshot
-- `KUBEDOG_SHOT_BREW=1|running|done|failed|moved|half|stayed|kept|gone` (with `KUBEDOG_SHOT_UPDATE`) shows the Homebrew update in Settings > About; Homebrew is never started in a screenshot
+- `KUBEDOG_SHOT_BREW=1|ready|running|done|failed|moved|half|behind|stayed|kept|gone` (with `KUBEDOG_SHOT_UPDATE`) shows the Homebrew update in the top bar and Settings > About (`ready`: downloaded, with "Restart to update"; `move`, without `KUBEDOG_SHOT_UPDATE`: the move to the new tap is offered); Homebrew is never started in a screenshot
 - `KUBEDOG_SHOT_START=settings` shows Settings as opened from the start page
 - `KUBEDOG_SHOT_AI_OPEN=litellm` (or another provider) shows that provider's settings open in Settings > AI
 - `KUBEDOG_SHOT_AIRGAPPED=on|auto|forced` shows Settings > About as air-gapped: by hand, by itself, or by the installation;

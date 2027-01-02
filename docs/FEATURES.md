@@ -675,13 +675,22 @@ The short version is in the [README](../README.md). This is the whole list.
   notice. The card can be put away with "Not now".
 - **Settings > About** shows the installed version, platform, tool locations and settings file. In both normal and air-gapped modes, open or copy links to the Kubedog website, source code, issue tracker, license, third-party credits and EagletLabs projects Fileflop and Transflop.
 - **Homebrew** installs from `eagletlabs/tap` and existing installations from `pezzking/tap` get the same updates until they move to the new tap (below). Kubedog checks releases by GitHub repository ID so a change of owner does not interrupt update notices.
-- **A newer version is told, not installed** (Settings > About): at every start and every four hours Kubedog asks github.com which version is
+- **A newer version is told, and installed only after a click** (Settings > About): at every start and every four hours Kubedog asks github.com which version is
   the newest; nothing about you or your clusters is sent. When yours is older, the top bar says so, and Settings > About
   gives the Homebrew line to run or opens the download page. Where Homebrew installed Kubedog, an **Update with
   Homebrew** button does it for you after a click: Homebrew reads its lists, updates Kubedog and nothing else, what it
   says is shown, and a **Restart Kubedog** button starts the new one. One version can be skipped and the look can be switched
   off. After a look that couldn't reach GitHub, Kubedog waits a day before the next. On a Mac, **Check for
   Updates…** in the Kubedog menu looks at once and opens Settings > About with the answer.
+  - **Restart to update:** where Homebrew installed Kubedog (on a Mac or on Linux, from `eagletlabs/tap` or
+    `pezzking/tap`), it gets a newer version ready in the background: `brew update`, which updates Homebrew itself and
+    the lists of all its taps as it always does, and `brew fetch`, which downloads Kubedog. No Kubedog is installed,
+    removed or moved to another tap by that. The top bar then shows **Restart to update** with the version, in a bright
+    color that pulses for ten seconds and then stays still. One click installs it and starts Kubedog again when that
+    went well; when it didn't, Kubedog stays open and says so, and Settings > About has the line for a terminal. This
+    happens once per version, not at every start. When the download can't be had, the top bar says that the version is
+    available, Settings > About says what went wrong, and **Update with Homebrew** there does it all. Switching the look
+    for new versions off, or Air-gapped on, stops this too. A skipped version isn't downloaded.
   - **From the old tap to the new one:** the same button moves what Homebrew installed from `pezzking/tap` (the app
     `kubedog-app`, the program `kubedog`, or both) to `eagletlabs/tap`, and says so. Homebrew is asked what comes from
     where; what is on the new tap already is only updated. First the new tap is added, Kubedog in it is trusted (Homebrew
@@ -690,6 +699,12 @@ The short version is in the [README](../README.md). This is the whole list.
     tap itself. Without the new tap or its download nothing is removed, and Kubedog is updated from the old tap. If
     the new one can't be installed after the old one is removed (it's tried twice), Settings > About says what is
     missing, with the line to run in a terminal.
+  - **The newest version from the old tap** (Homebrew upgraded it by itself, say): without a newer version to install,
+    the top bar offers **Restart to move to the new tap**, and its tip says that it isn't a new version. Only for the
+    app: the program alone moves with its next version. **Don't remind me of the move** in Settings > About puts it
+    away for this version.
+  - **The program with the app:** with both from the new tap, the button updates the program `kubedog` right after the
+    app. A pinned one stays as it is; when its update fails, Settings > About says so, with the line for a terminal.
   - **What doesn't move:** something pinned in Homebrew; an app that is no longer where Homebrew put it, or that runs from
     somewhere else (also macOS's temporary place for downloaded apps); and the program when its update from the old tap
     first doesn't end well or brings no newer version, because only such an update shows that Homebrew can install it

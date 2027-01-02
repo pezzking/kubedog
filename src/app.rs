@@ -3342,6 +3342,8 @@ pub(crate) struct Prefs {
     /// What GitHub says is new in `update_latest` (its release notes, as text), for Settings > About.
     update_notes: String,
     update_skip: String,
+    /// The version Homebrew downloaded before any click.
+    update_ready: String,
     /// When GitHub was last asked by itself, answered or not (clock time).
     update_tried: i64,
     /// Tries in a row that got no answer.
@@ -3539,6 +3541,7 @@ impl Default for Prefs {
             update_latest: String::new(),
             update_notes: String::new(),
             update_skip: String::new(),
+            update_ready: String::new(),
             update_tried: 0,
             update_fails: 0,
             github_prompt_hidden: false,
@@ -3636,6 +3639,7 @@ fn prefs_from_json(v: &Value) -> Prefs {
         update_latest: v["update_latest"].as_str().unwrap_or("").to_string(),
         update_notes: v["update_notes"].as_str().unwrap_or("").to_string(),
         update_skip: v["update_skip"].as_str().unwrap_or("").to_string(),
+        update_ready: v["update_ready"].as_str().unwrap_or("").to_string(),
         update_tried: v["update_tried"].as_i64().unwrap_or(0),
         update_fails: v["update_fails"].as_u64().unwrap_or(0).min(1000) as u32,
         github_prompt_hidden: v["github_prompt_hidden"].as_bool().unwrap_or(false),
@@ -3807,6 +3811,7 @@ fn prefs_to_json(p: &Prefs) -> Value {
         "update_latest": p.update_latest,
         "update_notes": p.update_notes,
         "update_skip": p.update_skip,
+        "update_ready": p.update_ready,
         "update_tried": p.update_tried,
         "update_fails": p.update_fails,
         "github_prompt_hidden": p.github_prompt_hidden,

@@ -28,7 +28,7 @@ brew install --cask eagletlabs/tap/kubedog-app
 
 If Homebrew requests trust, review the [cask](https://github.com/EagletLabs/homebrew-tap/blob/main/Casks/kubedog-app.rb) and run `brew trust --cask eagletlabs/tap/kubedog-app` before retrying.
 
-Already using `pezzking/tap`? Both taps receive the same releases. **Update with Homebrew** in Settings > About moves Kubedog to `eagletlabs/tap` by itself; `brew upgrade --cask kubedog-app` in a terminal keeps it where it is. For an offline Mac, use the disk image.
+Already using `pezzking/tap`? Both taps receive the same releases. **Restart to update** in the top bar, or **Update with Homebrew** in Settings > About, moves Kubedog to `eagletlabs/tap` by itself; `brew upgrade --cask kubedog-app` in a terminal keeps it where it is. For an offline Mac, use the disk image.
 
 <details>
 <summary>Run the standalone macOS binary from Terminal</summary>
@@ -120,9 +120,9 @@ Search the [Superpowers catalog](https://kubedog.eaglet.nl/superpowers/) to find
 
 For an offline installation, bring the matching package, `SHA256SUMS` and any required command-line tools into the network. The Mac disk image includes Apple’s notarization ticket. The Windows installer bundles its tools.
 
-By default, Kubedog checks GitHub for a new version at startup and every four hours. Updates require your approval. With automatic checks enabled, the star button also uses the GitHub CLI, if installed, to check once per session whether your account has starred Kubedog. Only clicking the button can add a star.
+By default, Kubedog checks GitHub for a new version at startup and every four hours. When Homebrew installed Kubedog, it also updates itself and its lists and downloads the new version in the background. Installing it takes your click on **Restart to update**. With automatic checks enabled, the star button also uses the GitHub CLI, if installed, to check once per session whether your account has starred Kubedog. Only clicking the button can add a star.
 
-Enable **Settings → About → Air-gapped** to disable automatic GitHub update and star checks. About still shows project links and bundled logos. Links open in your browser only when clicked. To start offline from the first launch, set `KUBEDOG_AIRGAPPED=1` or select **Air-gapped** in the Windows installer (`/AIRGAPPED`, optionally with `/S` for silent installation).
+Enable **Settings → About → Air-gapped** to disable automatic GitHub update and star checks, and the download in the background. About still shows project links and bundled logos. Links open in your browser only when clicked. To start offline from the first launch, set `KUBEDOG_AIRGAPPED=1` or select **Air-gapped** in the Windows installer (`/AIRGAPPED`, optionally with `/S` for silent installation).
 
 In air-gapped mode, the AI Agent pauses reporting channels other than Slack, Mattermost and email. If you enable AI, choose a model reachable inside your network.
 
